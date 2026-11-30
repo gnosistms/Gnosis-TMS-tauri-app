@@ -71,13 +71,26 @@ test("filter-enabled modal omits the count line without run totals", () => {
   assert.doesNotMatch(html, /were reviewed in this run/);
 });
 
-test("configure modal offers the clarity check as the second option", () => {
-  const html = renderEditorAiReviewAllModal(stateWithModal({ step: "configure", reviewMode: "clarity" }));
+test("configure modal offers four modes and selects the requested meaning comment option", () => {
+  const html = renderEditorAiReviewAllModal(stateWithModal({ step: "configure", reviewMode: "meaning-comments" }));
 
-  const values = [...html.matchAll(/value="([a-z]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(values, ["grammar", "clarity", "meaning"]);
-  assert.match(html, /Identify parts that are difficult to understand/);
-  assert.match(html, /value="clarity"\s+checked/);
+  const values = [...html.matchAll(/value="([a-z-]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(values, ["grammar", "clarity", "meaning-comments", "meaning"]);
+  assert.match(html, /Correct spelling and grammar directly/);
+  assert.match(html, /Comment on parts that are difficult to understand/);
+  assert.match(html, /Comment where the meaning differs from the source/);
+  assert.match(html, /Directly correct differences in meaning from the source/);
+  assert.match(html, /value="meaning-comments"\s+checked/);
+});
+
+test("meaning comment results point to suggested corrections or report no differences", () => {
+  const modal = { reviewMode: "meaning-comments", completedCount: 3, totalCount: 3 };
+  const flagged = renderEditorAiReviewAllModal(stateWithModal({ ...modal, flaggedCount: 1 }));
+  const clear = renderEditorAiReviewAllModal(stateWithModal({ ...modal, flaggedCount: 0 }));
+
+  assert.match(flagged, /Please check filter enabled/);
+  assert.match(flagged, /Comments tab to see each difference in meaning and its suggested correction/);
+  assert.match(clear, /No differences in meaning found/);
 });
 
 test("clarity finished modal points to the comments and reports what was flagged", () => {

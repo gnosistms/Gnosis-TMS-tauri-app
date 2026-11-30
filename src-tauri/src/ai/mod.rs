@@ -6,6 +6,7 @@ mod effort_eval;
 pub(crate) mod glossary_matcher;
 pub mod providers;
 pub(crate) mod research;
+mod review_comments;
 pub mod types;
 
 use regex::Regex;
@@ -29,6 +30,8 @@ use crate::ai::types::{
 };
 use crate::ai_secret_storage::load_ai_provider_secret;
 use crate::project_import::unescaped_footnote_marker_sequence;
+
+const MEANING_COMMENT_REVIEW_MODE: &str = "meaning-comments";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +60,7 @@ fn normalize_review_mode(request: &AiReviewRequest) -> Option<&str> {
     match request.review_mode.as_deref().unwrap_or("").trim() {
         "grammar" => Some("grammar"),
         "meaning" => Some("meaning"),
+        MEANING_COMMENT_REVIEW_MODE => Some(MEANING_COMMENT_REVIEW_MODE),
         clarity_review::CLARITY_REVIEW_MODE => Some(clarity_review::CLARITY_REVIEW_MODE),
         _ => None,
     }
@@ -137,6 +141,15 @@ fn meaning_review_guidance() -> &'static str {
     "Translation accuracy is about conveying the author's intended meaning, not mirroring the source's structure or wording. Treat differences in word order, clause order, or the order of items in a list as correct when the relationships and meaning are preserved and the target-language text is grammatical. Treat explanatory translation as correct too: the translator may paraphrase, expand, or add clarifying words where a literal rendering would be hard for target-language readers to understand, as long as the result communicates what the author meant. Do not suggest a change merely to match the source's order, syntax, phrasing, or style, to make the translation more literal, or to substitute equally valid wording. For translation-accuracy reasons, suggest a correction only where the translator has misunderstood the source: the target contradicts or misrepresents what the author meant, leaves out part of it, or adds something the author did not mean."
 }
 
+fn meaning_review_comment_guidance(target_language: &str) -> [String; 2] {
+    [
+        "Task:\nCompare the latest translation with the source for changes in meaning, including mistranslations, omissions, and additions. Review the main text, footnotes, and image caption. Respect the translator's wording when it conveys the intended meaning. Consider edit history and matched QA notes as context. Flag spelling, grammar, and QA issues only when they change the meaning.".to_string(),
+        format!(
+            "Comment rule (per row):\nReturn an empty comment when there is no change in meaning to report. Otherwise write a short numbered list in {target_language}, with one item per issue. Identify the affected wording or missing idea, explain how it differs from the source, and propose a concrete replacement, addition, or deletion in the target language. Name the relevant footnote or image caption when applicable. Preserve existing footnote markers in suggestions. Put the entire list in the comment field, with each item on a new line."
+        ),
+    ]
+}
+
 fn review_footnote_marker_guidance() -> &'static str {
     "Footnote markers are immutable identifiers owned by the application. Never add, remove, duplicate, renumber, or reorder bracketed footnote markers in suggestedText. Return only changed existing footnote bodies in suggestedFootnotes as {marker,text} objects; never invent a marker."
 }
@@ -183,7 +196,8 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
             .as_deref()
             .unwrap_or(&request.text)
             .trim();
-        if review_mode == "meaning" {
+        let meaning_comments = review_mode == MEANING_COMMENT_REVIEW_MODE;
+        if review_mode == "meaning" || meaning_comments {
             let glossary_info = format_translation_glossary_hints(&request.glossary_hints);
             let glossary_info = if glossary_info.trim().is_empty() {
                 "No glossary terms found in the source text.".to_string()
@@ -244,19 +258,27 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
             );
             let reference_translations = format_assistant_reference_translations(&row);
             let qa_info = format_review_qa_hints(&request.qa_hints);
-            let mut sections = Vec::new();
-            sections.push(review_response_contract().to_string());
-            sections.push(
-                "Task:\nReview the latest target-language sections against the source-language sections for translation accuracy, spelling, and grammar, and apply any relevant matched QA-entry notes. When evaluating translation accuracy, respect the user's choice of words unless there is a real error in the translation. Pay attention to the target-language history. Notice which edits are from humans and which are from AI. If a human has edited an AI translation, do not revert those human changes unless they introduced a real translation, spelling, grammar, or QA-note error."
-                    .to_string(),
-            );
-            sections.push(
-                "Decision rule:\n- If every reviewed section is correct and complies with relevant QA notes: set all suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field. Keep unchanged sections as empty strings."
-                    .to_string(),
-            );
+            let response_contract = if meaning_comments {
+                review_comments::response_contract()
+            } else {
+                review_response_contract()
+            };
+            let mut sections = vec![response_contract.to_string()];
+            if meaning_comments {
+                sections.extend(meaning_review_comment_guidance(&target_language));
+            } else {
+                sections.extend([
+                    "Task:\nReview the latest target-language sections against the source-language sections for translation accuracy, spelling, and grammar, and apply any relevant matched QA-entry notes. When evaluating translation accuracy, respect the user's choice of words unless there is a real error in the translation. Pay attention to the target-language history. Notice which edits are from humans and which are from AI. If a human has edited an AI translation, do not revert those human changes unless they introduced a real translation, spelling, grammar, or QA-note error."
+                        .to_string(),
+                    "Decision rule:\n- If every reviewed section is correct and complies with relevant QA notes: set all suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field. Keep unchanged sections as empty strings."
+                        .to_string(),
+                ]);
+            }
             sections.push(review_target_language_punctuation_guidance().to_string());
             sections.push(meaning_review_guidance().to_string());
-            sections.push(review_footnote_marker_guidance().to_string());
+            if !meaning_comments {
+                sections.push(review_footnote_marker_guidance().to_string());
+            }
             sections.push(
                 "Use supporting context when relevant. Do not treat reference translations or edit history as more authoritative than the source-language sections. Keep main text, footnotes, and image captions separate."
                     .to_string(),
@@ -283,7 +305,7 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
             sections.push(format!(
                 "<review_item>\nThese are the only sections you are reviewing.\n\n{source_sections}\n\n{target_sections}\n</review_item>"
             ));
-            sections.push(review_response_contract().to_string());
+            sections.push(response_contract.to_string());
             return sections.join("\n\n");
         }
 
@@ -733,15 +755,13 @@ fn sentence_group_review_output_rule() -> &'static str {
 }
 
 pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> String {
-    let review_mode = match request.review_mode.as_deref().unwrap_or("").trim() {
-        "meaning" => "meaning",
-        clarity_review::CLARITY_REVIEW_MODE => {
-            return clarity_review::build_clarity_review_batch_prompt(request);
-        }
-        _ => "grammar",
-    };
+    let review_mode = request.review_mode.as_deref().unwrap_or("").trim();
+    if review_mode == clarity_review::CLARITY_REVIEW_MODE {
+        return clarity_review::build_clarity_review_batch_prompt(request);
+    }
+    let meaning_comments = review_mode == MEANING_COMMENT_REVIEW_MODE;
 
-    if review_mode == "grammar" {
+    if review_mode != "meaning" && !meaning_comments {
         let rows_block = request
             .rows
             .iter()
@@ -792,20 +812,32 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
         },
     );
 
-    let mut sections = vec![
-        review_batch_response_contract().to_string(),
-        "Task:\nReview each row's latest target-language sections against its source-language sections for translation accuracy, spelling, and grammar, and apply any relevant matched QA-entry notes. Respect the user's word choices unless there is a real error. Pay attention to each row's target-language history: notice which edits are human and which are AI. If a human edited an AI translation, do not revert those human changes unless they introduced a real translation, spelling, grammar, or QA-note error."
-            .to_string(),
-        "Decision rule (per row):\n- If every reviewed section is correct and complies with relevant QA notes: set that row's suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field; keep unchanged sections as empty strings."
-            .to_string(),
-        review_target_language_punctuation_guidance().to_string(),
-        meaning_review_guidance().to_string(),
-        review_footnote_marker_guidance().to_string(),
-        "Use supporting context when relevant. Do not treat reference translations or edit history as more authoritative than the source-language sections. Keep main text, footnotes, and image captions separate."
-            .to_string(),
-    ];
+    let response_contract = if meaning_comments {
+        review_comments::batch_response_contract("rows_to_review")
+    } else {
+        review_batch_response_contract().to_string()
+    };
+    let mut sections = vec![response_contract.clone()];
+    if meaning_comments {
+        sections.extend(meaning_review_comment_guidance(&target_language));
+    } else {
+        sections.extend([
+            "Task:\nReview each row's latest target-language sections against its source-language sections for translation accuracy, spelling, and grammar, and apply any relevant matched QA-entry notes. Respect the user's word choices unless there is a real error. Pay attention to each row's target-language history: notice which edits are human and which are AI. If a human edited an AI translation, do not revert those human changes unless they introduced a real translation, spelling, grammar, or QA-note error."
+                .to_string(),
+            "Decision rule (per row):\n- If every reviewed section is correct and complies with relevant QA notes: set that row's suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field; keep unchanged sections as empty strings."
+                .to_string(),
+        ]);
+    }
+    sections.push(review_target_language_punctuation_guidance().to_string());
+    sections.push(meaning_review_guidance().to_string());
+    if !meaning_comments {
+        sections.push(review_footnote_marker_guidance().to_string());
+    }
+    sections.push("Use supporting context when relevant. Do not treat reference translations or edit history as more authoritative than the source-language sections. Keep main text, footnotes, and image captions separate.".to_string());
     if request.sentence_group {
-        sections.push(sentence_group_review_output_rule().to_string());
+        if !meaning_comments {
+            sections.push(sentence_group_review_output_rule().to_string());
+        }
         sections.push(format!("<complete_sentence_source>\n{}\n</complete_sentence_source>\n<complete_target_sentence>\n{}\n</complete_target_sentence>", request.sentence_source_text, request.sentence_target_text));
     }
     if request.subtitle_cues {
@@ -845,7 +877,7 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
         ));
     }
 
-    sections.push(review_batch_response_contract().to_string());
+    sections.push(response_contract);
     sections.join("\n\n")
 }
 
@@ -1089,15 +1121,17 @@ pub(crate) fn run_ai_review_batch(
 
     let api_key = load_ai_provider_api_key(app, request.provider_id, request.installation_id)?;
     let prompt = build_review_batch_prompt(&request);
-    let clarity =
-        request.review_mode.as_deref().map(str::trim) == Some(clarity_review::CLARITY_REVIEW_MODE);
+    let comment_only = matches!(
+        request.review_mode.as_deref().map(str::trim),
+        Some(clarity_review::CLARITY_REVIEW_MODE | MEANING_COMMENT_REVIEW_MODE)
+    );
     let response = providers::run_prompt(
         &AiPromptRequest {
             provider_id: request.provider_id,
             model_id: request.model_id.clone(),
             prompt: prompt.clone(),
-            output_format: if clarity {
-                clarity_review::clarity_batch_output_format()
+            output_format: if comment_only {
+                review_comments::batch_output_format()
             } else {
                 AiPromptOutputFormat::ReviewBatchJson
             },
@@ -1106,9 +1140,9 @@ pub(crate) fn run_ai_review_batch(
         &api_key,
     )?;
 
-    if clarity {
+    if comment_only {
         let (rows, unknown_row_ids) =
-            clarity_review::parse_clarity_review_batch_response(&response.text, &request)?;
+            review_comments::parse_batch_response(&response.text, &request)?;
         return Ok(AiReviewBatchResponse {
             rows,
             prompt_text: prompt,
@@ -2511,8 +2545,8 @@ pub(crate) fn run_ai_review(
             model_id: request.model_id.clone(),
             prompt: prompt.clone(),
             output_format: match structured_review_mode {
-                Some(clarity_review::CLARITY_REVIEW_MODE) => {
-                    clarity_review::clarity_output_format()
+                Some(clarity_review::CLARITY_REVIEW_MODE | MEANING_COMMENT_REVIEW_MODE) => {
+                    review_comments::output_format()
                 }
                 Some(_) => AiPromptOutputFormat::ReviewJson,
                 None => AiPromptOutputFormat::Text,
@@ -2522,8 +2556,11 @@ pub(crate) fn run_ai_review(
         &api_key,
     )?;
 
-    if structured_review_mode == Some(clarity_review::CLARITY_REVIEW_MODE) {
-        let mut parsed = clarity_review::parse_clarity_review_response(&response.text)?;
+    if matches!(
+        structured_review_mode,
+        Some(clarity_review::CLARITY_REVIEW_MODE | MEANING_COMMENT_REVIEW_MODE)
+    ) {
+        let mut parsed = review_comments::parse_response(&response.text)?;
         parsed.prompt_text = prompt;
         return Ok(parsed);
     }
@@ -2862,7 +2899,7 @@ mod tests {
         parse_review_structured_response, parse_translation_batch_response,
         parse_translation_sections_response, parse_validated_translation_batch_response,
         retain_known_unique_rows, subtitle_cue_review_rule, subtitle_cue_rule,
-        translation_register_rule, PreparedGlossaryMatch,
+        translation_register_rule, PreparedGlossaryMatch, MEANING_COMMENT_REVIEW_MODE,
     };
     use crate::ai::types::{
         AiAssistantConcordanceHit, AiAssistantRowContext, AiAssistantRowLanguageText,
@@ -4696,6 +4733,38 @@ mod tests {
 
         request.review_mode = Some("grammar".to_string());
         assert!(!build_review_batch_prompt(&request).contains("Subtitle rule:"));
+    }
+
+    #[test]
+    fn meaning_comment_prompts_compare_the_source_and_ask_for_a_numbered_list() {
+        let mut single = review_request();
+        single.review_mode = Some(MEANING_COMMENT_REVIEW_MODE.to_string());
+        single.source_text = Some("The source.".to_string());
+        single.target_language = "Vietnamese".to_string();
+        single.source_footnotes.push(AiReviewFootnote {
+            marker: 3,
+            text: "Source note.".to_string(),
+        });
+        single.source_image_caption = "Source caption.".to_string();
+
+        let mut row = review_batch_row("r0");
+        row.source_footnotes = single.source_footnotes.clone();
+        row.source_image_caption = single.source_image_caption.clone();
+        let mut batch = review_batch_request(MEANING_COMMENT_REVIEW_MODE, vec![row]);
+        batch.subtitle_cues = true;
+        let batch_prompt = build_review_batch_prompt(&batch);
+        assert!(batch_prompt.contains(subtitle_cue_review_rule()));
+        assert!(batch_prompt.contains(r#"{"rows":[{"rowId":"","comment":""}]}"#));
+
+        for prompt in [build_review_prompt(&single), batch_prompt] {
+            assert!(prompt.contains("<source_text>\nThe source.\n</source_text>"));
+            assert!(prompt.contains("Source note."));
+            assert!(prompt.contains("Source caption."));
+            assert!(prompt.contains("write a short numbered list in Vietnamese"));
+            assert!(prompt.contains("explain how it differs from the source"));
+            assert!(prompt.contains("propose a concrete replacement, addition, or deletion"));
+            assert!(!prompt.contains("suggestedText"));
+        }
     }
 
     #[test]

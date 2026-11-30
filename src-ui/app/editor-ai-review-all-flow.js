@@ -14,10 +14,13 @@ import {
 } from "./editor-persistence-flow.js";
 import {
   EDITOR_AI_REVIEW_MODE_CLARITY,
+  EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS,
   buildEditorAiReviewBatchRequest,
   buildEditorAiReviewRequest,
   editorAiReviewContentFingerprint,
-  editorReviewLanguageByCode,
+  editorAiReviewMeaningFingerprint,
+  isEditorAiReviewCommentMode,
+  isEditorAiReviewMeaningMode,
   normalizeEditorAiReviewMode,
   readEditorReviewRowFieldText,
   readEditorReviewRowFootnote,
@@ -170,33 +173,13 @@ function chapterNeedsRefreshBeforeReview(chapterState = state.editorChapter) {
   );
 }
 
-function applyReviewResultToRow(row, languageCode, payload) {
-  const nextText = String(payload?.text ?? row.fields?.[languageCode] ?? "");
-  const nextFootnote = String(payload?.footnote ?? editorFootnotesPlainText(row.footnotes?.[languageCode]) ?? "");
-  const nextImageCaption = String(payload?.imageCaption ?? row.imageCaptions?.[languageCode] ?? "");
+function applyReviewResultToRow(row, languageCode, payload, commentOnly = false) {
   const nextFieldState = normalizeFieldState({
     reviewed: payload?.reviewed,
     pleaseCheck: payload?.pleaseCheck,
   });
-  const fields = cloneRowFields(row.fields);
-  fields[languageCode] = nextText;
-  const footnotes = cloneRowFootnotes(row.footnotes);
-  if (
-    Object.hasOwn(payload ?? {}, "footnote")
-    && (nextFootnote.trim() || footnotes[languageCode] !== undefined)
-  ) {
-    footnotes[languageCode] = normalizeEditorFootnotes(nextFootnote);
-  }
-  const imageCaptions = cloneRowFields(row.imageCaptions);
-  imageCaptions[languageCode] = nextImageCaption;
-  return {
+  const result = {
     ...row,
-    fields,
-    footnotes,
-    imageCaptions,
-    persistedFields: cloneRowFields(fields),
-    persistedFootnotes: cloneRowFootnotes(footnotes),
-    persistedImageCaptions: cloneRowFields(imageCaptions),
     fieldStates: {
       ...cloneRowFieldStates(row.fieldStates),
       [languageCode]: nextFieldState,
@@ -218,6 +201,30 @@ function applyReviewResultToRow(row, languageCode, payload) {
       }
       : {}),
     lastUpdate: payload?.lastUpdate ?? row.lastUpdate ?? null,
+  };
+  if (commentOnly) {
+    return result;
+  }
+  const fields = cloneRowFields(row.fields);
+  fields[languageCode] = String(payload?.text ?? row.fields?.[languageCode] ?? "");
+  const nextFootnote = String(payload?.footnote ?? editorFootnotesPlainText(row.footnotes?.[languageCode]) ?? "");
+  const footnotes = cloneRowFootnotes(row.footnotes);
+  if (
+    Object.hasOwn(payload ?? {}, "footnote")
+    && (nextFootnote.trim() || footnotes[languageCode] !== undefined)
+  ) {
+    footnotes[languageCode] = normalizeEditorFootnotes(nextFootnote);
+  }
+  const imageCaptions = cloneRowFields(row.imageCaptions);
+  imageCaptions[languageCode] = String(payload?.imageCaption ?? row.imageCaptions?.[languageCode] ?? "");
+  return {
+    ...result,
+    fields,
+    footnotes,
+    imageCaptions,
+    persistedFields: cloneRowFields(fields),
+    persistedFootnotes: cloneRowFootnotes(footnotes),
+    persistedImageCaptions: cloneRowFields(imageCaptions),
     saveStatus: "idle",
     saveError: "",
     freshness: "fresh",
@@ -264,15 +271,11 @@ function safeReviewSuggestionsForRow(row, languageCode, reviewPayload) {
   };
 }
 
-function clarityCommentFor(reviewPayload) {
+function reviewCommentFor(reviewPayload) {
   return String(reviewPayload?.comment ?? "").trim();
 }
 
-// A clarity check never edits: a flagged row gets please-check plus the AI's
-// comment, tied to the content the AI read. The single-row path records that
-// content's fingerprint when it calls the AI (`sentFingerprint`); batch results
-// are only applied while the row still matches what was sent.
-function claritySuggestionsForRow(row, languageCode, reviewPayload) {
+function reviewCommentSuggestions(reviewPayload, commentFingerprint, meaningComments) {
   return {
     suggestedText: "",
     suggestedFootnotes: [],
@@ -280,9 +283,9 @@ function claritySuggestionsForRow(row, languageCode, reviewPayload) {
     reviewed: false,
     pleaseCheck: true,
     markerIntegrityRejected: false,
-    comment: clarityCommentFor(reviewPayload),
-    commentFingerprint: reviewPayload?.sentFingerprint
-      ?? editorAiReviewContentFingerprint(row, languageCode),
+    comment: reviewCommentFor(reviewPayload),
+    commentFingerprint,
+    ...(meaningComments ? { commentKind: "meaning" } : {}),
   };
 }
 
@@ -296,9 +299,9 @@ function enablePleaseCheckFilterAndShowModal(error = "", progress = null, review
   }
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
   const flaggedCount = progress?.flaggedCount ?? 0;
-  // A clarity check that flagged nothing has no rows to show.
+  // A comment review that flagged nothing has no rows to show.
   const enableFilter = Boolean(error)
-    || normalizedReviewMode !== EDITOR_AI_REVIEW_MODE_CLARITY
+    || !isEditorAiReviewCommentMode(normalizedReviewMode)
     || flaggedCount > 0;
   const filters = normalizeEditorChapterFilterState(state.editorChapter.filters);
   state.editorChapter = {
@@ -536,8 +539,14 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
 
   const reviewMode = normalizeEditorAiReviewMode(state.editorChapter.aiReviewAllModal?.reviewMode);
   const clarity = reviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
+  const meaningComments = reviewMode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
+  const commentOnly = isEditorAiReviewCommentMode(reviewMode);
+  const meaning = isEditorAiReviewMeaningMode(reviewMode);
   const sourceLanguageCode = selectedEditorReviewSourceLanguageCode(state.editorChapter);
   const targetLanguageCode = counts.languageCode;
+  const commentFingerprintForRow = (row) => meaningComments
+    ? editorAiReviewMeaningFingerprint(row, sourceLanguageCode, targetLanguageCode)
+    : editorAiReviewContentFingerprint(row, targetLanguageCode);
   let completedCount = 0;
   let flaggedCount = 0;
   let started = false;
@@ -557,12 +566,10 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
   });
   render?.();
 
-  const isReviewActive = () =>
-    activeReviewAllRunId === runId
-    && state.editorChapter?.aiReviewAllModal?.step === "reviewing";
+  const isReviewActive = () => isActiveAiReviewAllRun(runId, editorChapter.chapterId);
 
   const loadHistoryForItem = async (item, latestTranslation) =>
-    reviewMode === "meaning"
+    meaning
       ? loadAssistantTargetLanguageHistory({
         chapterId: editorChapter.chapterId,
         rowId: item.rowId,
@@ -571,8 +578,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       })
       : [];
 
-  // Clarity rows that read clearly are counted but left untouched: no flag,
-  // no commit.
+  // Count rows without findings in comment modes without writing to them.
   const countClearRows = (count) => {
     if (count <= 0) {
       return;
@@ -588,11 +594,11 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     render?.({ scope: "translate-ai-review-all-modal" });
   };
 
-  // A clarity comment added to the row open in the comments pane shows there
+  // An AI Review comment added to the row open in the comments pane shows there
   // at once.
   const refreshCommentsPaneForRows = (rowIds) => {
     if (
-      clarity
+      commentOnly
       && state.editorChapter.sidebarTab === "comments"
       && rowIds.includes(state.editorChapter.activeRowId)
     ) {
@@ -601,20 +607,31 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
   };
 
   const suggestionsForRow = (row, reviewPayload) =>
-    clarity
-      ? claritySuggestionsForRow(row, targetLanguageCode, reviewPayload)
+    commentOnly
+      ? reviewCommentSuggestions(
+        reviewPayload,
+        reviewPayload?.sentFingerprint ?? commentFingerprintForRow(row),
+        meaningComments,
+      )
       : safeReviewSuggestionsForRow(row, targetLanguageCode, reviewPayload);
 
-  // Writes one review result (from a batch row or a single-row call). Returns
-  // "chapter-changed" (caller must stop the run) or "ok".
+  // Writes one review result. A stale meaning comment is skipped.
   const applyReviewOutcome = async (item, reviewPayload) => {
-    if (clarity && !clarityCommentFor(reviewPayload)) {
+    const currentRow = findEditorRowById(item.rowId, state.editorChapter);
+    if (meaningComments && (
+      !currentRow
+      || currentRow.lifecycleState === "deleted"
+      || currentRow.fieldStates?.[targetLanguageCode]?.reviewed === true
+      || commentFingerprintForRow(currentRow) !== reviewPayload.sentFingerprint
+    )) {
+      return "skip";
+    }
+    if (commentOnly && !reviewCommentFor(reviewPayload)) {
       countClearRows(1);
       return "ok";
     }
-    const currentRow = findEditorRowById(item.rowId, state.editorChapter);
-    const suggestions = suggestionsForRow(currentRow, reviewPayload);
-    if (suggestions.markerIntegrityRejected) {
+    const { markerIntegrityRejected, ...writeFields } = suggestionsForRow(currentRow, reviewPayload);
+    if (markerIntegrityRejected) {
       reportBackendNonfatalError({
         operation: "ai-review",
         reason: "footnote-marker-integrity",
@@ -628,13 +645,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
         chapterId: editorChapter.chapterId,
         rowId: item.rowId,
         languageCode: targetLanguageCode,
-        suggestedText: suggestions.suggestedText,
-        suggestedFootnotes: suggestions.suggestedFootnotes,
-        suggestedImageCaption: suggestions.suggestedImageCaption,
-        reviewed: suggestions.reviewed,
-        pleaseCheck: suggestions.pleaseCheck,
-        comment: suggestions.comment ?? "",
-        commentFingerprint: suggestions.commentFingerprint ?? "",
+        ...writeFields,
         aiModel: modelId,
       },
     }, { render, actionKind: "sharedWrite", rowId: item.rowId });
@@ -648,7 +659,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       return "chapter-changed";
     }
     operations.updateEditorChapterRow?.(item.rowId, (currentRow) =>
-      applyReviewResultToRow(currentRow, targetLanguageCode, savePayload),
+      applyReviewResultToRow(currentRow, targetLanguageCode, savePayload, commentOnly),
     );
     state.editorChapter = {
       ...state.editorChapter,
@@ -667,7 +678,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     refreshCommentsPaneForRows([item.rowId]);
 
     completedCount += 1;
-    if (clarity) {
+    if (commentOnly) {
       flaggedCount += 1;
     }
     applyEditorAiReviewAllModal({
@@ -687,8 +698,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
   // write path on long runs (same failure mode AI Translate All had before its
   // grouped save). Returns "chapter-changed" or "ok".
   const applyReviewOutcomesBatch = async (resultEntries) => {
-    const entries = clarity
-      ? resultEntries.filter(({ reviewPayload }) => clarityCommentFor(reviewPayload))
+    const entries = commentOnly
+      ? resultEntries.filter(({ reviewPayload }) => reviewCommentFor(reviewPayload))
       : resultEntries;
     countClearRows(resultEntries.length - entries.length);
     if (entries.length === 0) {
@@ -697,19 +708,9 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     let markerIntegrityRejected = false;
     const rows = entries.map(({ item, reviewPayload }) => {
       const currentRow = findEditorRowById(item.rowId, state.editorChapter);
-      const suggestions = suggestionsForRow(currentRow, reviewPayload);
-      markerIntegrityRejected ||= suggestions.markerIntegrityRejected;
-      return {
-        rowId: item.rowId,
-        suggestedText: suggestions.suggestedText,
-        suggestedFootnotes: suggestions.suggestedFootnotes,
-        suggestedImageCaption: suggestions.suggestedImageCaption,
-        reviewed: suggestions.reviewed,
-        pleaseCheck: suggestions.pleaseCheck,
-        ...(clarity
-          ? { comment: suggestions.comment, commentFingerprint: suggestions.commentFingerprint }
-          : {}),
-      };
+      const { markerIntegrityRejected: rejected, ...writeFields } = suggestionsForRow(currentRow, reviewPayload);
+      markerIntegrityRejected ||= rejected;
+      return { rowId: item.rowId, ...writeFields };
     });
     if (markerIntegrityRejected) {
       reportBackendNonfatalError({
@@ -753,7 +754,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
         continue;
       }
       operations.updateEditorChapterRow?.(item.rowId, (currentRow) =>
-        applyReviewResultToRow(currentRow, targetLanguageCode, rowPayload),
+        applyReviewResultToRow(currentRow, targetLanguageCode, rowPayload, commentOnly),
       );
       appliedRowIds.push(item.rowId);
     }
@@ -778,7 +779,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     refreshCommentsPaneForRows(appliedRowIds);
 
     completedCount += appliedRowIds.length;
-    if (clarity) {
+    if (commentOnly) {
       flaggedCount += appliedRowIds.length;
     }
     applyEditorAiReviewAllModal({
@@ -834,6 +835,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     if (!isReviewActive()) {
       return "abort";
     }
+    const sentFingerprint = commentOnly ? commentFingerprintForRow(row) : "";
     const reviewPayload = await tools.withSlot(() => invoke("run_ai_review", {
       request: buildEditorAiReviewRequest({
         chapterState: state.editorChapter,
@@ -851,8 +853,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     if (!isReviewActive()) {
       return "abort";
     }
-    const outcomePayload = clarity
-      ? { ...reviewPayload, sentFingerprint: editorAiReviewContentFingerprint(row, targetLanguageCode) }
+    const outcomePayload = commentOnly
+      ? { ...reviewPayload, sentFingerprint }
       : reviewPayload;
     return tools.inApplyLane(() => applyReviewOutcome(item, outcomePayload));
   };
@@ -873,7 +875,10 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       }
       // Sent values are captured so results can be validated against what was
       // actually reviewed once the (long) batch call returns.
-      liveItems.push({ item, row, latestTranslation, latestFootnote, latestImageCaption });
+      liveItems.push({
+        item, row, latestTranslation, latestFootnote, latestImageCaption,
+        sentFingerprint: meaningComments ? commentFingerprintForRow(row) : "",
+      });
     }
     if (liveItems.length === 0) {
       return "ok";
@@ -882,7 +887,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     started = true;
 
     const targetLanguageHistoryByRowId = new Map();
-    if (reviewMode === "meaning") {
+    if (meaning) {
       // 2 (not 3) per batch: with AI_BATCH_CONCURRENCY batches in flight the
       // worst case is pool × this many concurrent local git-history
       // processes, which is the number to keep small (Windows process spawns
@@ -1015,6 +1020,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
         const currentImageCaption = readEditorReviewRowImageCaption(currentRow, targetLanguageCode);
         if (
           !currentRow
+          || (meaningComments && currentRow.lifecycleState === "deleted")
           || (!currentTranslation.trim() && !currentFootnote.trim() && !currentImageCaption.trim())
           || currentRow.fieldStates?.[targetLanguageCode]?.reviewed === true
         ) {
@@ -1025,7 +1031,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
         const textChangedMidFlight =
           currentTranslation !== entry.latestTranslation
           || currentFootnote !== entry.latestFootnote
-          || currentImageCaption !== entry.latestImageCaption;
+          || currentImageCaption !== entry.latestImageCaption
+          || (meaningComments && commentFingerprintForRow(currentRow) !== entry.sentFingerprint);
         // A changed row gets re-reviewed against its current text through the
         // single-row path instead of receiving a verdict for text it no longer has.
         if (rowResult && !textChangedMidFlight) {
@@ -1098,7 +1105,7 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       // abort/chapter-changed/thrown errors may stop the pool.
       return result === "skip" ? "ok" : result;
     });
-    if (outcome === "chapter-changed") {
+    if (outcome === "chapter-changed" || state.editorChapter?.chapterId !== editorChapter.chapterId) {
       return;
     }
     if (outcome === "abort") {
@@ -1109,6 +1116,9 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       return;
     }
   } catch (error) {
+    if (state.editorChapter?.chapterId !== editorChapter.chapterId) {
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (started) {
       enablePleaseCheckFilterAndShowModal(message, runProgress(), reviewMode);

@@ -4,17 +4,11 @@
 //! meaning is unclear. It never suggests text changes.
 //! See plans/ai-review-clarity-flags-plan.md.
 
-use std::collections::HashSet;
-
 use serde_json::json;
 
-use super::{
-    batch_response_candidates, format_language_ref, format_review_target_sections,
-    retain_known_unique_rows, strip_markdown_code_fence,
-};
+use super::{format_language_ref, format_review_target_sections, review_comments};
 use crate::ai::types::{
-    AiAssistantRowWindowEntry, AiPromptOutputFormat, AiReviewBatchRequest, AiReviewBatchRowResult,
-    AiReviewGlossaryTerm, AiReviewRequest, AiReviewResponse,
+    AiAssistantRowWindowEntry, AiReviewBatchRequest, AiReviewGlossaryTerm, AiReviewRequest,
 };
 
 pub(super) const CLARITY_REVIEW_MODE: &str = "clarity";
@@ -92,14 +86,6 @@ fn push_context(sections: &mut Vec<String>, tag: &str, description: &str, contex
     }
 }
 
-fn clarity_response_contract() -> &'static str {
-    "Return only valid JSON:\n{\"comment\":\"\"}"
-}
-
-fn clarity_batch_response_contract() -> &'static str {
-    "Return only valid JSON:\n{\"rows\":[{\"rowId\":\"\",\"comment\":\"\"}]}\nReturn exactly one entry per row in <rows_to_check>, in the same order, each with its matching rowId."
-}
-
 pub(super) fn build_clarity_review_prompt(request: &AiReviewRequest) -> String {
     let target_code = if request.target_language_code.trim().is_empty() {
         &request.language_code
@@ -129,7 +115,7 @@ pub(super) fn build_clarity_review_prompt(request: &AiReviewRequest) -> String {
 
     let glossary_terms = glossary_terms_sections(&target_label, &request.glossary_terms);
 
-    let mut sections = vec![clarity_response_contract().to_string()];
+    let mut sections = vec![review_comments::response_contract().to_string()];
     sections.extend(clarity_guidance(&target_label));
     if let Some([rule, _]) = &glossary_terms {
         sections.push(rule.clone());
@@ -161,7 +147,7 @@ pub(super) fn build_clarity_review_prompt(request: &AiReviewRequest) -> String {
         "These rows come immediately after the row you are checking, for context only.",
         &format_target_context(after),
     );
-    sections.push(clarity_response_contract().to_string());
+    sections.push(review_comments::response_contract().to_string());
     sections.join("\n\n")
 }
 
@@ -175,7 +161,8 @@ pub(super) fn build_clarity_review_batch_prompt(request: &AiReviewBatchRequest) 
 
     let glossary_terms = glossary_terms_sections(&target_label, &request.glossary_terms);
 
-    let mut sections = vec![clarity_batch_response_contract().to_string()];
+    let response_contract = review_comments::batch_response_contract("rows_to_check");
+    let mut sections = vec![response_contract.clone()];
     sections.extend(clarity_guidance(&target_label));
     if let Some([rule, _]) = &glossary_terms {
         sections.push(rule.clone());
@@ -222,129 +209,8 @@ pub(super) fn build_clarity_review_batch_prompt(request: &AiReviewBatchRequest) 
         "These rows come immediately after the rows you are checking, for context only.",
         &format_target_context(&request.context_after),
     );
-    sections.push(clarity_batch_response_contract().to_string());
+    sections.push(response_contract);
     sections.join("\n\n")
-}
-
-pub(super) fn clarity_output_format() -> AiPromptOutputFormat {
-    AiPromptOutputFormat::JsonSchema {
-        name: "ai_clarity_review_response".to_string(),
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["comment"],
-            "properties": {
-                "comment": { "type": "string" }
-            }
-        }),
-    }
-}
-
-pub(super) fn clarity_batch_output_format() -> AiPromptOutputFormat {
-    AiPromptOutputFormat::JsonSchema {
-        name: "ai_clarity_review_batch_response".to_string(),
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["rows"],
-            "properties": {
-                "rows": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["rowId", "comment"],
-                        "properties": {
-                            "rowId": { "type": "string" },
-                            "comment": { "type": "string" }
-                        }
-                    }
-                }
-            }
-        }),
-    }
-}
-
-// `comment` is not defaulted: a response without it is malformed, not a
-// verdict that the row reads clearly.
-#[derive(serde::Deserialize)]
-struct ClarityStructuredResponse {
-    comment: String,
-}
-
-#[derive(serde::Deserialize)]
-struct ClarityBatchStructuredResponse {
-    rows: Vec<ClarityBatchStructuredRow>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClarityBatchStructuredRow {
-    #[serde(default)]
-    row_id: String,
-    // Rows without a comment field are dropped so the caller retries them
-    // through the single-row path, as rows without `reviewed` are in review.
-    comment: Option<String>,
-}
-
-fn clarity_review_response(comment: String) -> AiReviewResponse {
-    AiReviewResponse {
-        suggested_text: String::new(),
-        suggested_footnotes: Vec::new(),
-        suggested_image_caption: String::new(),
-        reviewed: None,
-        comment: comment.trim().to_string(),
-        prompt_text: String::new(),
-    }
-}
-
-pub(super) fn parse_clarity_review_response(text: &str) -> Result<AiReviewResponse, String> {
-    let trimmed = text.trim();
-    let stripped = strip_markdown_code_fence(trimmed);
-    let object_slice = trimmed
-        .find('{')
-        .and_then(|start| trimmed.rfind('}').map(|end| &trimmed[start..=end]));
-    for candidate in [trimmed, stripped].into_iter().chain(object_slice) {
-        if let Ok(parsed) = serde_json::from_str::<ClarityStructuredResponse>(candidate) {
-            return Ok(clarity_review_response(parsed.comment));
-        }
-    }
-    Err("The AI review returned a malformed response.".to_string())
-}
-
-/// Parses a clarity batch response, keeping only requested row ids (first
-/// occurrence wins). Returns the rows and any unknown ids the model returned.
-pub(super) fn parse_clarity_review_batch_response(
-    text: &str,
-    request: &AiReviewBatchRequest,
-) -> Result<(Vec<AiReviewBatchRowResult>, Vec<String>), String> {
-    for candidate in batch_response_candidates(text) {
-        if let Ok(parsed) = serde_json::from_str::<ClarityBatchStructuredResponse>(&candidate) {
-            let rows = parsed
-                .rows
-                .into_iter()
-                .filter_map(|row| {
-                    Some(AiReviewBatchRowResult {
-                        row_id: row.row_id.trim().to_string(),
-                        suggested_text: String::new(),
-                        suggested_footnotes: Vec::new(),
-                        suggested_image_caption: String::new(),
-                        reviewed: false,
-                        comment: row.comment?.trim().to_string(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            let allowed: HashSet<String> = request
-                .rows
-                .iter()
-                .map(|row| row.row_id.trim().to_string())
-                .collect();
-            return Ok(retain_known_unique_rows(rows, &allowed, |row| {
-                row.row_id.clone()
-            }));
-        }
-    }
-    Err("The AI review returned a malformed batch response.".to_string())
 }
 
 #[cfg(test)]
@@ -399,7 +265,7 @@ mod tests {
     fn single_prompt_uses_target_text_and_splits_context_at_the_row() {
         let prompt = build_clarity_review_prompt(&clarity_request());
 
-        assert!(prompt.starts_with(clarity_response_contract()));
+        assert!(prompt.starts_with(review_comments::response_contract()));
         assert!(prompt.contains("Read it as a fluent Vietnamese reader"));
         assert!(prompt.contains("write a short comment in Vietnamese"));
         assert!(prompt.contains("<context_before>\nThese rows come immediately before the row you are checking, for context only.\n\nCâu trước\n</context_before>"));
@@ -529,7 +395,7 @@ mod tests {
 
         let prompt = build_clarity_review_batch_prompt(&request);
 
-        assert!(prompt.starts_with(clarity_batch_response_contract()));
+        assert!(prompt.starts_with(&review_comments::batch_response_contract("rows_to_check")));
         assert!(prompt.contains("consecutive and form one continuous text"));
         assert!(prompt.contains("<context_before>\nThese rows come immediately before the rows you are checking, for context only.\n\nĐoạn trước\n</context_before>"));
         assert!(prompt.contains("<row id=\"r1\">\n<latest_translation>\nCâu một\n</latest_translation>\n\n<latest_image_caption>\nChú thích ảnh\n</latest_image_caption>\n</row>"));
@@ -538,89 +404,5 @@ mod tests {
         assert!(!prompt.contains("<context_after>"));
         assert!(!prompt.contains("Source one"));
         assert!(!prompt.contains("source r0"));
-    }
-
-    #[test]
-    fn single_response_requires_a_comment_field() {
-        let flagged = parse_clarity_review_response(
-            "```json\n{\"comment\":\"  \\\"tâm\\\" có thể hiểu hai cách. \"}\n```",
-        )
-        .expect("parse flagged");
-        assert_eq!(flagged.comment, "\"tâm\" có thể hiểu hai cách.");
-        assert!(flagged.suggested_text.is_empty());
-        assert_eq!(flagged.reviewed, None);
-
-        let clear = parse_clarity_review_response("{\"comment\":\"\"}").expect("parse clear");
-        assert_eq!(clear.comment, "");
-
-        assert!(parse_clarity_review_response("{}").is_err());
-        assert!(parse_clarity_review_response("{\"suggestedText\":\"x\"}").is_err());
-    }
-
-    #[test]
-    fn batch_response_keeps_requested_rows_and_drops_rows_without_a_comment() {
-        let request = AiReviewBatchRequest {
-            provider_id: AiProviderId::OpenAi,
-            model_id: "gpt-5.4".to_string(),
-            review_mode: Some("clarity".to_string()),
-            source_language_code: String::new(),
-            target_language_code: "vi".to_string(),
-            language_code: "vi".to_string(),
-            source_language: String::new(),
-            target_language: "Vietnamese".to_string(),
-            glossary_hints: vec![],
-            glossary_terms: vec![],
-            context_before: vec![],
-            context_after: vec![],
-            rows: ["r1", "r2", "r3"]
-                .into_iter()
-                .map(|row_id| AiReviewBatchRowInput {
-                    row_id: row_id.to_string(),
-                    latest_translation: "x".to_string(),
-                    footnotes: vec![],
-                    image_caption: String::new(),
-                    source_text: String::new(),
-                    source_footnotes: vec![],
-                    source_image_caption: String::new(),
-                    alternate_language_texts: vec![],
-                    target_language_history: vec![],
-                    qa_hints: vec![],
-                })
-                .collect(),
-            subtitle_cues: false,
-            sentence_group: false,
-            sentence_source_text: String::new(),
-            sentence_target_text: String::new(),
-            installation_id: None,
-        };
-
-        let (rows, unknown) = parse_clarity_review_batch_response(
-            "{\"rows\":[{\"rowId\":\"r1\",\"comment\":\"\"},{\"rowId\":\"r2\",\"comment\":\" Không rõ. \"},{\"rowId\":\"r3\"},{\"rowId\":\"r7\",\"comment\":\"x\"},{\"rowId\":\"r1\",\"comment\":\"dup\"}]}",
-            &request,
-        )
-        .expect("parse batch");
-
-        let summary = rows
-            .iter()
-            .map(|row| (row.row_id.as_str(), row.comment.as_str(), row.reviewed))
-            .collect::<Vec<_>>();
-        assert_eq!(summary, vec![("r1", "", false), ("r2", "Không rõ.", false)]);
-        assert_eq!(unknown, vec!["r7".to_string()]);
-        assert!(parse_clarity_review_batch_response("{\"comment\":\"\"}", &request).is_err());
-    }
-
-    #[test]
-    fn output_schemas_require_every_field() {
-        let AiPromptOutputFormat::JsonSchema { schema, .. } = clarity_output_format() else {
-            panic!("expected a JSON schema");
-        };
-        assert_eq!(schema["required"], json!(["comment"]));
-        let AiPromptOutputFormat::JsonSchema { schema, .. } = clarity_batch_output_format() else {
-            panic!("expected a JSON schema");
-        };
-        assert_eq!(
-            schema["properties"]["rows"]["items"]["required"],
-            json!(["rowId", "comment"])
-        );
     }
 }

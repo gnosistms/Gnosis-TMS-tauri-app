@@ -18,10 +18,19 @@ import { srtLinguisticRow } from "./editor-srt-grouping.js";
 // understand": target text only, flags and comments, never edits.
 // See plans/ai-review-clarity-flags-plan.md.
 export const EDITOR_AI_REVIEW_MODE_CLARITY = "clarity";
+export const EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS = "meaning-comments";
+
+export function isEditorAiReviewMeaningMode(mode) {
+  return mode === "meaning" || mode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
+}
+
+export function isEditorAiReviewCommentMode(mode) {
+  return mode === EDITOR_AI_REVIEW_MODE_CLARITY || mode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
+}
 
 export function normalizeEditorAiReviewMode(value) {
   const mode = String(value ?? "").trim();
-  return mode === "meaning" || mode === EDITOR_AI_REVIEW_MODE_CLARITY ? mode : "grammar";
+  return isEditorAiReviewMeaningMode(mode) || mode === EDITOR_AI_REVIEW_MODE_CLARITY ? mode : "grammar";
 }
 
 export function readEditorReviewRowFieldText(row, languageCode) {
@@ -78,6 +87,14 @@ export function editorAiReviewContentFingerprint(row, languageCode) {
     readEditorReviewRowFieldText(row, languageCode),
     readEditorReviewRowFootnote(row, languageCode),
     readEditorReviewRowImageCaption(row, languageCode),
+  ].join("\u0000"));
+}
+
+export function editorAiReviewMeaningFingerprint(row, sourceLanguageCode, targetLanguageCode) {
+  return hashString([
+    sourceLanguageCode,
+    editorAiReviewContentFingerprint(row, sourceLanguageCode),
+    editorAiReviewContentFingerprint(row, targetLanguageCode),
   ].join("\u0000"));
 }
 
@@ -203,6 +220,7 @@ export function buildEditorAiReviewRequest({
 }) {
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
   const clarity = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
+  const meaning = isEditorAiReviewMeaningMode(normalizedReviewMode);
   const rowId = rowIdentity(row);
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
   const targetLanguage = editorReviewLanguageByCode(chapterState, targetLanguageCode);
@@ -218,10 +236,10 @@ export function buildEditorAiReviewRequest({
     footnotes: readEditorReviewRowFootnotes(row, targetLanguageCode),
     imageCaption: readEditorReviewRowImageCaption(row, targetLanguageCode),
     sourceText: clarity ? "" : readEditorReviewRowFieldText(row, sourceLanguageCode),
-    sourceFootnotes: normalizedReviewMode === "meaning"
+    sourceFootnotes: meaning
       ? readEditorReviewRowFootnotes(row, sourceLanguageCode)
       : [],
-    sourceImageCaption: normalizedReviewMode === "meaning"
+    sourceImageCaption: meaning
       ? readEditorReviewRowImageCaption(row, sourceLanguageCode)
       : "",
     sourceLanguageCode,
@@ -229,22 +247,22 @@ export function buildEditorAiReviewRequest({
     sourceLanguage: normalizeReviewLanguageLabel(sourceLanguage, sourceLanguageCode),
     targetLanguage: normalizeReviewLanguageLabel(targetLanguage, targetLanguageCode),
     languageCode: languageBaseCode(targetLanguage) || targetLanguageCode,
-    glossaryHints: normalizedReviewMode === "meaning"
+    glossaryHints: meaning
       ? buildEditorAiReviewGlossaryHints(chapterState, row, sourceLanguageCode, targetLanguageCode)
       : [],
     ...(clarity ? { glossaryTerms: clarityGlossaryTerms(chapterState, [row], targetLanguageCode) } : {}),
     qaHints: Array.isArray(qaHints) ? qaHints : [],
-    alternateLanguageTexts: normalizedReviewMode === "meaning"
+    alternateLanguageTexts: meaning
       ? buildEditorAiReviewAlternateLanguageTexts(chapterState, row, sourceLanguageCode, targetLanguageCode)
       : [],
     // The clarity window is sized and filled from the target text: its reader
     // never sees the source.
-    rowWindow: normalizedReviewMode === "meaning"
+    rowWindow: meaning
       ? buildRowSourceContextWindow(chapterState, rowId, sourceLanguageCode, targetLanguageCode)
       : clarity
         ? buildRowSourceContextWindow(chapterState, rowId, targetLanguageCode, targetLanguageCode)
         : [],
-    targetLanguageHistory: normalizedReviewMode === "meaning" && Array.isArray(targetLanguageHistory)
+    targetLanguageHistory: meaning && Array.isArray(targetLanguageHistory)
       ? targetLanguageHistory
       : [],
   };
@@ -266,7 +284,7 @@ export function buildEditorAiReviewBatchRequest({
   installationId = null,
 }) {
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
-  const meaning = normalizedReviewMode === "meaning";
+  const meaning = isEditorAiReviewMeaningMode(normalizedReviewMode);
   const clarity = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
   const rowList = Array.isArray(rows) ? rows : [];
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
