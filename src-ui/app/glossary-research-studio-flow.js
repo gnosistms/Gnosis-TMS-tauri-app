@@ -866,15 +866,41 @@ export async function pauseStudio() {
 
 async function exitStudio() {
   const generation = ++operationGeneration;
-  studioView().openingStudyId = null;
+  const view = studioView(); const study = view.study;
+  view.openingStudyId = null;
   currentTiming?.finish("paused"); await currentTools?.cancel();
-  await persist();
-  studioView().busy = false;
+  if (generation !== operationGeneration) return;
+  // The exit checkpoint includes the edits waiting for autosave.
+  globalThis.clearTimeout(editSaveTimer);
+  let conflictNotice;
+  try {
+    await persist(study);
+  } catch (error) {
+    switch (error?.message ?? error) {
+      case "This research was changed in another window. Reopen it before saving.":
+        conflictNotice = "This study changed in another window. Unsaved edits were discarded. Reopen the study from Research.";
+        break;
+      case "This research was deleted in another window. Its files were not recreated.":
+      case "This research was deleted. Its evidence was not recreated.":
+        conflictNotice = "This study was deleted in another window. Unsaved edits were discarded.";
+        break;
+      default:
+        throw error;
+    }
+  }
+  if (generation !== operationGeneration) return;
+  view.busy = false;
   // Studio saves have already synced. End the earlier editor session before its
   // dirty flag can defer the fresh snapshot when reopening the same glossary.
   await syncAndStopGlossaryBackgroundSyncSession(renderStudio);
   if (generation !== operationGeneration) return;
-  await openGlossaryEditor(renderStudio, state.glossaryEditor.glossaryId);
+  if (conflictNotice) {
+    globalThis.clearTimeout(editSaveTimer);
+    view.study = null;
+  }
+  const opening = openGlossaryEditor(renderStudio, state.glossaryEditor.glossaryId);
+  if (conflictNotice) showNoticeBadge(conflictNotice, renderStudio, 10000);
+  await opening;
 }
 
 export function updateStudioInput(target) {

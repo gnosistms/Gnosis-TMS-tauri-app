@@ -3,7 +3,6 @@ import { expect, test } from "./test.js";
 async function mountStudio(page) {
   await page.addInitScript(() => {
     let next = 0; const jobs = new Map();
-    const saved = JSON.parse(localStorage.getItem("studio-test-studies") ?? "{}");
     const artifacts = JSON.parse(localStorage.getItem("studio-test-artifacts") ?? "{}");
     function expand(value) {
       if (value?._studioArtifact) {
@@ -26,7 +25,9 @@ async function mountStudio(page) {
       if (command === "plugin:app|version") return "0.8.125";
       if (command === "glossary_studio_storage") {
         const { input, operation } = args;
+        const saved = JSON.parse(localStorage.getItem("studio-test-studies") ?? "{}");
         if (operation === "artifact-write") {
+          if (!saved[input.studyId]) throw "This research was deleted. Its evidence was not recreated.";
           const refs = [];
           for (const value of input.value) {
             const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -44,7 +45,12 @@ async function mountStudio(page) {
             window.studioHoldSave = false;
             await new Promise((resolve) => { window.releaseStudioSave = resolve; });
           }
-          const row = { ...input.value, revision: (saved[input.value.id]?.revision ?? 0) + 1 };
+          if (window.studioCheckpointSaveError) throw window.studioCheckpointSaveError;
+          const previous = saved[input.value.id];
+          const revision = previous?.revision ?? 0;
+          if (!previous && input.expectedRevision > 0) throw "This research was deleted in another window. Its files were not recreated.";
+          if (input.expectedRevision != null && input.expectedRevision !== revision) throw "This research was changed in another window. Reopen it before saving.";
+          const row = { ...input.value, revision: revision + 1 };
           saved[row.id] = structuredClone(row); localStorage.setItem("studio-test-studies", JSON.stringify(saved));
           return { id: row.id, revision: row.revision, updatedAt: row.updatedAt };
         }
@@ -2358,6 +2364,65 @@ async function mountEntryPassStudy(page, paused = false) {
   }, paused);
 }
 
+test("Glossary returns from a paused study when a newer checkpoint already exists", async ({ page }) => {
+  await mountEntryPassStudy(page, true);
+  await page.getByRole("button", { name: "Review the errors yourself" }).click();
+  await expect(page.getByRole("button", { name: "Review paused research" })).toBeVisible();
+  const newerRevision = await page.evaluate(async () => {
+    const { state } = await import("/app/state.js");
+    const study = state.glossaryResearchStudio.study;
+    const saved = JSON.parse(localStorage.getItem("studio-test-studies"));
+    const newer = saved[study.id];
+    newer.revision += 1;
+    newer.pendingDecision.report = "Saved review from another window.";
+    localStorage.setItem("studio-test-studies", JSON.stringify(saved));
+    study.pendingDecision.report = "Unsaved review in this window.";
+    window.studioCalls.length = 0;
+    return newer.revision;
+  });
+
+  await page.getByRole("button", { name: "Glossary", exact: true }).click();
+  const research = page.getByRole("button", { name: "Research", exact: true });
+  await expect(research).toBeVisible();
+  await expect(page.getByText("This study changed in another window. Unsaved edits were discarded. Reopen the study from Research.")).toBeVisible();
+  const result = await page.evaluate(() => ({
+    revision: JSON.parse(localStorage.getItem("studio-test-studies"))["entry-pass"].revision,
+    saves: window.studioCalls.filter((c) => c.command === "glossary_studio_storage" && c.args.operation === "save").length,
+  }));
+  expect(result).toEqual({ revision: newerRevision, saves: 1 });
+
+  await research.click();
+  await page.getByRole("button", { name: "Open study" }).click();
+  await expect(page.getByRole("dialog").getByText("Saved review from another window.")).toBeVisible();
+});
+
+test("Glossary returns when the open study was deleted elsewhere", async ({ page }) => {
+  await mountEntryPassStudy(page, true);
+  await page.getByRole("button", { name: "Review the errors yourself" }).click();
+  await expect(page.getByRole("button", { name: "Review paused research" })).toBeVisible();
+  await page.evaluate(() => localStorage.setItem("studio-test-studies", "{}"));
+
+  await page.getByRole("button", { name: "Glossary", exact: true }).click();
+  await expect(page.getByText("This study was deleted in another window. Unsaved edits were discarded.")).toBeVisible();
+  await page.getByRole("button", { name: "Research", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New research" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open study" })).toHaveCount(0);
+});
+
+test("Glossary keeps the study open when its checkpoint cannot be written", async ({ page }) => {
+  await mountEntryPassStudy(page, true);
+  await page.getByRole("button", { name: "Review the errors yourself" }).click();
+  await expect(page.getByRole("button", { name: "Review paused research" })).toBeVisible();
+  await page.evaluate(() => { window.studioCheckpointSaveError = "Could not save research: disk full"; });
+
+  await page.getByRole("button", { name: "Glossary", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("Could not save research: disk full");
+  await expect(page.getByRole("heading", { name: "9 · Test complete entry" })).toBeVisible();
+  await page.evaluate(() => { window.studioCheckpointSaveError = null; });
+  await page.getByRole("button", { name: "Glossary", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Research", exact: true })).toBeVisible();
+});
+
 test("step9 collects a stable pass before one coordinated repair and finishes with every batch current", async ({ page }) => {
   await mountEntryPassStudy(page);
   await page.getByRole("button", { name: "Run this step", exact: true }).click();
@@ -2669,7 +2734,7 @@ test("compact corpus citations open complete saved source context on demand with
     const { saveStudioStudy } = await import(`/${"app"}/glossary-research-studio-query.js`);
     const { renderGlossaryResearchStudio } = await import(`/${"screens"}/glossary-research-studio.js`);
     const s = newStudioStudy({ ...state.glossaryEditor, installationId: 7, teamId: "team", term: "walk", corpus: "projects" }, "source-citation");
-    s.step = "4.5"; s.revision = 1;
+    s.step = "4.5"; s.revision = (await saveStudioStudy(s)).revision;
     s.passages = deduplicatePassages([{ id: "083baae125951446", text: "I walk through the complete saved source paragraph.",
       contextBefore: ["Earlier decisive context"], references: [{ title: "Test source", line_id: 42 }] }], ["walk"], "en");
     s.meanings = [{ id: "m1", definition: "Move on foot", evidence: ["083baae125951446"] }];
