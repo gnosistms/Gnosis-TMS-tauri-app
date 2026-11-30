@@ -1660,12 +1660,13 @@ pub(crate) fn apply_gtms_editor_ai_review_result_sync(
         input.please_check,
     )?;
     if !input.comment.trim().is_empty() {
-        append_ai_review_clarity_comment(
+        append_ai_review_comment(
             &mut row_value,
             &ai_review_comment_author_login(app)?,
             &input.language_code,
             &input.comment,
             &input.comment_fingerprint,
+            input.comment_kind,
         )?;
     }
 
@@ -1850,12 +1851,13 @@ pub(crate) fn apply_gtms_editor_ai_review_results_batch_sync(
             .as_deref()
             .filter(|_| !review_row.comment.trim().is_empty())
         {
-            append_ai_review_clarity_comment(
+            append_ai_review_comment(
                 &mut edit.value,
                 author_login,
                 &input.language_code,
                 &review_row.comment,
                 &review_row.comment_fingerprint,
+                review_row.comment_kind,
             )?;
         }
 

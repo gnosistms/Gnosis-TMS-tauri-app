@@ -118,6 +118,14 @@ struct StoredAiReviewCommentMeta {
 const AI_REVIEW_COMMENT_AUTHOR_NAME: &str = "AI Review";
 const AI_REVIEW_CLARITY_COMMENT_KIND: &str = "clarity";
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum AiReviewCommentKind {
+    #[default]
+    Clarity,
+    Meaning,
+}
+
 #[derive(Deserialize)]
 struct StoredEditorCommentsRowFile {
     #[serde(default)]
@@ -377,15 +385,36 @@ pub(super) fn ai_review_comment_author_login(app: &AppHandle) -> Result<String, 
     Ok(signed_in_editor_comment_author(app)?.login)
 }
 
-/// Appends an AI Review comment explaining why part of the row's
-/// `language_code` content is hard to understand.
-pub(super) fn append_ai_review_clarity_comment(
+pub(super) fn append_ai_review_comment(
     row_value: &mut Value,
     author_login: &str,
     language_code: &str,
     body: &str,
     content_fingerprint: &str,
+    kind: AiReviewCommentKind,
 ) -> Result<u64, String> {
+    let kind = match kind {
+        AiReviewCommentKind::Clarity => AI_REVIEW_CLARITY_COMMENT_KIND,
+        AiReviewCommentKind::Meaning => {
+            let has_current_comment = !content_fingerprint.is_empty()
+                && row_value["editor_comments"]
+                    .as_array()
+                    .is_some_and(|comments| {
+                        comments.iter().any(|comment| {
+                            let meta = &comment["ai_review"];
+                            meta["kind"].as_str() == Some("meaning")
+                                && meta["language_code"].as_str() == Some(language_code)
+                                && meta["content_fingerprint"].as_str() == Some(content_fingerprint)
+                        })
+                    });
+            if has_current_comment {
+                return Ok(row_value["editor_comments_revision"]
+                    .as_u64()
+                    .unwrap_or_default());
+            }
+            "meaning"
+        }
+    };
     let comment = StoredEditorComment {
         comment_id: uuid::Uuid::now_v7().to_string(),
         author_login: author_login.to_string(),
@@ -393,7 +422,7 @@ pub(super) fn append_ai_review_clarity_comment(
         body: body.trim().to_string(),
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         ai_review: Some(StoredAiReviewCommentMeta {
-            kind: AI_REVIEW_CLARITY_COMMENT_KIND.to_string(),
+            kind: kind.to_string(),
             language_code: language_code.to_string(),
             content_fingerprint: content_fingerprint.to_string(),
         }),
@@ -515,8 +544,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        ai_clarity_fingerprints, append_ai_review_clarity_comment, append_editor_comment,
-        delete_editor_comment, StoredEditorComment, StoredEditorCommentsRowFile,
+        ai_clarity_fingerprints, append_ai_review_comment, append_editor_comment,
+        delete_editor_comment, AiReviewCommentKind, StoredEditorComment,
+        StoredEditorCommentsRowFile,
     };
 
     #[test]
@@ -576,12 +606,13 @@ mod tests {
           }]
         });
 
-        let next_revision = append_ai_review_clarity_comment(
+        let next_revision = append_ai_review_comment(
             &mut row_value,
             "translator",
             "vi",
             "  Cụm \"tâm ấy\" không rõ chỉ điều gì.  ",
             "fp-1",
+            AiReviewCommentKind::Clarity,
         )
         .expect("AI comment append should succeed");
 
@@ -596,6 +627,42 @@ mod tests {
         assert_eq!(
             stored["ai_review"],
             json!({ "kind": "clarity", "language_code": "vi", "content_fingerprint": "fp-1" })
+        );
+    }
+
+    #[test]
+    fn meaning_comments_preserve_the_list_and_only_append_once_for_the_same_content() {
+        let mut row_value = json!({});
+        let body = "1. Propuesta para el texto.\n2. Propuesta para la nota.";
+        for (kind, fingerprint, expected_revision) in [
+            (AiReviewCommentKind::Clarity, "first", 1),
+            (AiReviewCommentKind::Meaning, "first", 2),
+            (AiReviewCommentKind::Meaning, "first", 2),
+            (AiReviewCommentKind::Meaning, "updated-source", 3),
+        ] {
+            let revision = append_ai_review_comment(
+                &mut row_value,
+                "translator",
+                "es",
+                body,
+                fingerprint,
+                kind,
+            )
+            .expect("AI comment should save");
+            assert_eq!(revision, expected_revision);
+        }
+
+        let stored: StoredEditorCommentsRowFile =
+            serde_json::from_value(row_value.clone()).expect("row should deserialize");
+        assert_eq!(stored.editor_comments.len(), 3);
+        assert_eq!(
+            row_value["editor_comments"][1]["ai_review"]["kind"],
+            "meaning"
+        );
+        assert_eq!(row_value["editor_comments"][1]["body"], body);
+        assert_eq!(
+            ai_clarity_fingerprints(&stored.editor_comments)["es"],
+            "first"
         );
     }
 

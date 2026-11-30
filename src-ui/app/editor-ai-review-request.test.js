@@ -69,6 +69,7 @@ test("buildEditorAiReviewBatchRequest flags adjacent subtitle cues for meaning r
   });
 
   assert.equal(build([state.rows[1], state.rows[2]], "meaning").subtitleCues, true);
+  assert.equal(build([state.rows[1], state.rows[2]], "meaning-comments").subtitleCues, true);
   assert.equal(build([state.rows[1], state.rows[3]], "meaning").subtitleCues, undefined);
   assert.equal(build([state.rows[1], state.rows[2]], "grammar").subtitleCues, undefined);
   delete state.sourceFormats;
@@ -246,7 +247,8 @@ test("AI Review clarity requests list the glossary terms underlined in the rows"
   assert.equal("glossaryTerms" in buildEditorAiReviewBatchRequest(request({ rows: state.rows, reviewMode: "grammar" })), false);
 });
 
-test("normalizeEditorAiReviewMode keeps the three AI Review modes", () => {
+test("normalizeEditorAiReviewMode keeps the four AI Review modes", () => {
+  assert.equal(normalizeEditorAiReviewMode(" meaning-comments "), "meaning-comments");
   assert.equal(normalizeEditorAiReviewMode("clarity"), "clarity");
   assert.equal(normalizeEditorAiReviewMode(" meaning "), "meaning");
   assert.equal(normalizeEditorAiReviewMode("other"), "grammar");

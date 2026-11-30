@@ -2,6 +2,8 @@ import { escapeHtml, loadingPrimaryButton, secondaryButton } from "../lib/ui.js"
 import { formatErrorForDisplay } from "../app/error-display.js";
 import {
   EDITOR_AI_REVIEW_MODE_CLARITY,
+  EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS,
+  isEditorAiReviewCommentMode,
   normalizeEditorAiReviewMode,
 } from "../app/editor-ai-review-request.js";
 import {
@@ -22,9 +24,10 @@ function renderError(modal) {
 }
 
 const REVIEW_MODE_OPTIONS = [
-  { value: "grammar", label: "Check spelling and grammar only" },
-  { value: EDITOR_AI_REVIEW_MODE_CLARITY, label: "Identify parts that are difficult to understand" },
-  { value: "meaning", label: "Also check the meaning against the source text" },
+  { value: "grammar", label: "Correct spelling and grammar directly" },
+  { value: EDITOR_AI_REVIEW_MODE_CLARITY, label: "Comment on parts that are difficult to understand" },
+  { value: EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS, label: "Comment where the meaning differs from the source" },
+  { value: "meaning", label: "Directly correct differences in meaning from the source" },
 ];
 
 function renderModeOptions(modal, disabled) {
@@ -166,8 +169,9 @@ function renderFilterEnabledModal(modal) {
     ? `<p class="modal__supporting"><strong>${completedCount} of ${totalCount}</strong> unreviewed translation${totalCount === 1 ? "" : "s"} ${completedCount === 1 ? "was" : "were"} reviewed in this run.</p>`
     : "";
 
-  if (normalizeEditorAiReviewMode(modal?.reviewMode) === EDITOR_AI_REVIEW_MODE_CLARITY) {
-    return renderClarityFinishedModal(modal, progressLine);
+  const reviewMode = normalizeEditorAiReviewMode(modal?.reviewMode);
+  if (isEditorAiReviewCommentMode(reviewMode)) {
+    return renderCommentReviewFinishedModal(modal, progressLine, reviewMode);
   }
 
   // A run that ended on an error must never present the success copy — with
@@ -230,7 +234,8 @@ function renderFilterEnabledModal(modal) {
   `;
 }
 
-function renderClarityFinishedModal(modal, progressLine) {
+function renderCommentReviewFinishedModal(modal, progressLine, reviewMode) {
+  const meaningComments = reviewMode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
   const flaggedCount = Number(modal?.flaggedCount) || 0;
   const okButton = loadingPrimaryButton({
     label: "Ok",
@@ -241,9 +246,15 @@ function renderClarityFinishedModal(modal, progressLine) {
     modalCancel: true,
     modalInitialFocus: true,
   });
-  const flaggedLine = `<p class="modal__supporting">The AI found <strong>${flaggedCount}</strong> translation${flaggedCount === 1 ? "" : "s"} with parts that are difficult to understand. It did not change any text.</p>`;
+  const flaggedDescription = meaningComments
+    ? "whose meaning differs from the source."
+    : "with parts that are difficult to understand. It did not change any text.";
+  const flaggedLine = `<p class="modal__supporting">The AI found <strong>${flaggedCount}</strong> translation${flaggedCount === 1 ? "" : "s"} ${flaggedDescription}</p>`;
 
   if (modal?.error) {
+    const stoppedMessage = meaningComments
+      ? "Open the Comments tab on flagged translations to read the suggested corrections. Run the check again to continue."
+      : "Translations the AI found difficult to understand are marked with the red &quot;please check&quot; (?) status and have a comment from AI Review, and the Please check filter is enabled so you can find them. Run the check again to continue &mdash; it skips translations it already commented on unless their text has changed.";
     return `
     <div class="modal-backdrop">
       <section class="card modal-card modal-card--compact modal-card--ai-translate-all" role="dialog" aria-modal="true" aria-labelledby="editor-ai-review-stopped-modal-title" data-modal-dialog="editor-ai-review:stopped" tabindex="-1">
@@ -253,7 +264,7 @@ function renderClarityFinishedModal(modal, progressLine) {
           ${renderError(modal)}
           ${progressLine}
           ${flaggedLine}
-          <p class="modal__supporting">Translations the AI found difficult to understand are marked with the red &quot;please check&quot; (?) status and have a comment from AI Review, and the Please check filter is enabled so you can find them. Run the check again to continue &mdash; it skips translations it already commented on unless their text has changed.</p>
+          <p class="modal__supporting">${stoppedMessage}</p>
           <div class="modal__actions">
             ${okButton}
           </div>
@@ -264,13 +275,14 @@ function renderClarityFinishedModal(modal, progressLine) {
   }
 
   if (flaggedCount === 0) {
+    const title = meaningComments ? "No differences in meaning found" : "Nothing difficult to understand";
     return `
     <div class="modal-backdrop">
       <section class="card modal-card modal-card--compact modal-card--ai-translate-all" role="dialog" aria-modal="true" aria-labelledby="editor-ai-review-finished-modal-title" data-modal-dialog="editor-ai-review:finished" tabindex="-1">
         <div class="card__body modal-card__body ai-translate-all-modal">
           <p class="card__eyebrow">AI REVIEW</p>
-          <h2 class="modal__title" id="editor-ai-review-finished-modal-title">Nothing difficult to understand</h2>
-          <p class="modal__supporting">The AI found no parts that are difficult to understand in the translations it checked, and it did not change any text.</p>
+          <h2 class="modal__title" id="editor-ai-review-finished-modal-title">${title}</h2>
+          ${meaningComments ? "" : '<p class="modal__supporting">The AI found no parts that are difficult to understand in the translations it checked, and it did not change any text.</p>'}
           ${progressLine}
           <div class="modal__actions">
             ${okButton}
@@ -281,20 +293,23 @@ function renderClarityFinishedModal(modal, progressLine) {
   `;
   }
 
+  const finishedMessage = meaningComments
+    ? "The Please check filter shows flagged translations. Open the Comments tab to see each difference in meaning and its suggested correction."
+    : "AI Review is finished, and the Please check filter is now enabled. Where part of a translation is difficult to understand, the AI set the red &quot;please check&quot; (?) status and wrote a comment explaining the problem.";
   return `
     <div class="modal-backdrop">
       <section class="card modal-card modal-card--compact modal-card--ai-translate-all" role="dialog" aria-modal="true" aria-labelledby="editor-ai-review-finished-modal-title" data-modal-dialog="editor-ai-review:finished" tabindex="-1">
         <div class="card__body modal-card__body ai-translate-all-modal">
           <p class="card__eyebrow">AI REVIEW</p>
           <h2 class="modal__title" id="editor-ai-review-finished-modal-title">Please check filter enabled</h2>
-          <p class="modal__supporting">AI Review is finished, and the Please check filter is now enabled. Where part of a translation is difficult to understand, the AI set the red &quot;please check&quot; (?) status and wrote a comment explaining the problem.</p>
+          <p class="modal__supporting">${finishedMessage}</p>
           ${flaggedLine}
           ${progressLine}
           <ul class="modal__list">
-            <li>Open the comments for each translation to read the AI's explanation.</li>
+            ${meaningComments ? "" : "<li>Open the comments for each translation to read the AI's explanation.</li>"}
             <li>When you're done with a translation, click the [?] button to remove the &quot;please check&quot; status. You can delete the AI's comment too.</li>
           </ul>
-          <p class="modal__supporting">If you run this check again, it skips translations it already commented on unless their text has changed.</p>
+          ${meaningComments ? "" : '<p class="modal__supporting">If you run this check again, it skips translations it already commented on unless their text has changed.</p>'}
           <div class="modal__actions">
             ${okButton}
           </div>

@@ -27,8 +27,8 @@ use crate::repo_layout_metadata::{
 
 use super::{
     chapter_editor_comments::{
-        ai_clarity_fingerprints, ai_review_comment_author_login, append_ai_review_clarity_comment,
-        StoredEditorComment,
+        ai_clarity_fingerprints, ai_review_comment_author_login, append_ai_review_comment,
+        AiReviewCommentKind, StoredEditorComment,
     },
     project_git::{
         ensure_gitattributes, ensure_repo_exists, ensure_valid_git_repo, find_chapter_path_by_id,
@@ -458,11 +458,13 @@ pub(crate) struct ApplyEditorAiReviewResultInput {
     suggested_image_caption: String,
     reviewed: bool,
     please_check: bool,
-    /// AI Review clarity comment to append in the same commit; empty for none.
+    /// AI Review comment to append in the same commit; empty for none.
     #[serde(default)]
     comment: String,
     #[serde(default)]
     comment_fingerprint: String,
+    #[serde(default)]
+    comment_kind: AiReviewCommentKind,
     #[serde(default)]
     ai_model: String,
 }
@@ -483,6 +485,8 @@ pub(crate) struct ApplyEditorAiReviewResultsBatchRowInput {
     comment: String,
     #[serde(default)]
     comment_fingerprint: String,
+    #[serde(default)]
+    comment_kind: AiReviewCommentKind,
 }
 
 #[derive(Deserialize)]

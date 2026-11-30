@@ -21,7 +21,7 @@ globalThis.window = {
       listen: async () => () => {},
     },
   },
-  setTimeout(callback) {
+  setTimeout() {
     return 1;
   },
   clearTimeout() {},
@@ -869,4 +869,106 @@ test("AI Review All clarity check explains when every unreviewed row was already
     state.editorChapter.aiReviewAllModal.error,
     "Every unreviewed translation was already checked, and none has changed since.",
   );
+});
+
+test("AI Review All saves meaning comments without edits and rechecks a batch row whose source changed", async () => {
+  resetSessionState();
+  editorAiReviewAllTestApi.resetActiveReviewAllRunId();
+  setupReviewRunProjectContext();
+  const mistranslated = {
+    ...row("row-a", { es: "No partirán.", vi: "Họ sẽ đi." }),
+    footnotes: { vi: [{ marker: 3, text: "Ghi chú." }] },
+    persistedFootnotes: { vi: [{ marker: 3, text: "Ghi chú." }] },
+    imageCaptions: { vi: "Chú thích." },
+    persistedImageCaptions: { vi: "Chú thích." },
+    aiClarityFingerprints: { vi: "earlier-clarity-comment" },
+  };
+  const edited = row("row-b", { es: "Es opcional.", vi: "Bắt buộc." });
+  const clear = row("row-c", { es: "Bien.", vi: "Tốt." });
+  state.editorChapter = { ...reviewBatchChapter(), rows: [mistranslated, edited, clear] };
+  updateEditorAiReviewAllMode(() => {}, "meaning-comments");
+
+  const comment = "1. «Họ sẽ đi» đảo ngược ý phủ định. Đề xuất «Họ sẽ không đi».\n2. Sửa chú thích.";
+  const fallbackComment = "1. «Bắt buộc» sai nghĩa. Đề xuất «Được phép».";
+  const saved = [];
+  const requests = [];
+  const historyRows = [];
+  invokeHandler = async (command, args) => {
+    if (command === "load_gtms_editor_field_history") {
+      historyRows.push(args.input.rowId);
+      return { entries: [] };
+    }
+    if (command === "run_ai_review") {
+      requests.push(args.request);
+      return { comment: fallbackComment, suggestedText: "Do not apply" };
+    }
+    if (command === "apply_gtms_editor_ai_review_result") {
+      saved.push(args.input);
+      return { ...args.input, commentCount: 1, commentsRevision: 1 };
+    }
+    return null;
+  };
+
+  const operations = reviewBatchOperations({
+    runAiReviewBatch: async (request) => {
+      requests.push(request);
+      operations.updateEditorChapterRow("row-b", (current) => ({
+        ...current,
+        fields: { ...current.fields, es: "Está permitido." },
+      }));
+      return {
+        rows: [
+          { rowId: "row-a", comment, suggestedText: "Do not apply" },
+          { rowId: "row-b", comment: "Comment based on the old source" },
+          { rowId: "row-c", comment: "", reviewed: true },
+        ],
+      };
+    },
+    applyAiReviewResultsBatch: async (input) => {
+      saved.push(...input.rows);
+      return {
+        ...applyBatchPayload(input),
+        rows: input.rows.map((entry) => ({
+          ...entry,
+          text: "Do not apply",
+          footnote: "",
+          imageCaption: "",
+          commentCount: 2,
+          commentsRevision: 2,
+          aiClarityFingerprints: mistranslated.aiClarityFingerprints,
+        })),
+      };
+    },
+  });
+  await confirmEditorAiReviewAll(() => {}, operations);
+
+  assert.deepEqual(requests.map((request) => request.reviewMode), ["meaning-comments", "meaning-comments"]);
+  assert.deepEqual(requests[0].rows.map((entry) => entry.sourceText), ["No partirán.", "Es opcional.", "Bien."]);
+  assert.equal(requests[1].sourceText, "Está permitido.");
+  assert.deepEqual(historyRows.sort(), ["row-a", "row-b", "row-c"]);
+  assert.deepEqual(saved.map((entry) => [entry.rowId, entry.comment]), [
+    ["row-a", comment],
+    ["row-b", fallbackComment],
+  ]);
+  for (const entry of saved) {
+    assert.equal(entry.commentKind, "meaning");
+    assert.ok(entry.commentFingerprint);
+    assert.equal(entry.suggestedText, "");
+    assert.deepEqual(entry.suggestedFootnotes, []);
+    assert.equal(entry.suggestedImageCaption, "");
+    assert.equal(entry.reviewed, false);
+    assert.equal(entry.pleaseCheck, true);
+  }
+  const [flagged, rechecked, untouched] = state.editorChapter.rows;
+  assert.deepEqual(flagged.fields, mistranslated.fields);
+  assert.deepEqual(flagged.footnotes, mistranslated.footnotes);
+  assert.deepEqual(flagged.imageCaptions, mistranslated.imageCaptions);
+  assert.deepEqual(flagged.aiClarityFingerprints, mistranslated.aiClarityFingerprints);
+  assert.deepEqual(flagged.fieldStates.vi, { reviewed: false, pleaseCheck: true });
+  assert.equal(flagged.commentCount, 2);
+  assert.equal(rechecked.fields.vi, edited.fields.vi);
+  assert.equal(untouched, clear);
+  assert.equal(state.editorChapter.aiReviewAllModal.completedCount, 3);
+  assert.equal(state.editorChapter.aiReviewAllModal.flaggedCount, 2);
+  assert.equal(state.editorChapter.filters.rowFilterMode, EDITOR_ROW_FILTER_MODE_PLEASE_CHECK);
 });
