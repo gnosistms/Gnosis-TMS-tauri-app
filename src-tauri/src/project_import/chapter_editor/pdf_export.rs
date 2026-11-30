@@ -2489,17 +2489,14 @@ fn prepare_typst_images_with_cache(
         .and_then(|cache| cache.disk_dir.clone());
     let total_images = (cached_images.len() + pending_images.len()) as u64;
     let cached_count = cached_images.len() as u64;
+    let message = "Preparing images…";
     if let Some(app) = app {
         emit_progress(
             app,
             job_id,
             "running",
             "preparing-images",
-            &if pending_images.is_empty() {
-                format!("Reusing prepared images ({total_images} of {total_images})…")
-            } else {
-                format!("Checking images ({cached_count} of {total_images})…")
-            },
+            message,
             PdfProgressValue::determinate(cached_count, total_images, "items"),
         );
     }
@@ -2515,7 +2512,7 @@ fn prepare_typst_images_with_cache(
         })
         .collect::<Vec<_>>();
     let results = Mutex::new(HashMap::<String, Result<ResolvedPdfImage, String>>::new());
-    let progress = Mutex::new((cached_count, cached_count));
+    let progress = Mutex::new(cached_count);
     run_pdf_image_pipeline(
         pending_images,
         cancelled,
@@ -2527,12 +2524,12 @@ fn prepare_typst_images_with_cache(
             (key, resolved)
         },
         |(key, resolved)| {
-            let (result, reused) = match resolved {
+            let result = match resolved {
                 Ok(ResolvedPdfImage::Bytes(bytes)) => {
-                    let (bytes, reused) = prepare_pdf_image_bytes(bytes, disk_dir.as_deref());
-                    (Ok(ResolvedPdfImage::Bytes(bytes)), reused)
+                    let (bytes, _) = prepare_pdf_image_bytes(bytes, disk_dir.as_deref());
+                    Ok(ResolvedPdfImage::Bytes(bytes))
                 }
-                other => (other, false),
+                other => other,
             };
             if let Ok(mut results) = results.lock() {
                 results.insert(key, result);
@@ -2541,18 +2538,14 @@ fn prepare_typst_images_with_cache(
             }
             if let Some(app) = app {
                 let mut progress = progress.lock().unwrap_or_else(|error| error.into_inner());
-                progress.0 += 1;
-                progress.1 += u64::from(reused);
-                let (current, reused) = *progress;
+                *progress += 1;
                 emit_progress(
                     app,
                     job_id,
                     "running",
                     "preparing-images",
-                    &format!(
-                        "Images ready ({current} of {total_images}, {reused} from the PDF cache)…"
-                    ),
-                    PdfProgressValue::determinate(current, total_images, "items"),
+                    message,
+                    PdfProgressValue::determinate(*progress, total_images, "items"),
                 );
             }
         },
