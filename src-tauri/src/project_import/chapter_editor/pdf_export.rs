@@ -2489,17 +2489,14 @@ fn prepare_typst_images_with_cache(
         .and_then(|cache| cache.disk_dir.clone());
     let total_images = (cached_images.len() + pending_images.len()) as u64;
     let cached_count = cached_images.len() as u64;
+    let message = "Preparing images…";
     if let Some(app) = app {
         emit_progress(
             app,
             job_id,
             "running",
             "preparing-images",
-            &if pending_images.is_empty() {
-                format!("Reusing prepared images ({total_images} of {total_images})…")
-            } else {
-                format!("Checking images ({cached_count} of {total_images})…")
-            },
+            message,
             PdfProgressValue::determinate(cached_count, total_images, "items"),
         );
     }
@@ -2515,7 +2512,7 @@ fn prepare_typst_images_with_cache(
         })
         .collect::<Vec<_>>();
     let results = Mutex::new(HashMap::<String, Result<ResolvedPdfImage, String>>::new());
-    let progress = Mutex::new((cached_count, cached_count));
+    let progress = Mutex::new(cached_count);
     run_pdf_image_pipeline(
         pending_images,
         cancelled,
@@ -2527,12 +2524,12 @@ fn prepare_typst_images_with_cache(
             (key, resolved)
         },
         |(key, resolved)| {
-            let (result, reused) = match resolved {
+            let result = match resolved {
                 Ok(ResolvedPdfImage::Bytes(bytes)) => {
-                    let (bytes, reused) = prepare_pdf_image_bytes(bytes, disk_dir.as_deref());
-                    (Ok(ResolvedPdfImage::Bytes(bytes)), reused)
+                    let (bytes, _) = prepare_pdf_image_bytes(bytes, disk_dir.as_deref());
+                    Ok(ResolvedPdfImage::Bytes(bytes))
                 }
-                other => (other, false),
+                other => other,
             };
             if let Ok(mut results) = results.lock() {
                 results.insert(key, result);
@@ -2541,18 +2538,14 @@ fn prepare_typst_images_with_cache(
             }
             if let Some(app) = app {
                 let mut progress = progress.lock().unwrap_or_else(|error| error.into_inner());
-                progress.0 += 1;
-                progress.1 += u64::from(reused);
-                let (current, reused) = *progress;
+                *progress += 1;
                 emit_progress(
                     app,
                     job_id,
                     "running",
                     "preparing-images",
-                    &format!(
-                        "Images ready ({current} of {total_images}, {reused} from the PDF cache)…"
-                    ),
-                    PdfProgressValue::determinate(current, total_images, "items"),
+                    message,
+                    PdfProgressValue::determinate(*progress, total_images, "items"),
                 );
             }
         },
@@ -3113,6 +3106,13 @@ fn typst_preamble(document: &ExportDocument, paper_size: &str) -> String {
     } else {
         String::new()
     };
+    // Automatic fallback can pick a face with partial Hebrew coverage and leave
+    // boxes in pointed text even when the curated Hebrew font is available.
+    let hebrew_rule = if document_scripts(document).contains("hebrew") {
+        HEBREW_RUN_RULE
+    } else {
+        ""
+    };
     // Kindred style: Alegreya leads titles and body headings on Latin-script
     // exports, with the body's own fallbacks behind it. Body headings are set
     // in capitals so an H3, only half a point above the body size, still reads
@@ -3194,7 +3194,7 @@ fn typst_preamble(document: &ExportDocument, paper_size: &str) -> String {
         ""
     };
     format!(
-        "#set page(paper: \"{paper_size}\", margin: {margins}, numbering: \"1\")\n#set text(font: ({family_list}), size: {size_pt}pt, lang: {}, dir: {direction})\n{word_spacing}#set par(justify: true, leading: {leading_em}em, spacing: {leading_em}em)\n{GNOSIS_FOOTNOTE_RULE}{greek_rule}{heading_rule}{dropcap_rule}{title_rule}#show link: set text(fill: rgb(\"245c8a\"))\n{GNOSIS_IMAGE_RULE}#let gnosis-quote-indent = {quote_indent}\n{GNOSIS_QUOTE_RULE}\n",
+        "#set page(paper: \"{paper_size}\", margin: {margins}, numbering: \"1\")\n#set text(font: ({family_list}), size: {size_pt}pt, lang: {}, dir: {direction})\n{word_spacing}#set par(justify: true, leading: {leading_em}em, spacing: {leading_em}em)\n{GNOSIS_FOOTNOTE_RULE}{greek_rule}{hebrew_rule}{heading_rule}{dropcap_rule}{title_rule}#show link: set text(fill: rgb(\"245c8a\"))\n{GNOSIS_IMAGE_RULE}#let gnosis-quote-indent = {quote_indent}\n{GNOSIS_QUOTE_RULE}\n",
         typst_string(&document.language_code),
         quote_indent = paragraph_indent(&document.language_code),
     )
@@ -3204,6 +3204,8 @@ fn typst_preamble(document: &ExportDocument, paper_size: &str) -> String {
 /// across typefaces. Completed with the family name and a closing parenthesis.
 const GREEK_RUN_RULE_PREFIX: &str =
     "#show regex(\"[\\u{0370}-\\u{03FF}\\u{1F00}-\\u{1FFF}]+\"): set text(font: ";
+const HEBREW_RUN_RULE: &str =
+    "#show regex(\"[\\u{0590}-\\u{05FF}\\u{FB1D}-\\u{FB4F}]+\"): set text(font: \"Noto Serif Hebrew\")\n";
 
 /// Knuth-style footnotes: a normal baseline number sits in a fixed, right-aligned
 /// gutter while wrapped lines share one stable left edge and later paragraphs
@@ -6581,6 +6583,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pdf_embeds_noto_for_pointed_hebrew_in_a_vietnamese_footnote() {
+        if std::env::var_os("GNOSIS_TYPST_BIN").is_none()
+            || std::env::var_os("GNOSIS_TYPST_SMOKE_FONT_DIR").is_none()
+        {
+            return;
+        }
+        let document = ExportDocument {
+            title: "Chú thích".into(),
+            language_code: "vi".into(),
+            book_parts: Vec::new(),
+            blocks: vec![
+                text_block("paragraph", "Dẫn lời Kinh Thánh [1]."),
+                ExportBlock::Footnote {
+                    number: 1,
+                    marker: 1,
+                    anchor_block: Some(0),
+                    text: "Phiên âm trong Kinh Thánh Cựu Ước là (צַ֚ו לָצָו֙ צַ֣ו לָצָ֔ו קַ֥ו לָקָ֖ו קַ֣ו לָקָ֑ו זְעֵ֥יר שָׁ֖ם זְעֵ֥יר שָֽׁם).".into(),
+                },
+            ],
+        };
+        let workspace = pdf_workspace().unwrap();
+        let _cleanup = WorkspaceCleanup(workspace.clone());
+        let image_cache_session = begin_pdf_image_cache(&test_image_cache_scope("hebrew-footnote"));
+        let options = PdfWorkspacePreparationOptions {
+            footnote_links: PdfFootnoteLinks::Urls,
+            paper_size: "a5",
+            image_cache_session: &image_cache_session,
+            layout: TypstLayout::Export,
+        };
+        prepare_typst_workspace(
+            None,
+            "",
+            &workspace,
+            &document,
+            &options,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let pdf_path = workspace.join("chapter.pdf");
+        run_typst_for_test(
+            &[
+                "compile".as_ref(),
+                workspace.join("chapter.typ").as_os_str(),
+                pdf_path.as_os_str(),
+            ],
+            &workspace,
+        );
+        let pdf = fs::read(pdf_path).unwrap();
+        let embeds = |family: &[u8]| pdf.windows(family.len()).any(|bytes| bytes == family);
+        assert!(embeds(b"NotoSerifHebrew-Regular"));
+        assert!(!embeds(b"LibertinusSerif-Regular"));
     }
 
     #[test]
