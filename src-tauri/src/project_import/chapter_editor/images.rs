@@ -330,12 +330,18 @@ fn wordpress_media_lookup(image_url: &str) -> Option<WordPressMediaLookup> {
         site
     };
     let mut exact_endpoint = endpoint.clone();
-    exact_endpoint
-        .query_pairs_mut()
-        .append_pair("slug", &slug)
-        .append_pair("per_page", "1")
-        .append_pair("media_type", media_type)
-        .append_pair("_fields", fields);
+    {
+        let mut query = exact_endpoint.query_pairs_mut();
+        query
+            .append_pair("slug", &slug)
+            .append_pair("per_page", "1");
+        // WordPress can exclude SVGs from its image filter. The exact-slug
+        // result is already checked against the requested file URL.
+        if media_type != "image" {
+            query.append_pair("media_type", media_type);
+        }
+        query.append_pair("_fields", fields);
+    }
     let mut endpoints = vec![exact_endpoint];
     endpoints.extend(searches.into_iter().map(|search| {
         let mut search_endpoint = endpoint.clone();
@@ -2335,29 +2341,55 @@ mod tests {
 
     #[test]
     fn wordpress_media_lookup_asks_for_the_media_kind_of_the_url() {
-        let media_type = |url: &str| {
-            wordpress_media_lookup(url).map(|lookup| {
-                lookup_endpoint_with_query(&lookup, "slug")
+        for (filename, exact_type, search_type) in [
+            ("talk.mp3", Some("audio"), "audio"),
+            ("talk.mp4", Some("video"), "video"),
+            ("photo.jpg", None, "image"),
+        ] {
+            let url = format!("https://example.com/wp-content/uploads/{filename}");
+            let lookup = wordpress_media_lookup(&url).expect("WordPress media lookup");
+            let media_type = |query_key| {
+                lookup_endpoint_with_query(&lookup, query_key)
                     .query_pairs()
                     .find(|(key, _)| key == "media_type")
                     .map(|(_, value)| value.into_owned())
-                    .unwrap_or_default()
-            })
-        };
+            };
+            assert_eq!(media_type("slug").as_deref(), exact_type, "{filename}");
+            assert_eq!(
+                media_type("search").as_deref(),
+                Some(search_type),
+                "{filename}"
+            );
+        }
+        assert!(wordpress_media_lookup("https://videopress.com/v/OcobLTqC").is_none());
+        assert!(wordpress_media_lookup("https://youtu.be/dQw4w9WgXcQ").is_none());
+    }
+
+    #[test]
+    fn wordpress_svg_caption_lookup_uses_an_unfiltered_slug_and_matches_the_file_url() {
+        let image_url =
+            "https://gnosisvn.org/wp-content/uploads/2025/12/Coat_of_arms_of_Mexico.svg";
+        let lookup = wordpress_media_lookup(image_url).expect("WordPress SVG lookup");
+        let exact_endpoint = &lookup.endpoints[0];
+
         assert_eq!(
-            media_type("https://example.com/wp-content/uploads/2026/07/talk.mp3").as_deref(),
-            Some("audio")
+            exact_endpoint.as_str(),
+            "https://gnosisvn.org/wp-json/wp/v2/media?slug=coat_of_arms_of_mexico&per_page=1&_fields=caption%2Csource_url%2Cmedia_details"
         );
+        let response = json!([
+            {
+                "source_url": "https://gnosisvn.org/wp-content/uploads/2025/11/Coat_of_arms_of_Mexico.svg",
+                "caption": { "rendered": "<p>Another attachment</p>" }
+            },
+            {
+                "source_url": image_url,
+                "caption": { "rendered": "<p>Quốc huy Mexico</p>" }
+            }
+        ]);
         assert_eq!(
-            media_type("https://example.com/wp-content/uploads/2026/07/talk.mp4").as_deref(),
-            Some("video")
+            wordpress_caption_from_media_response(&response, &lookup.image_identity),
+            Some(WordPressCaptionMatch::Caption("Quốc huy Mexico".into()))
         );
-        assert_eq!(
-            media_type("https://example.com/wp-content/uploads/2026/07/photo.jpg").as_deref(),
-            Some("image")
-        );
-        assert_eq!(media_type("https://videopress.com/v/OcobLTqC"), None);
-        assert_eq!(media_type("https://youtu.be/dQw4w9WgXcQ"), None);
     }
 
     #[test]
