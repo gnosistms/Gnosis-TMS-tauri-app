@@ -42,7 +42,7 @@ export function readEditorReviewRowFieldText(row, languageCode) {
     : String(row?.fields?.[languageCode] ?? "");
 }
 
-export function readEditorReviewRowFootnote(row, languageCode) {
+function readEditorReviewRowFootnote(row, languageCode) {
   if (!languageCode) {
     return "";
   }
@@ -63,6 +63,29 @@ export function readEditorReviewRowImageCaption(row, languageCode) {
   return typeof row?.imageCaptions?.[languageCode] === "string"
     ? row.imageCaptions[languageCode]
     : String(row?.imageCaptions?.[languageCode] ?? "");
+}
+
+// Footnote markers identify notes across the row's language columns.
+export function editorAiReviewTargetSections(row, targetCode, reviewMode, sourceCode) {
+  const latestTranslation = readEditorReviewRowFieldText(row, targetCode);
+  const footnotes = readEditorReviewRowFootnotes(row, targetCode);
+  const imageCaption = readEditorReviewRowImageCaption(row, targetCode);
+  if (reviewMode !== EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS) {
+    return { latestTranslation, footnotes, imageCaption };
+  }
+  const sourceMarkers = new Set(readEditorReviewRowFootnotes(row, sourceCode)
+    .filter((note) => note.text.trim()).map((note) => note.marker));
+  return {
+    latestTranslation: readEditorReviewRowFieldText(row, sourceCode).trim() ? latestTranslation : "",
+    footnotes: footnotes.filter((note) => sourceMarkers.has(note.marker)),
+    imageCaption: readEditorReviewRowImageCaption(row, sourceCode).trim() ? imageCaption : "",
+  };
+}
+
+function reviewContextRows(entries, reviewMode) {
+  return reviewMode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS
+    ? entries.filter((entry) => entry.sourceText.trim())
+    : entries;
 }
 
 // cyrb53: a fast, well-mixed 53-bit string hash.
@@ -91,10 +114,13 @@ export function editorAiReviewContentFingerprint(row, languageCode) {
 }
 
 export function editorAiReviewMeaningFingerprint(row, sourceLanguageCode, targetLanguageCode) {
+  const { latestTranslation, footnotes, imageCaption } = editorAiReviewTargetSections(
+    row, targetLanguageCode, EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS, sourceLanguageCode,
+  );
   return hashString([
     sourceLanguageCode,
     editorAiReviewContentFingerprint(row, sourceLanguageCode),
-    editorAiReviewContentFingerprint(row, targetLanguageCode),
+    hashString([latestTranslation, editorFootnotesPlainText(footnotes), imageCaption].join("\u0000")),
   ].join("\u0000"));
 }
 
@@ -224,17 +250,17 @@ export function buildEditorAiReviewRequest({
   const rowId = rowIdentity(row);
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
   const targetLanguage = editorReviewLanguageByCode(chapterState, targetLanguageCode);
-  const latestTranslation = readEditorReviewRowFieldText(row, targetLanguageCode);
+  const target = editorAiReviewTargetSections(row, targetLanguageCode, normalizedReviewMode, sourceLanguageCode);
+  const includeBodyContext = meaning
+    && (normalizedReviewMode !== EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS || Boolean(target.latestTranslation.trim()));
   const request = {
     providerId,
     modelId,
     reviewMode: normalizedReviewMode,
     // Splits the clarity context window into the rows before and after.
     ...(clarity ? { rowId } : {}),
-    text: latestTranslation,
-    latestTranslation,
-    footnotes: readEditorReviewRowFootnotes(row, targetLanguageCode),
-    imageCaption: readEditorReviewRowImageCaption(row, targetLanguageCode),
+    text: target.latestTranslation,
+    ...target,
     sourceText: clarity ? "" : readEditorReviewRowFieldText(row, sourceLanguageCode),
     sourceFootnotes: meaning
       ? readEditorReviewRowFootnotes(row, sourceLanguageCode)
@@ -252,17 +278,17 @@ export function buildEditorAiReviewRequest({
       : [],
     ...(clarity ? { glossaryTerms: clarityGlossaryTerms(chapterState, [row], targetLanguageCode) } : {}),
     qaHints: Array.isArray(qaHints) ? qaHints : [],
-    alternateLanguageTexts: meaning
+    alternateLanguageTexts: includeBodyContext
       ? buildEditorAiReviewAlternateLanguageTexts(chapterState, row, sourceLanguageCode, targetLanguageCode)
       : [],
     // The clarity window is sized and filled from the target text: its reader
     // never sees the source.
-    rowWindow: meaning
-      ? buildRowSourceContextWindow(chapterState, rowId, sourceLanguageCode, targetLanguageCode)
-      : clarity
-        ? buildRowSourceContextWindow(chapterState, rowId, targetLanguageCode, targetLanguageCode)
-        : [],
-    targetLanguageHistory: meaning && Array.isArray(targetLanguageHistory)
+    rowWindow: meaning || clarity
+      ? reviewContextRows(buildRowSourceContextWindow(
+        chapterState, rowId, clarity ? targetLanguageCode : sourceLanguageCode, targetLanguageCode,
+      ), normalizedReviewMode)
+      : [],
+    targetLanguageHistory: includeBodyContext && Array.isArray(targetLanguageHistory)
       ? targetLanguageHistory
       : [],
   };
@@ -292,18 +318,19 @@ export function buildEditorAiReviewBatchRequest({
 
   const rowInputs = rowList.map((row) => {
     const rowId = rowIdentity(row);
+    const target = editorAiReviewTargetSections(row, targetLanguageCode, normalizedReviewMode, sourceLanguageCode);
+    const includeBodyContext = meaning
+      && (normalizedReviewMode !== EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS || Boolean(target.latestTranslation.trim()));
     return {
       rowId,
-      latestTranslation: readEditorReviewRowFieldText(row, targetLanguageCode),
-      footnotes: readEditorReviewRowFootnotes(row, targetLanguageCode),
-      imageCaption: readEditorReviewRowImageCaption(row, targetLanguageCode),
+      ...target,
       sourceText: meaning ? readEditorReviewRowFieldText(row, sourceLanguageCode) : "",
       sourceFootnotes: meaning ? readEditorReviewRowFootnotes(row, sourceLanguageCode) : [],
       sourceImageCaption: meaning ? readEditorReviewRowImageCaption(row, sourceLanguageCode) : "",
-      alternateLanguageTexts: meaning
+      alternateLanguageTexts: includeBodyContext
         ? buildEditorAiReviewAlternateLanguageTexts(chapterState, row, sourceLanguageCode, targetLanguageCode)
         : [],
-      targetLanguageHistory: meaning
+      targetLanguageHistory: includeBodyContext
         ? (targetLanguageHistoryByRowId.get(rowId) ?? [])
         : [],
       qaHints: qaHintsByRowId.get(rowId) ?? [],
@@ -343,8 +370,8 @@ export function buildEditorAiReviewBatchRequest({
     targetLanguage: normalizeReviewLanguageLabel(targetLanguage, targetLanguageCode),
     glossaryHints,
     ...(clarity ? { glossaryTerms: clarityGlossaryTerms(chapterState, rowList, targetLanguageCode) } : {}),
-    contextBefore,
-    contextAfter,
+    contextBefore: reviewContextRows(contextBefore, normalizedReviewMode),
+    contextAfter: reviewContextRows(contextAfter, normalizedReviewMode),
     rows: rowInputs,
   };
   // Translate All may have moved words between adjacent subtitle cues, so a

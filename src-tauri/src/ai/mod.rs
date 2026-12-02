@@ -143,7 +143,7 @@ fn meaning_review_guidance() -> &'static str {
 
 fn meaning_review_comment_guidance(target_language: &str) -> [String; 2] {
     [
-        "Task:\nCompare the latest translation with the source for changes in meaning, including mistranslations, omissions, and additions. Review the main text, footnotes, and image caption. Respect the translator's wording when it conveys the intended meaning. Consider edit history and matched QA notes as context. Flag spelling, grammar, and QA issues only when they change the meaning.".to_string(),
+        "Task:\nCompare each translated passage with its corresponding source for changes in meaning. Report mistranslations, omitted source ideas, and wording that changes what the source says. Skip standalone translator-added sentences with no source counterpart, even inside a translated paragraph. Compare main text with main text, captions with source captions, and footnotes only with the same source marker. Ignore translator-only captions, notes, and their inline markers. Never use neighboring rows or other sections as a substitute for a missing source. Respect the translator's wording when it conveys the intended meaning. Consider edit history and matched QA notes as context. Flag spelling, grammar, and QA issues only when they change the meaning.".to_string(),
         format!(
             "Comment rule (per row):\nReturn an empty comment when there is no change in meaning to report. Otherwise write a short numbered list in {target_language}, with one item per issue. Identify the affected wording or missing idea, explain how it differs from the source, and propose a concrete replacement, addition, or deletion in the target language. Name the relevant footnote or image caption when applicable. Preserve existing footnote markers in suggestions. Put the entire list in the comment field, with each item on a new line."
         ),
@@ -4762,6 +4762,8 @@ mod tests {
             assert!(prompt.contains("Source caption."));
             assert!(prompt.contains("write a short numbered list in Vietnamese"));
             assert!(prompt.contains("explain how it differs from the source"));
+            assert!(prompt.contains("Skip standalone translator-added sentences"));
+            assert!(prompt.contains("footnotes only with the same source marker"));
             assert!(prompt.contains("propose a concrete replacement, addition, or deletion"));
             assert!(!prompt.contains("suggestedText"));
         }
