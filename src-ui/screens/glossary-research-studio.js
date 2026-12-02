@@ -8,7 +8,7 @@ import { STUDIO_STEPS, STUDIO_DICTIONARY_REVIEW_VERSION, activeMeanings, meaning
   currentStudioFinding, studioReviewOverride } from "../app/glossary-research-studio-workflow.js";
 import { studioGlossaryEntries } from "../app/glossary-research-studio-query.js";
 import { studioStepDescription } from "../app/glossary-research-studio-step-descriptions.js";
-import { studyAssignments, studioNeedsFormOffer, studioTranslationChoices, STUDIO_NEW_TRANSLATION } from "../app/glossary-research-studio-testing.js";
+import { studyAssignments, studioEntryFindingKind, studioNeedsFormOffer, studioTranslationChoices, STUDIO_NEW_TRANSLATION } from "../app/glossary-research-studio-testing.js";
 import { currentStudioRecommendation, sourceSummaryMustBeSkipped, studioCanRecommendSkip, studioFormsResearchStarted, studioResearchStarted } from "../app/glossary-research-studio-recommendations.js";
 import { STUDIO_AUTO_CHOICE_MS, studioAutoChoiceCountdown, studioAutoChoiceText } from "../app/glossary-research-studio-auto-choice.js";
 
@@ -137,21 +137,26 @@ function findingActions(s, view, choice, translation, signature) {
 }
 
 function trialFindings(trial, s, view, key, signature) {
-  const groups = new Map();
-  for (const choice of trial.choices ?? []) {
-    if (!choice.problem) continue;
-    if (!groups.has(choice.paragraphId)) groups.set(choice.paragraphId, []);
-    groups.get(choice.paragraphId).push(choice);
-  }
-  if (!groups.size) return "";
-  return `<section class="studio-findings"><h3>Findings to review</h3>${[...groups].map(([paragraphId, choices]) => {
-    const source = s.passages.find((p) => p.id === paragraphId);
-    const translation = trial.translations?.find((p) => p.paragraphId === paragraphId)?.translation;
-    return `<section class="studio-entry">${source ? paragraph({ ...source, translation, contextKey: `${key}:finding:${paragraphId}`,
-      highlightOccurrences: source.occurrences.filter((o) => choices.some((c) => c.occurrenceId === o.id)) }, s) : ""}
-      ${choices.map((c) => `<div class="studio-finding"><p class="modal__error">${narrative(c.problem)}</p>${findingActions(s, view, c, translation, signature)}
-        ${button("Review meaning", `review-assignment:${encodeURIComponent(c.paragraphId)}:${encodeURIComponent(c.occurrenceId)}`, { disabled: view.busy })}</div>`).join("")}</section>`;
-  }).join("")}</section>`;
+  const findings = (trial.choices ?? []).filter((c) => c.problem);
+  const categories = s.step === "9" ? [["meaning", "Meaning errors"], ["wording", "Unapproved wording"], ["span", "Target wording checks"], ["guidance", "Selection guidance"]]
+    : [["all", "Findings to review"]];
+  return categories.map(([kind, label]) => {
+    const groups = new Map();
+    for (const choice of findings) {
+      if (kind !== "all" && studioEntryFindingKind(choice) !== kind) continue;
+      if (!groups.has(choice.paragraphId)) groups.set(choice.paragraphId, []);
+      groups.get(choice.paragraphId).push(choice);
+    }
+    if (!groups.size) return "";
+    return `<section class="studio-findings"><h3>${label}</h3>${[...groups].map(([paragraphId, choices]) => {
+      const source = s.passages.find((p) => p.id === paragraphId);
+      const translation = trial.translations?.find((p) => p.paragraphId === paragraphId)?.translation;
+      return `<section class="studio-entry">${source ? paragraph({ ...source, translation, contextKey: `${key}:finding:${paragraphId}`,
+        highlightOccurrences: source.occurrences.filter((o) => choices.some((c) => c.occurrenceId === o.id)) }, s) : ""}
+        ${choices.map((c) => `<div class="studio-finding"><p class="modal__error">${narrative(c.problem)}</p>${findingActions(s, view, c, translation, signature)}
+          ${button("Review meaning", `review-assignment:${encodeURIComponent(c.paragraphId)}:${encodeURIComponent(c.occurrenceId)}`, { disabled: view.busy })}</div>`).join("")}</section>`;
+    }).join("")}</section>`;
+  }).join("");
 }
 
 
@@ -384,6 +389,18 @@ function needsFormDialog(s, decision) {
         ${choice === STUDIO_NEW_TRANSLATION ? `<label class="field"><span class="field__label">New translation</span><input class="field__input" data-studio-decision="newTranslation" value="${e(s.decisionInput.newTranslation)}" data-modal-initial-focus></label>` : ""}`,
       actions: button("Back", "decision:ask") + primaryButton("Continue", "studio:decision:choose") };
   }
+  if (decision.kind === "wording-review") {
+    const number = meaningNumber(s, offer.meaningId);
+    const meaning = s.meanings.find((m) => m.id === offer.meaningId);
+    const count = `<p>${quantity(offer.refs.length, "occurrence")} in ${quantity(offer.sentences.length, "paragraph")} · ${quantity(decision.offers.length, "wording group")} remaining</p>`;
+    if (offer.otherMeaningIds?.length) {
+      const dialog = otherMeaningQuestion(s, offer, { word, term, below });
+      return { ...dialog, body: count + dialog.body, actions: button("Reject for this meaning", "decision:decline") + dialog.actions };
+    }
+    return { title: `Approve “${offer.text}” for meaning ${number}?`,
+      body: `${count}<p>The reviewer found that ${word} conveys meaning ${number} of ${term} (“${e(meaning?.definition)}”) in ${below}.</p>${needsFormSentences(s, offer)}`,
+      actions: button("Reject for this meaning", "decision:decline") + primaryButton("Approve for this meaning", "studio:decision:confirm") };
+  }
   if (decision.kind === "other-meaning") return otherMeaningQuestion(s, offer, { word, term, below });
   return { title: `Add “${offer.text}” to the approved translations?`,
     body: `<p>In ${below}, the AI translated ${term} as ${word}. ${word} isn’t an approved translation yet.</p>${needsFormSentences(s, offer)}`,
@@ -471,7 +488,7 @@ function modal(s, view) {
       }).join("")}
       ${decision.rejected.length ? `<section class="studio-entry"><h3>Not suggested as meanings</h3><ul>${decision.rejected.map((r) => `<li>${quoted([r.translation])}${r.reason ? ` · ${narrative(r.reason)}` : ""}</li>`).join("")}</ul></section>` : ""}`;
     actions = button("Continue without adding", "decision:skip") + (suggestions.length ? primaryButton("Add selected meanings", "studio:decision:add") : "");
-  } else if (decision?.kind === "needs-form" || decision?.kind === "other-meaning") {
+  } else if (["needs-form", "other-meaning", "wording-review"].includes(decision?.kind)) {
     ({ title, body, actions } = needsFormDialog(s, decision));
   } else if (decision?.kind === "candidate") {
     title = "Review a new translation";
@@ -491,7 +508,8 @@ function modal(s, view) {
       : s.step === "8" ? button("Review the errors yourself", "decision:stop") + primaryButton("Continue 5 more rounds with AI", "studio:decision:continue")
         : button("Stop", "decision:stop") + primaryButton("Continue", "studio:decision:continue");
   }
-  return `<div class="modal-backdrop"><section class="card modal-card studio-modal" role="dialog" aria-modal="true" aria-labelledby="studio-question" data-modal-dialog="studio-question" tabindex="-1"><div class="card__body stack"><h2 id="studio-question">${e(title)}</h2>${body}<div class="modal__actions">${actions}</div>${view.error ? `<p role="alert">${e(view.error)}</p>` : ""}</div></section></div>`;
+  const group = decision?.kind === "wording-review" && decision.offers[0];
+  return `<div class="modal-backdrop"><section class="card modal-card studio-modal" role="dialog" aria-modal="true" aria-labelledby="studio-question" data-modal-dialog="studio-question" ${group ? `data-studio-wording="${attr(JSON.stringify([group.meaningId, group.text]))}"` : ""} tabindex="-1"><div class="card__body stack"><h2 id="studio-question">${e(title)}</h2>${body}<div class="modal__actions">${actions}</div>${view.error ? `<p role="alert">${e(view.error)}</p>` : ""}</div></section></div>`;
 }
 
 // The reviewer's verdicts with the human's overrides: an accepted translation counts as correct;
@@ -510,8 +528,17 @@ function reviewResult(review, s) {
 }
 
 function reviewOutcomeLists(review, key, s, view, signature) {
-  return [["failed", "Translations that failed to use the correct meaning", false], ["passed", "Translations that used the correct meaning", true]].map(([id, label, passed]) => {
-    const rows = review.map((row) => ({ ...row, occurrences: reviewedOccurrences(row, s).filter((o) => o.passed === passed) })).filter((row) => row.occurrences.length);
+  const categories = [["failed", "Translations that failed to use the correct meaning"],
+    ...(s.step === "9" ? [["wording", "Translations with unapproved wording"], ["span", "Target wording checks"], ["guidance", "Selection guidance"]] : []),
+    ["passed", "Translations that used the correct meaning"]];
+  const category = (o) => {
+    if (o.passed) return "passed";
+    const kind = s.step === "9" ? studioEntryFindingKind(o) : "meaning";
+    return kind === "meaning" ? "failed" : kind;
+  };
+  return categories.map(([id, label]) => {
+    const rows = review.map((row) => ({ ...row, occurrences: reviewedOccurrences(row, s).filter((o) => category(o) === id) })).filter((row) => row.occurrences.length);
+    if (!rows.length && id !== "failed" && id !== "passed") return "";
     const disclosure = `activity:${JSON.stringify(key)}:${id}`;
     return `<details class="studio-review-outcomes" data-studio-disclosure="${attr(disclosure)}"><summary>${label} (${rows.reduce((sum, row) => sum + row.occurrences.length, 0)})</summary>${rows.map((row) => {
       const source = Array.isArray(s.passages) ? s.passages.find((p) => p.id === row.paragraphId) : null;

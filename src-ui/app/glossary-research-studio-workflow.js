@@ -116,6 +116,9 @@ export function clearStudioDependents(study, step) {
   reset("2b", { relatedEntries: [], carriedTargets: [], branch: STUDIO_DEFAULT_BRANCH, mergeDestinations: {} });
   reset("3", { population: [], populationCount: null, populationFingerprint: null, passages: [], sampling: null });
   reset("4.5", { meanings: [] });
+  if (later.has("4.5") && study.translationPreferences) {
+    study.translationPreferences = study.translationPreferences.filter((p) => p.scope !== "meaning");
+  }
   reset("4.6", { assignments: [], displayTranslations: {}, recoveryScanned: [], recoveryConsidered: 0,
     recoveryUnconfirmed: [], recoveryProfiles: null, excludedParagraphIds: [], contextIncludedIds: [], expandedContextIds: [] });
   reset("4.7", { splitProposals: [], queue: [] });
