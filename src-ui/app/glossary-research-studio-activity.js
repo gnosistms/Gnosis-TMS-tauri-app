@@ -41,7 +41,8 @@ export function summarizeStudioActivity(value) {
 export function studioReviewOutcomes(trial) {
   return (trial.translations ?? []).flatMap((row) => {
     const occurrences = (trial.choices ?? []).filter((c) => c.paragraphId === row?.paragraphId)
-      .map(({ occurrenceId, passed, reviewerPassed, problem }) => ({ occurrenceId, passed: Boolean(reviewerPassed ?? passed), problem: problem ?? "" }));
+      .map(({ occurrenceId, passed, reviewerPassed, problem, termCorrect }) => ({ occurrenceId, passed: Boolean(reviewerPassed ?? passed),
+        ...(typeof termCorrect === "boolean" ? { termCorrect } : {}), problem: problem ?? "" }));
     return occurrences.length ? [{ paragraphId: row.paragraphId, translation: row.translation ?? "", occurrences }] : [];
   });
 }

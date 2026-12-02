@@ -116,6 +116,9 @@ export function clearStudioDependents(study, step) {
   reset("2b", { relatedEntries: [], carriedTargets: [], branch: STUDIO_DEFAULT_BRANCH, mergeDestinations: {} });
   reset("3", { population: [], populationCount: null, populationFingerprint: null, passages: [], sampling: null });
   reset("4.5", { meanings: [] });
+  if (later.has("4.5") && study.translationPreferences) {
+    study.translationPreferences = study.translationPreferences.filter((p) => p.scope !== "meaning");
+  }
   reset("4.6", { assignments: [], displayTranslations: {}, recoveryScanned: [], recoveryConsidered: 0,
     recoveryUnconfirmed: [], recoveryProfiles: null, excludedParagraphIds: [], contextIncludedIds: [], expandedContextIds: [] });
   reset("4.7", { splitProposals: [], queue: [] });
@@ -689,7 +692,7 @@ export function applyStudioEntryEdit(study, edit, meaningId) {
   study.footnote = edit.footnote ?? "";
 }
 
-function currentEntryBatches(study) {
+export function currentEntryBatches(study) {
   const assignments = studyAssignments(study);
   const paragraphs = study.passages.filter((p) => assignments.some((a) => a.paragraphId === p.id));
   const batches = [];
@@ -701,10 +704,14 @@ function currentEntryBatches(study) {
   return batches;
 }
 
+export function reusableEntryTrial(trial, signature, batchSignature, count, rounds) {
+  return trial?.phase === "9" && trial.signature === signature && trial.batchSignature === batchSignature
+    && trial.choices?.length === count && (trial.passed || trial.rounds === rounds);
+}
+
 function currentEntryTrial(study, input, signature) {
   const trial = study.tests[input.key];
-  return trial?.phase === "9" && trial.passed && trial.signature === signature && trial.batchSignature === input.signature
-    && trial.choices?.length === input.assignments.length ? trial : null;
+  return trial?.passed && reusableEntryTrial(trial, signature, input.signature, input.assignments.length) ? trial : null;
 }
 
 export function entryTrialsAreCurrent(study) {

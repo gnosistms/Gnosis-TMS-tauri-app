@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { testMeanings, testCompleteEntry, assessTrial, translateTrial, trialGlossary, STUDIO_UNCONFIRMED_RENDERING, studioNeedsFormOffer, studioTranslationChoices, approveStudioCandidate, rejectStudioCandidate, studioOtherMeaningRenderings, regradeStudioEntryTrials } from "./glossary-research-studio-testing.js";
+import { restoreStudioPassScores, studioPassScore } from "./glossary-research-studio-validation-progress.js";
+import { testMeanings, testCompleteEntry, assessTrial, translateTrial, trialGlossary, STUDIO_UNCONFIRMED_RENDERING, studioEntryFindingKind, studioNeedsFormOffer, studioTranslationChoices, approveStudioCandidate, rejectStudioCandidate, approveStudioWording, restoreStudioWordingReview, studioWordingOffers, regradeStudioEntryTrials } from "./glossary-research-studio-testing.js";
 import { newStudioStudy, deduplicatePassages, finalUsage, reviseAssignment, buildStudioDraft, stableSignature, meaningTrialSignature, meaningTrialsAreCurrent, entryTrialsAreCurrent, studioGlossaryContext, studyAssignments, entryBatchSignature, currentStudioFinding, reviewStudioFinding } from "./glossary-research-studio-workflow.js";
 function fixture(size = 1) {
   const s = newStudioStudy({ term: "caminar", sourceLanguage: { code: "es", name: "Spanish" },
@@ -14,7 +15,7 @@ function fixture(size = 1) {
 }
 const translations = async (_k, payload) => ({ rows: payload.rows.map((r) => ({ rowId: r.rowId, translatedText: "walk" })) });
 const choices = (data, problem = "") => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: "c", rendered: "walk",
-  ...(data.attempt.startsWith("8:") ? { termCorrect: !problem } : {}), problem })) });
+  termCorrect: !problem, problem })) });
 test("independent research paragraphs carry their own source neighbors to translation and assessment without extra rows or meaning hints", async () => {
   const s = fixture(2);
   const longContext = "Original neighboring source. ".repeat(1000);
@@ -157,7 +158,7 @@ test("Vietnamese lexical phrase spans allow surrounding quantifiers and choose t
   ];
   const translation = "Mọi điều phù hoa của thế gian và tất cả những điều phù hoa của thế gian này.";
   const tools = { ask: async (_question, data) => ({ choices: data.assignments.map((a, i) => ({ ...a,
-    candidateId: candidates[i].id, rendered: candidates[i].text, problem: "" })) }) };
+    candidateId: candidates[i].id, rendered: candidates[i].text, termCorrect: true, problem: "" })) }) };
   const assessed = await assessTrial(s, tools, [{ paragraphId: "p0", source: s.passages[0].text, translation }], s.assignments, candidates, "9:0");
   assert.equal(assessed.passed, true);
   assert.equal(assessed.choices.length, 2);
@@ -165,7 +166,7 @@ test("Vietnamese lexical phrase spans allow surrounding quantifiers and choose t
   for (const [i, choice] of assessed.choices.entries()) assert.equal(translation.slice(choice.targetStart, choice.targetEnd), candidates[i].text);
   const prefixed = candidates.map((c) => ({ ...c, text: `những ${c.text}` }));
   const strictTools = { ask: async (_question, data) => ({ choices: data.assignments.map((a, i) => ({ ...a,
-    candidateId: prefixed[i].id, rendered: i ? prefixed[i].text : `Mọi ${candidates[i].text}`, problem: "" })) }) };
+    candidateId: prefixed[i].id, rendered: i ? prefixed[i].text : `Mọi ${candidates[i].text}`, termCorrect: true, problem: "" })) }) };
   const strict = await assessTrial(s, strictTools, [{ paragraphId: "p0", source: s.passages[0].text, translation }], s.assignments, prefixed, "9:0");
   assert.equal(strict.passed, false, "a detached quantifier must not silently replace words inside the confirmed form");
   assert.equal(strict.choices[0].passed, false);
@@ -216,16 +217,16 @@ test("the initial candidate selection lists the selected and other candidates in
     ["m > operation:Meaning 1 · 1 of 1 active meaning · selecting an initial candidate", "Selected: walk; walks\nOther candidates: stroll"]);
 });
 
-test("a step 9 repair that needs an unconfirmed translation stops with a decision and applies nothing", async () => {
+test("a meaning error that needs candidate repair returns to Step 8 without offering the wrong translation", async () => {
   const s = fixture();
   s.candidates.push({ id: "s", text: "stroll", note: "old note", meaningIds: ["m"], selected: true, retained: true, confirmed: false });
   const run = async (_kind, payload) => ({ rows: payload.rows.map((r) => ({ rowId: r.rowId, translatedText: "a stroll" })) });
   const ask = async (question, data) => question.startsWith("Repair selection")
     ? { order: data.candidates.map((c) => c.id), notes: [{ candidateId: "c", note: "changed" }], requiresBack: true, reason: "Stroll is needed." }
-    : { choices: data.assignments.map((a) => ({ ...a, candidateId: null, rendered: "stroll", problem: "No confirmed candidate" })) };
+    : { choices: data.assignments.map((a) => ({ ...a, candidateId: null, rendered: "stroll", termCorrect: false, problem: "A leisurely stroll changes the sense of the urgent walk." })) };
   assert.deepEqual(await testCompleteEntry(s, { run, ask }), { pending: true });
   assert.deepEqual(s.pendingDecision, { kind: "needs-form", reason: "Stroll is needed.", keys: ["9:0"],
-    offers: [{ candidateId: "s", text: "stroll", meaningId: "m", occurrences: 1, refs: [{ paragraphId: s.assignments[0].paragraphId, occurrenceId: s.assignments[0].occurrenceId }] }] });
+    offers: [] });
   assert.equal(s.candidates[0].note, undefined);
   assert.equal(s.candidates[1].confirmed, false);
 });
@@ -263,7 +264,7 @@ test("step 9 repairs receive the translations the human preferred", async () => 
   let repairInput;
   const run = async (_kind, payload) => ({ rows: payload.rows.map((r) => ({ rowId: r.rowId, translatedText: "a stroll" })) });
   const ask = async (question, data) => {
-    if (!question.startsWith("Repair selection")) return { choices: data.assignments.map((a) => ({ ...a, candidateId: null, rendered: "stroll", problem: "" })) };
+    if (!question.startsWith("Repair selection")) return { choices: data.assignments.map((a) => ({ ...a, candidateId: null, rendered: "stroll", termCorrect: true, problem: "" })) };
     repairInput = data; return { order: data.candidates.map((c) => c.id), notes: [], requiresBack: true, reason: "" };
   };
   await testCompleteEntry(s, { run, ask });
@@ -278,14 +279,14 @@ function otherMeaningFixture(size = 1) {
   return s;
 }
 const strolls = async (_k, payload) => ({ rows: payload.rows.map((r) => ({ rowId: r.rowId, translatedText: "a stroll" })) });
-const strollChoices = (data, problem = "") => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: "x", rendered: "stroll", problem })) });
+const strollChoices = (data, problem = "") => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: "x", rendered: "stroll", termCorrect: !problem, problem })) });
 
 test("the reviewer may name another meaning's record of wording that is confirmed for this meaning too", async () => {
   const s = fixture();
   s.meanings.push({ id: "n", definition: "other" });
   s.candidates.push({ id: "c2", text: "walk", meaningIds: ["n"], selected: true, retained: true, confirmed: true });
   const result = await testCompleteEntry(s, { run: translations,
-    ask: async (_q, data) => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: "c2", rendered: "walk", problem: "" })) }) });
+    ask: async (_q, data) => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: "c2", rendered: "walk", termCorrect: true, problem: "" })) }) });
   assert.equal(result.complete, true);
   assert.deepEqual(s.tests["9:0"].choices.map((c) => [c.candidateId, c.passed]), [["c", true]]);
 });
@@ -296,19 +297,109 @@ test("step 9 asks about a word approved for another meaning that the reviewer fo
   assert.deepEqual(await testCompleteEntry(s, { run: strolls, ask }), { pending: true });
   assert.equal(questions.filter((q) => q.startsWith("Repair selection")).length, 0);
   assert(questions[0].includes("candidate listed only for other meanings"));
-  assert.deepEqual(s.pendingDecision, { kind: "other-meaning", keys: ["9:0"], offers: [{ candidateId: "x", text: "stroll", meaningId: "m",
-    otherMeaningIds: ["n"], occurrences: 1, refs: [{ paragraphId: "p0", occurrenceId: "o0" }] }] });
+  assert.deepEqual(s.pendingDecision, { kind: "wording-review", keys: ["9:0"], offers: [{ candidateId: "x", text: "stroll", meaningId: "m",
+    otherMeaningIds: ["n"], occurrences: 1, refs: [{ paragraphId: "p0", occurrenceId: "o0", targetStart: 2, targetEnd: 8 }] }] });
   assert.equal(s.entryValidation.phase, "awaiting-review");
 });
 
-test("only reviewer-accepted approved words of another meaning become questions", () => {
+test("saved reviewer-accepted wording is offered across candidates and new forms, excluding errors and prior decisions", () => {
   const s = otherMeaningFixture(4);
   s.candidates.push({ id: "w", text: "wander", meaningIds: ["n"], selected: true, retained: true, confirmed: false });
   s.translationPreferences = [{ paragraphId: "p2", occurrenceId: "o0", meaningId: "m", rejectedWording: "stroll", preferredWording: "walk" }];
   const failed = (paragraphId, rendered, problem = STUDIO_UNCONFIRMED_RENDERING) => ({ paragraphId, occurrenceId: "o0", candidateId: null, rendered, passed: false, problem });
-  const trial = { choices: [failed("p0", "stroll"), failed("p1", "stroll", "A stroll is leisurely; this walk is urgent"),
+  const trial = { translations: ["stroll", "stroll", "stroll", "wander"].map((translation, i) => ({ paragraphId: `p${i}`, translation })), choices: [failed("p0", "stroll"), failed("p1", "stroll", "A stroll is leisurely; this walk is urgent"),
     failed("p2", "stroll"), failed("p3", "wander")] };
-  assert.deepEqual(studioOtherMeaningRenderings(s, [trial]).map((o) => [o.text, o.refs.map((r) => r.paragraphId)]), [["stroll", ["p0"]]]);
+  assert.deepEqual(studioWordingOffers(s, [trial]).map((o) => [o.text, o.refs.map((r) => r.paragraphId)]), [["stroll", ["p0"]], ["wander", ["p3"]]]);
+});
+
+test("Step 9 collects wording by meaning across batches before any repair and preserves independent verdicts", async () => {
+  const s = fixture(18);
+  s.meanings.push({ id: "n", definition: "move without a destination" });
+  s.assignments[17].meaningId = "n";
+  const rows = { p0: "saunter", p1: "run", p15: "SAUNTER", p16: "amble", p17: "saunter" };
+  const run = async (_kind, payload) => ({ rows: payload.rows.map((r) => ({
+    rowId: r.rowId, translatedText: rows[`p${r.sourceText.split(" ").at(-1)}`] ?? "walk",
+  })) });
+  const ask = async (question, data) => {
+    assert(question.startsWith("Assess"), "repair must wait for the human");
+    return { choices: data.assignments.map((a) => {
+      const rendered = rows[a.paragraphId] ?? "walk";
+      return { ...a, candidateId: rendered === "walk" ? "c" : null, rendered,
+        termCorrect: rendered !== "run", problem: rendered === "run" ? "Running changes the meaning." : "" };
+    }) };
+  };
+  assert.deepEqual(await testCompleteEntry(s, { run, ask }), { pending: true });
+  const { offers, keys } = s.pendingDecision;
+  assert.deepEqual(keys, ["9:0", "9:15"]);
+  assert.deepEqual(offers.map((o) => [o.text, o.meaningId, o.refs.map((r) => r.paragraphId)]),
+    [["saunter", "m", ["p0", "p15"]], ["amble", "m", ["p16"]], ["saunter", "n", ["p17"]]]);
+  assert.deepEqual(s.tests["9:0"].choices.slice(0, 3).map((c) => [c.termCorrect, c.wordingApproved]),
+    [[true, false], [false, false], [true, true]]);
+  assert.equal(s.tests["9:0"].choices[1].problem, "Running changes the meaning.");
+  const trials = keys.map((key) => s.tests[key]);
+  approveStudioWording(s, offers[0]);
+  assert.deepEqual(studioWordingOffers(s, trials).map((o) => [o.text, o.meaningId, o.otherMeaningIds]),
+    [["amble", "m", []], ["saunter", "n", ["m"]]]);
+  approveStudioWording(s, offers[2]);
+  assert.deepEqual(s.candidates.filter((c) => c.text === "saunter").map((c) => c.meaningIds), [["m", "n"]]);
+  assert.equal(entryTrialsAreCurrent(s), false, "new visible wording still needs blind entry validation");
+});
+
+test("group rejection follows the wording and meaning across new examples, preserving other senses and accents", () => {
+  const s = fixture(4);
+  s.scope.targetLanguage = { code: "vi", name: "Vietnamese" };
+  s.meanings.push({ id: "n", definition: "inner wholeness" });
+  s.assignments[2].meaningId = "n";
+  s.translationPreferences = [{ scope: "meaning", meaningId: "m", rejectedWording: "trọn vẹn" }];
+  const terms = ["trọn vẹn", "TRỌN VẸN".normalize("NFD"), "trọn vẹn", "tron ven"];
+  const trial = { translations: terms.map((translation, i) => ({ paragraphId: `p${i}`, translation })),
+    choices: s.assignments.map((a, i) => ({ ...a, rendered: terms[i], candidateId: null, passed: false, problem: STUDIO_UNCONFIRMED_RENDERING })) };
+  assert.deepEqual(studioWordingOffers(s, [trial]).map((o) => [o.text, o.meaningId]), [["trọn vẹn", "n"], ["tron ven", "m"]]);
+});
+
+test("a saved Step 9 repair question recovers wording groups from old verdicts and keeps an in-progress choice", () => {
+  const s = fixture(2); s.step = "9";
+  s.tests["9:0"] = { phase: "9", signature: stableSignature(buildStudioDraft(s)), passed: false,
+    translations: [{ paragraphId: "p0", translation: "saunter" }, { paragraphId: "p1", translation: "run" }],
+    choices: s.assignments.map((a, i) => ({ ...a, passed: false, candidateId: null,
+      rendered: i ? "run" : "saunter", problem: i ? "Different action." : STUDIO_UNCONFIRMED_RENDERING })) };
+  s.pendingDecision = { kind: "selection", keys: ["9:0"] };
+  restoreStudioWordingReview(s);
+  assert.equal(s.pendingDecision.kind, "wording-review");
+  assert.deepEqual(s.pendingDecision.offers.map((o) => o.text), ["saunter"]);
+  const legacy = { kind: "needs-form", keys: ["9:0"], offers: [{ text: "run" }] };
+  s.pendingDecision = legacy; s.decisionInput = { stage: "choose", newTranslation: "stride" };
+  restoreStudioWordingReview(s);
+  assert.deepEqual(s.pendingDecision.offers, [{ text: "run" }]);
+  s.decisionInput = {}; s.tests["9:0"].choices[0].passed = true;
+  restoreStudioWordingReview(s);
+  assert.deepEqual(s.pendingDecision.offers, []);
+});
+
+test("a reviewer can distinguish a fitting rendering that violates explicit guidance from a meaning error", async () => {
+  const s = fixture();
+  const translations = [{ paragraphId: "p0", translation: "stroll" }];
+  const trial = await assessTrial(s, { ask: async () => ({ choices: [{ ...s.assignments[0], candidateId: null,
+    rendered: "stroll", termCorrect: true, problem: "The translator note requires the formal variant in this passage." }] }) },
+  translations, s.assignments, s.candidates, "9:0");
+  assert.equal(studioEntryFindingKind(trial.choices[0]), "guidance");
+  assert.equal(trial.passed, false);
+  assert.deepEqual(studioWordingOffers(s, [{ ...trial, translations }]), []);
+});
+
+test("an unapproved rendering needs its own quoted span, even beside an actual meaning error", async () => {
+  const s = fixture();
+  s.passages = deduplicatePassages([{ id: "p0", text: "caminar caminar caminar caminar" }], ["caminar"]);
+  s.assignments = s.passages[0].occurrences.map((o) => ({ paragraphId: "p0", occurrenceId: o.id, meaningId: "m" }));
+  const translations = [{ paragraphId: "p0", translation: "stroll then stroll" }];
+  const answers = s.assignments.map((a, i) => ({ ...a, rendered: i === 3 ? "absent" : "stroll",
+    candidateId: null, termCorrect: i !== 0, problem: i === 0 ? "This use requires urgency." : "" }));
+  const trial = await assessTrial(s, { ask: async () => ({ choices: answers }) }, translations, s.assignments, s.candidates, "9:0");
+  const offers = studioWordingOffers(s, [{ ...trial, translations }]);
+  assert.deepEqual(offers[0].refs, [{ paragraphId: "p0", occurrenceId: "o1", targetStart: 12, targetEnd: 18 }]);
+  assert.match(trial.choices[2].problem, /distinct target span/);
+  assert.match(trial.choices[3].problem, /distinct target span/);
+  assert.equal(offers.length, 1);
 });
 
 test("approving the word for the meaning grades the saved answers again, and step 9 completes without new calls", async () => {
@@ -371,7 +462,7 @@ test("a confirmed form split by words that target grammar places inside it passe
   const s = splitFixture();
   const assess = (translation, problem = "") => assessTrial(s, { ask: async (question, data) => {
     assert.match(question, /split rendering is correct, not an error/);
-    return { choices: data.assignments.map((a) => ({ ...a, candidateId: "c", rendered: translation, problem })) };
+    return { choices: data.assignments.map((a) => ({ ...a, candidateId: "c", rendered: translation, termCorrect: !problem, problem })) };
   } }, [{ paragraphId: "p0", source: s.passages[0].text, translation }], s.assignments, s.candidates, "9:0");
   const passed = await assess(splitRendering);
   assert.equal(passed.passed, true);
@@ -668,7 +759,7 @@ test("only a human-approved source-spelling mention can pass without a target ca
     return { rows: payload.rows.map((r) => ({ rowId: r.rowId, translatedText: "walk, spelled caminar" })) };
   },
     ask: async (_question, data) => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: a.occurrenceId === "o0" ? "c" : null,
-      rendered: a.occurrenceId === "o0" ? "walk" : "caminar", preservedSourceSpelling: true, problem: "" })) }) };
+      rendered: a.occurrenceId === "o0" ? "walk" : "caminar", preservedSourceSpelling: true, termCorrect: true, problem: "" })) }) };
   const unapproved = await assessTrial(s, tools, [{ paragraphId: "p0", translation: "walk, spelled caminar" }], s.assignments, s.candidates, "9:0");
   assert.equal(unapproved.passed, false);
   assert.equal(unapproved.choices[1].preservedSourceSpelling, false);
@@ -684,7 +775,7 @@ test("only a human-approved source-spelling mention can pass without a target ca
 test("a retained source spelling requires an exact distinct span and cannot excuse a mistranslation", async () => {
   const s = fixture(); s.assignments[0].preserveSourceSpelling = true;
   const check = (translation, rendered = "caminar", problem = "") => assessTrial(s,
-    { ask: async (_q, data) => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: null, rendered, problem })) }) },
+    { ask: async (_q, data) => ({ choices: data.assignments.map((a) => ({ ...a, candidateId: null, rendered, termCorrect: !problem, problem })) }) },
     [{ paragraphId: "p0", translation }], s.assignments, s.candidates, "9:0");
   assert.equal((await check("walk")).passed, false);
   assert.equal((await check("CAMINAR")).passed, false);
@@ -734,7 +825,7 @@ test("nested Vietnamese target forms use the shared longest-match policy and can
   s.candidates = [{ id: "short", text: "cõi", meaningIds: ["m"], confirmed: true },
     { id: "long", text: "cõi giới", meaningIds: ["m"], confirmed: true }];
   const tools = { ask: async (_q, data) => ({ choices: data.assignments.map((a, i) => ({ ...a,
-    candidateId: i ? "long" : "short", rendered: i ? "cõi giới" : "cõi", problem: "" })) }) };
+    candidateId: i ? "long" : "short", rendered: i ? "cõi giới" : "cõi", termCorrect: true, problem: "" })) }) };
   const check = (translation) => assessTrial(s, tools, [{ paragraphId: "p0", translation }], s.assignments, s.candidates, "9:0");
   const one = await check("cõi giới");
   assert.equal(one.passed, false);
@@ -750,7 +841,7 @@ test("a retained source mention cannot overlap a translated target phrase", asyn
     { paragraphId: "p0", occurrenceId: "o1", meaningId: "m" }];
   s.candidates[0].text = "Hasnamuss element";
   const result = await assessTrial(s, { ask: async (_q, data) => ({ choices: data.assignments.map((a, i) => ({ ...a,
-    candidateId: i ? "c" : null, rendered: i ? "Hasnamuss element" : "Hasnamuss", problem: "" })) }) },
+    candidateId: i ? "c" : null, rendered: i ? "Hasnamuss element" : "Hasnamuss", termCorrect: true, problem: "" })) }) },
   [{ paragraphId: "p0", translation: "Hasnamuss element" }], s.assignments, s.candidates, "9:0");
   assert.equal(result.passed, false);
   assert.equal(result.choices.filter((choice) => choice.passed).length, 1);
@@ -763,9 +854,10 @@ test("several failing batches are repaired together without intermediate entry v
   await testCompleteEntry(s, {
     run: async (kind, payload) => { notesSeen.push(s.candidates[0].note); rows.push(payload.rows.length); return translations(kind, payload); },
     ask: async (question, data) => {
-      if (question.startsWith("Assess")) return { choices: choices(data).choices.map((choice) => ({ ...choice,
-        problem: s.candidates[0].note === "Initial guidance" && ["p15", "p30"].includes(choice.paragraphId) ? "Selection condition missing" : "",
-      })) };
+      if (question.startsWith("Assess")) return { choices: choices(data).choices.map((choice) => {
+        const missing = s.candidates[0].note === "Initial guidance" && ["p15", "p30"].includes(choice.paragraphId);
+        return { ...choice, termCorrect: !missing, problem: missing ? "Selection condition missing" : "" };
+      }) };
       repairInputs.push(data);
       assert.equal(s.candidates[0].note, "Initial guidance", "shared notes stay frozen throughout the first pass");
       assert.deepEqual(data.trial.translations.map((p) => p.paragraphId), ["p15", "p30"]);
@@ -783,6 +875,18 @@ test("several failing batches are repaired together without intermediate entry v
   assert.equal(finalUsage(s).c.occurrences, 31);
 });
 
+test("a saved pass without activity receipts recovers verified results and excludes a batch with stale source evidence", async () => {
+  const s = fixture(16);
+  await testCompleteEntry(s, { run: translations, ask: async (_question, data) => choices(data) });
+  delete s.entryValidation.passes; delete s.activitySteps; s.testHistory = [];
+  s.tests["9:15"].batchSignature = "older source evidence";
+  await restoreStudioPassScores(s, () => assert.fail("no history read needed"));
+  const restored = s.entryValidation.passes[s.entryValidation.pass];
+  assert.equal(restored.expected, 16);
+  assert.deepEqual(Object.keys(restored.batches), ["0"]);
+  assert.equal(studioPassScore(restored).passed, 15);
+});
+
 test("resume before coordinated repair reuses completed failures as well as completed passes", async () => {
   const s = fixture(16); let translationsMade = 0; let shouldPause = true;
   const tools = { run: async (...args) => { translationsMade++; return translations(...args); },
@@ -796,6 +900,10 @@ test("resume before coordinated repair reuses completed failures as well as comp
   shouldPause = false;
   await testCompleteEntry(s, tools);
   assert.equal(translationsMade, 4, "only the updated-entry pass translates again");
+  const passes = s.entryValidation.passes;
+  assert.deepEqual(Object.values(passes).map((p) => Object.values(p.batches).map((b) => [b.passed, b.checked])),
+    [[[15, 15], [0, 1]], [[15, 15], [1, 1]]]);
+  assert.match(passes[2].reason, /Revised 1 usage note/u);
   assert.equal(entryTrialsAreCurrent(s), true);
 });
 
@@ -812,6 +920,9 @@ test("a local occurrence correction does not invalidate other unchanged batches 
   assert.equal(finalUsage(s).c.occurrences, 30, "only the corrected batch loses its verdict");
   await testCompleteEntry(s, tools);
   assert.deepEqual(batches, [15, 15, 1, 1]);
+  const progress = s.entryValidation.passes[s.entryValidation.pass];
+  assert.deepEqual(Object.values(progress.batches).map((b) => Boolean(b.reused)), [true, true, false]);
+  assert.match(progress.reason, /assigned meanings changed/u);
   assert.equal(finalUsage(s).c.occurrences, 31);
   s.assignmentRevision++;
   assert.equal(entryTrialsAreCurrent(s), true, "the counter itself is provenance, not changed research input");
@@ -872,7 +983,7 @@ const worseningRepairs = (failuresByNote) => {
   return { run: translations, ask: async (question, data) => {
     if (!question.startsWith("Assess")) return { order: ["c"], notes: [{ candidateId: "c", note: `v${++version}` }] };
     const failed = failuresByNote[data.candidates[0].note ?? ""];
-    return { choices: data.assignments.map((a, i) => ({ ...a, candidateId: "c", rendered: "walk", problem: i < failed ? "wrong meaning" : "" })) };
+    return { choices: data.assignments.map((a, i) => ({ ...a, candidateId: "c", rendered: "walk", termCorrect: i >= failed, problem: i < failed ? "wrong meaning" : "" })) };
   } };
 };
 
@@ -895,7 +1006,7 @@ test("the latest entry stays when no earlier version did better, and a human edi
   assert.doesNotMatch(s.pendingDecision.report, /restored/u);
   const edited = fixture(3);
   await assert.rejects(testCompleteEntry(edited, { run: translations, ask: async (question, data) => {
-    if (question.startsWith("Assess")) return { choices: data.assignments.map((a, i) => ({ ...a, candidateId: "c", rendered: "walk", problem: i < 1 ? "wrong meaning" : "" })) };
+    if (question.startsWith("Assess")) return { choices: data.assignments.map((a, i) => ({ ...a, candidateId: "c", rendered: "walk", termCorrect: i >= 1, problem: i < 1 ? "wrong meaning" : "" })) };
     throw new Error("paused before repair");
   } }), /paused before repair/);
   assert.equal(edited.entryValidation.best.failed, 1);

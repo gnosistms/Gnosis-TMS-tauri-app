@@ -123,7 +123,7 @@ async function mountStudio(page) {
           else if (prompt.includes("Assess EACH")) value = { choices: evidence.assignments.map((a) => {
             const missingCondition = window.studioEntryRepair && ["p15", "p30"].includes(a.paragraphId)
               && !evidence.candidates.some((c) => c.note === "Coordinated conditions for both usages");
-            return { ...a, candidateId: "c1", rendered: "đi bộ", ...(args.input.step === "8" ? { termCorrect: !missingCondition } : {}),
+            return { ...a, candidateId: "c1", rendered: "đi bộ", termCorrect: !missingCondition,
               problem: missingCondition ? "Missing selection condition" : "" };
           }) };
           else if (prompt.includes("Repair selection by")) value = { order: evidence.candidates.map((c) => c.id), notes: [{ candidateId: "c1", note: "Coordinated conditions for both usages" }] };
@@ -2427,6 +2427,10 @@ test("step9 collects a stable pass before one coordinated repair and finishes wi
   await mountEntryPassStudy(page);
   await page.getByRole("button", { name: "Run this step", exact: true }).click();
   await expect(page.getByText("Coordinated repair after validation pass 1", { exact: true })).toBeVisible();
+  const progress = page.getByRole("region", { name: "Validation progress" });
+  await expect(progress).toContainText("29 of 31 reviewed occurrences passed");
+  await expect(progress).toContainText("3 of 3 batches reviewed");
+  await expect(progress).toContainText("2 meaning errors");
   const before = await page.evaluate(async () => {
     const { state } = await import(`/${"app"}/state.js`); const s = state.glossaryResearchStudio.study;
     const calls = window.studioCalls.filter((c) => c.command === "start_glossary_studio_tool");
@@ -2452,6 +2456,18 @@ test("step9 collects a stable pass before one coordinated repair and finishes wi
   });
   expect(after).toEqual({ current: true, usage: 31, translations: 6, repairs: 1 });
   await expect(page.getByText(/Recheck pending · Translation batch/)).toHaveCount(0);
+  await expect(progress).toContainText("31 of 31 reviewed occurrences passed");
+  await expect(progress).toContainText("Previous pass 1 · 29 of 31");
+  await expect(progress).toContainText("Revised 1 usage note");
+  await progress.getByText("Previous validation passes (1)", { exact: true }).click();
+  await expect(progress.getByRole("row").last()).toContainText("29 / 31");
+  await page.getByText("Batch activity and translated paragraphs", { exact: true }).click();
+  const firstBatch = page.locator(".studio-batch-activity > ol > li").first();
+  await firstBatch.getByText("Test details", { exact: true }).click();
+  const translation = firstBatch.getByText(/Entry validation pass 2 .*translating paragraphs 1–15/u).locator("xpath=ancestor::li[1]");
+  await expect(translation).toContainText("15 of 15 occurrences passed");
+  await translation.getByText("Read translated paragraphs (15)", { exact: true }).click();
+  await expect(translation.locator("ol.studio-translations > li")).toHaveCount(15);
 });
 
 async function mountNeedsFormDecision(page) {
@@ -2561,6 +2577,51 @@ test("rejecting a word of another meaning keeps it for that meaning and records 
   await expect.poll(() => otherMeaningResult(page)).toMatchObject({ step: "9", decision: null,
     candidates: [["đi bộ", ["m1"], true], ["dạo bước", ["m2"], true]],
     preferences: [{ paragraphId: "p15", occurrenceId: "o0", meaningId: "m1", rejectedWording: "dạo bước", preferredWording: "đi bộ" }] });
+});
+
+test("Step 9 saves each grouped wording decision before retrying and keeps meaning errors separate", async ({ page }) => {
+  await mountEntryPassStudy(page, true);
+  await page.evaluate(async () => {
+    const { state } = await import(`/${"app"}/state.js`);
+    const { testCompleteEntry } = await import(`/${"app"}/glossary-research-studio-testing.js`);
+    const { renderGlossaryResearchStudio } = await import(`/${"screens"}/glossary-research-studio.js`);
+    const s = state.glossaryResearchStudio.study;
+    s.passages = s.passages.slice(0, 17); s.assignments = s.assignments.slice(0, 17);
+    s.pendingDecision = null; s.entryValidation = null; s.rounds = {};
+    const wording = { p0: "dạo bước", p1: "chạy", p15: "DẠO BƯỚC", p16: "tản bộ" };
+    const result = await testCompleteEntry(s, {
+      run: async (_kind, data) => ({ rows: data.rows.map((row) => ({ rowId: row.rowId,
+        translatedText: wording[`p${row.sourceText.match(/\d+/u)[0]}`] ?? "đi bộ" })) }),
+      ask: async (_question, data) => ({ choices: data.assignments.map((a) => ({
+        ...a, candidateId: wording[a.paragraphId] ? null : "c1", rendered: wording[a.paragraphId] ?? "đi bộ",
+        termCorrect: a.paragraphId !== "p1", problem: a.paragraphId === "p1" ? "Running changes the meaning." : "",
+      })) }),
+    });
+    s.steps["9"] = { status: "awaiting-review", value: result };
+    document.querySelector("#app").innerHTML = renderGlossaryResearchStudio(state);
+  });
+  const dialog = page.getByRole("dialog");
+  const paidCalls = () => page.evaluate(() => window.studioCalls.filter((c) => c.command === "start_glossary_studio_tool").length);
+  const before = await paidCalls();
+  await expect(dialog.getByRole("heading")).toHaveText("Approve “dạo bước” for meaning 1?");
+  await expect(dialog).toContainText("2 occurrences in 2 paragraphs");
+  await expect(dialog.locator("mark")).toHaveText(["walk", "dạo bước", "walk", "DẠO BƯỚC"]);
+  await expect(page.locator(".studio-findings").filter({ has: page.getByRole("heading", { name: "Meaning errors", includeHidden: true }) }))
+    .toContainText("Running changes the meaning.");
+  await dialog.getByRole("button", { name: "Approve for this meaning" }).click();
+  await expect(dialog.getByRole("heading")).toHaveText("Approve “tản bộ” for meaning 1?");
+  await page.evaluate(async () => {
+    const { resumeStudy, studioView } = await import(`/${"app"}/glossary-research-studio-flow.js`);
+    await resumeStudy(studioView().study.id);
+  });
+  await expect(dialog.getByRole("heading")).toHaveText("Approve “tản bộ” for meaning 1?");
+  expect(await paidCalls()).toBe(before);
+  await dialog.getByRole("button", { name: "Reject for this meaning" }).click();
+  await expect(page.getByRole("button", { name: "Save and continue", exact: true })).toBeEnabled();
+  await expect.poll(() => otherMeaningResult(page)).toMatchObject({ decision: null,
+    candidates: [["đi bộ", ["m1"], true], ["dạo bước", ["m1"], true]],
+    preferences: [{ scope: "meaning", meaningId: "m1", rejectedWording: "tản bộ" }] });
+  expect(await paidCalls()).toBeGreaterThan(before);
 });
 
 test("Continue extends only the failed batches presented in a grouped three-round pause", async ({ page }) => {

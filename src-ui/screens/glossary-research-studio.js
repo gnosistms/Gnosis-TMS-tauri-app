@@ -1,5 +1,6 @@
 import { markedStudioText, studioCitationText } from "../app/glossary-research-studio-citations.js";
 import { studioActivityItems } from "../app/glossary-research-studio-activity.js";
+import { studioPassScore, studioOperationPass, studioValidationPasses } from "../app/glossary-research-studio-validation-progress.js";
 import { studioResultPresentation, studioNarrativeText, studioNarrativeHtml } from "../app/glossary-research-studio-result.js";
 import { escapeHtml, primaryButton, secondaryButton, errorButton, actionNavButton, pageShell, loadingSpinner } from "../lib/ui.js";
 import { renderGlossaryTermEditorModal } from "./glossary-term-editor-modal.js";
@@ -8,7 +9,7 @@ import { STUDIO_STEPS, STUDIO_DICTIONARY_REVIEW_VERSION, activeMeanings, meaning
   currentStudioFinding, studioReviewOverride } from "../app/glossary-research-studio-workflow.js";
 import { studioGlossaryEntries } from "../app/glossary-research-studio-query.js";
 import { studioStepDescription } from "../app/glossary-research-studio-step-descriptions.js";
-import { studyAssignments, studioNeedsFormOffer, studioTranslationChoices, STUDIO_NEW_TRANSLATION } from "../app/glossary-research-studio-testing.js";
+import { studyAssignments, studioEntryFindingKind, studioNeedsFormOffer, studioTranslationChoices, STUDIO_NEW_TRANSLATION } from "../app/glossary-research-studio-testing.js";
 import { currentStudioRecommendation, sourceSummaryMustBeSkipped, studioCanRecommendSkip, studioFormsResearchStarted, studioResearchStarted } from "../app/glossary-research-studio-recommendations.js";
 import { STUDIO_AUTO_CHOICE_MS, studioAutoChoiceCountdown, studioAutoChoiceText } from "../app/glossary-research-studio-auto-choice.js";
 
@@ -137,21 +138,26 @@ function findingActions(s, view, choice, translation, signature) {
 }
 
 function trialFindings(trial, s, view, key, signature) {
-  const groups = new Map();
-  for (const choice of trial.choices ?? []) {
-    if (!choice.problem) continue;
-    if (!groups.has(choice.paragraphId)) groups.set(choice.paragraphId, []);
-    groups.get(choice.paragraphId).push(choice);
-  }
-  if (!groups.size) return "";
-  return `<section class="studio-findings"><h3>Findings to review</h3>${[...groups].map(([paragraphId, choices]) => {
-    const source = s.passages.find((p) => p.id === paragraphId);
-    const translation = trial.translations?.find((p) => p.paragraphId === paragraphId)?.translation;
-    return `<section class="studio-entry">${source ? paragraph({ ...source, translation, contextKey: `${key}:finding:${paragraphId}`,
-      highlightOccurrences: source.occurrences.filter((o) => choices.some((c) => c.occurrenceId === o.id)) }, s) : ""}
-      ${choices.map((c) => `<div class="studio-finding"><p class="modal__error">${narrative(c.problem)}</p>${findingActions(s, view, c, translation, signature)}
-        ${button("Review meaning", `review-assignment:${encodeURIComponent(c.paragraphId)}:${encodeURIComponent(c.occurrenceId)}`, { disabled: view.busy })}</div>`).join("")}</section>`;
-  }).join("")}</section>`;
+  const findings = (trial.choices ?? []).filter((c) => c.problem);
+  const categories = s.step === "9" ? [["meaning", "Meaning errors"], ["wording", "Unapproved wording"], ["span", "Target wording checks"], ["guidance", "Selection guidance"]]
+    : [["all", "Findings to review"]];
+  return categories.map(([kind, label]) => {
+    const groups = new Map();
+    for (const choice of findings) {
+      if (kind !== "all" && studioEntryFindingKind(choice) !== kind) continue;
+      if (!groups.has(choice.paragraphId)) groups.set(choice.paragraphId, []);
+      groups.get(choice.paragraphId).push(choice);
+    }
+    if (!groups.size) return "";
+    return `<section class="studio-findings"><h3>${label}</h3>${[...groups].map(([paragraphId, choices]) => {
+      const source = s.passages.find((p) => p.id === paragraphId);
+      const translation = trial.translations?.find((p) => p.paragraphId === paragraphId)?.translation;
+      return `<section class="studio-entry">${source ? paragraph({ ...source, translation, contextKey: `${key}:finding:${paragraphId}`,
+        highlightOccurrences: source.occurrences.filter((o) => choices.some((c) => c.occurrenceId === o.id)) }, s) : ""}
+        ${choices.map((c) => `<div class="studio-finding"><p class="modal__error">${narrative(c.problem)}</p>${findingActions(s, view, c, translation, signature)}
+          ${button("Review meaning", `review-assignment:${encodeURIComponent(c.paragraphId)}:${encodeURIComponent(c.occurrenceId)}`, { disabled: view.busy })}</div>`).join("")}</section>`;
+    }).join("")}</section>`;
+  }).join("");
 }
 
 
@@ -187,7 +193,7 @@ function testingReport(s, view, phase = s.step) {
   const skipped = phase === "8" && s.steps["8"]?.status === "skipped" && (s.steps["8"].approved?.reason ?? s.steps["8"].value?.reason);
   return `${skipped ? `<p>Skipped. ${e(skipped)}</p>` : ""}<p>${phase === "8" ? "Testing candidates separately for each meaning." : "Testing the complete entry without telling the translator which meaning applies."}</p>
     <p>This entry: ${quantity(assignments.length, "occurrence")} in ${quantity(paragraphCount, "paragraph")}. Full research sample: ${quantity(s.passages.length, "paragraph")}${recovered ? `, including ${quantity(recovered, "recovered example")}` : ""}.</p>${sourceSpellingNotice(assignments)}
-    ${phase === "9" ? `<p>Each validation pass uses one unchanged entry across all batches. Findings are combined before shared notes or preferences are repaired.${s.entryValidation ? ` Current pass: ${s.entryValidation.pass}.` : ""}</p>` : ""}
+    ${phase === "9" ? "<p>Each validation pass tests one version of the glossary entry across the sample. A batch’s repair round advances when its findings go through repair.</p>" : ""}
     ${splitCount ? `<p>${quantity(splitCount, "occurrence")} will be tested separately with the queued split entries.</p>` : ""}${preview}
     ${usageNoteReport(Object.values(s.reports ?? {}).filter((report) => report.kind === "usage-notes" && report.step === phase), `usage-note-repairs:${phase}`)}
     ${phase === "9" && s.assignmentReviewPending ? "<p>Source context or meaning assignments changed. Review any other affected occurrences, then choose Retest meanings. Earlier translation results will be rechecked.</p>" : ""}
@@ -384,6 +390,22 @@ function needsFormDialog(s, decision) {
         ${choice === STUDIO_NEW_TRANSLATION ? `<label class="field"><span class="field__label">New translation</span><input class="field__input" data-studio-decision="newTranslation" value="${e(s.decisionInput.newTranslation)}" data-modal-initial-focus></label>` : ""}`,
       actions: button("Back", "decision:ask") + primaryButton("Continue", "studio:decision:choose") };
   }
+  if (decision.kind === "wording-review") {
+    const number = meaningNumber(s, offer.meaningId);
+    const meaning = s.meanings.find((m) => m.id === offer.meaningId);
+    const pass = s.entryValidation?.pass;
+    const row = studioValidationPasses(s)[pass];
+    const score = row && studioPassScore(row);
+    const result = score?.checked ? `<p>Validation pass ${pass} · <strong>${score.passed} of ${score.checked} reviewed occurrences passed</strong>. ${e(scoreFindings(score))}</p>` : "";
+    const count = result + `<p>${quantity(offer.refs.length, "occurrence")} in ${quantity(offer.sentences.length, "paragraph")} · ${quantity(decision.offers.length, "wording group")} remaining</p>`;
+    if (offer.otherMeaningIds?.length) {
+      const dialog = otherMeaningQuestion(s, offer, { word, term, below });
+      return { ...dialog, body: count + dialog.body, actions: button("Reject for this meaning", "decision:decline") + dialog.actions };
+    }
+    return { title: `Approve “${offer.text}” for meaning ${number}?`,
+      body: `${count}<p>The reviewer found that ${word} conveys meaning ${number} of ${term} (“${e(meaning?.definition)}”) in ${below}.</p>${needsFormSentences(s, offer)}`,
+      actions: button("Reject for this meaning", "decision:decline") + primaryButton("Approve for this meaning", "studio:decision:confirm") };
+  }
   if (decision.kind === "other-meaning") return otherMeaningQuestion(s, offer, { word, term, below });
   return { title: `Add “${offer.text}” to the approved translations?`,
     body: `<p>In ${below}, the AI translated ${term} as ${word}. ${word} isn’t an approved translation yet.</p>${needsFormSentences(s, offer)}`,
@@ -471,7 +493,7 @@ function modal(s, view) {
       }).join("")}
       ${decision.rejected.length ? `<section class="studio-entry"><h3>Not suggested as meanings</h3><ul>${decision.rejected.map((r) => `<li>${quoted([r.translation])}${r.reason ? ` · ${narrative(r.reason)}` : ""}</li>`).join("")}</ul></section>` : ""}`;
     actions = button("Continue without adding", "decision:skip") + (suggestions.length ? primaryButton("Add selected meanings", "studio:decision:add") : "");
-  } else if (decision?.kind === "needs-form" || decision?.kind === "other-meaning") {
+  } else if (["needs-form", "other-meaning", "wording-review"].includes(decision?.kind)) {
     ({ title, body, actions } = needsFormDialog(s, decision));
   } else if (decision?.kind === "candidate") {
     title = "Review a new translation";
@@ -491,7 +513,8 @@ function modal(s, view) {
       : s.step === "8" ? button("Review the errors yourself", "decision:stop") + primaryButton("Continue 5 more rounds with AI", "studio:decision:continue")
         : button("Stop", "decision:stop") + primaryButton("Continue", "studio:decision:continue");
   }
-  return `<div class="modal-backdrop"><section class="card modal-card studio-modal" role="dialog" aria-modal="true" aria-labelledby="studio-question" data-modal-dialog="studio-question" tabindex="-1"><div class="card__body stack"><h2 id="studio-question">${e(title)}</h2>${body}<div class="modal__actions">${actions}</div>${view.error ? `<p role="alert">${e(view.error)}</p>` : ""}</div></section></div>`;
+  const group = decision?.kind === "wording-review" && decision.offers[0];
+  return `<div class="modal-backdrop"><section class="card modal-card studio-modal" role="dialog" aria-modal="true" aria-labelledby="studio-question" data-modal-dialog="studio-question" ${group ? `data-studio-wording="${attr(JSON.stringify([group.meaningId, group.text]))}"` : ""} tabindex="-1"><div class="card__body stack"><h2 id="studio-question">${e(title)}</h2>${body}<div class="modal__actions">${actions}</div>${view.error ? `<p role="alert">${e(view.error)}</p>` : ""}</div></section></div>`;
 }
 
 // The reviewer's verdicts with the human's overrides: an accepted translation counts as correct;
@@ -510,8 +533,17 @@ function reviewResult(review, s) {
 }
 
 function reviewOutcomeLists(review, key, s, view, signature) {
-  return [["failed", "Translations that failed to use the correct meaning", false], ["passed", "Translations that used the correct meaning", true]].map(([id, label, passed]) => {
-    const rows = review.map((row) => ({ ...row, occurrences: reviewedOccurrences(row, s).filter((o) => o.passed === passed) })).filter((row) => row.occurrences.length);
+  const categories = [["failed", "Translations that failed to use the correct meaning"],
+    ...(s.step === "9" ? [["wording", "Translations with unapproved wording"], ["span", "Target wording checks"], ["guidance", "Selection guidance"]] : []),
+    ["passed", "Translations that used the correct meaning"]];
+  const category = (o) => {
+    if (o.passed) return "passed";
+    const kind = s.step === "9" ? studioEntryFindingKind(o) : "meaning";
+    return kind === "meaning" ? "failed" : kind;
+  };
+  return categories.map(([id, label]) => {
+    const rows = review.map((row) => ({ ...row, occurrences: reviewedOccurrences(row, s).filter((o) => category(o) === id) })).filter((row) => row.occurrences.length);
+    if (!rows.length && id !== "failed" && id !== "passed") return "";
     const disclosure = `activity:${JSON.stringify(key)}:${id}`;
     return `<details class="studio-review-outcomes" data-studio-disclosure="${attr(disclosure)}"><summary>${label} (${rows.reduce((sum, row) => sum + row.occurrences.length, 0)})</summary>${rows.map((row) => {
       const source = Array.isArray(s.passages) ? s.passages.find((p) => p.id === row.paragraphId) : null;
@@ -522,26 +554,101 @@ function reviewOutcomeLists(review, key, s, view, signature) {
   }).join("");
 }
 
+function scoreFindings(score) {
+  return [["meaning", "meaning error"], ["wording", "unapproved wording"], ["span", "target span issue"], ["guidance", "selection rule issue"]]
+    .filter(([key]) => score[key]).map(([key, label]) => quantity(score[key], label))
+    .concat(score.ignored ? [`${score.ignored} ignored`] : []).join(" · ");
+}
+
+function passProgress(s, passes, view) {
+  const validation = s.entryValidation;
+  const row = passes[validation?.pass];
+  if (!row) return "";
+  const score = studioPassScore(row);
+  const reviewed = Object.keys(row.batches).length;
+  const coverage = row.batchCount ? `${reviewed} of ${row.batchCount} batches reviewed` : `${reviewed} ${reviewed === 1 ? "batch" : "batches"} reviewed`;
+  const reused = Object.values(row.batches).filter((b) => b.reused).length;
+  const expected = row.expected ?? studyAssignments(s).length;
+  const earlier = Object.keys(passes).map(Number).filter((n) => n < validation.pass).sort((a, b) => b - a);
+  const previous = earlier.length && studioPassScore(passes[earlier[0]]);
+  const pending = s.pendingDecision;
+  const next = pending?.kind === "wording-review" ? `Waiting for your decision on ${quantity(pending.offers.length, "wording group")}.`
+    : pending ? "Waiting for your review." : validation.phase === "repairing" ? "Updating glossary guidance for the flagged occurrences."
+      : view.busy ? view.message : "";
+  const findings = scoreFindings(score);
+  return `<section class="studio-validation" aria-label="Validation progress"><h4>Validation pass ${validation.pass}</h4>
+    <p class="studio-validation-score"><strong>${score.checked ? `${score.passed} of ${score.checked} reviewed occurrences passed` : "Awaiting the first reviewed batch"}</strong></p>
+    <p>${coverage}${score.checked < expected ? ` · ${score.checked} of ${expected} occurrences reviewed` : ""}${reused ? ` · ${quantity(reused, "saved batch result")} reused` : ""}${row.batchCount ? `<progress aria-label="Batches reviewed" value="${reviewed}" max="${row.batchCount}"></progress>` : ""}</p>
+    ${findings ? `<p>${e(findings)}</p>` : ""}${previous?.checked ? `<p>Previous pass ${earlier[0]} · ${previous.passed} of ${previous.checked} reviewed occurrences passed.</p>` : ""}
+    ${row.reason ? `<p>${e(row.reason)}</p>` : ""}${next ? `<p>${e(next)}</p>` : ""}
+    ${earlier.length ? `<details data-studio-disclosure="validation-pass-history"><summary>Previous validation passes (${earlier.length})</summary>
+      <div class="studio-pass-table"><table><thead><tr><th scope="col">Pass</th><th scope="col">Batches reviewed</th><th scope="col">Occurrences passed / reviewed</th><th scope="col">Findings</th><th scope="col">Why this pass ran</th></tr></thead>
+      <tbody>${earlier.map((n) => { const p = passes[n]; const total = studioPassScore(p);
+        return `<tr><th scope="row">${n}</th><td>${Object.keys(p.batches).length}${p.batchCount ? ` / ${p.batchCount}` : ""}</td><td>${total.checked ? `${total.passed} / ${total.checked}` : "Unrecorded"}</td><td>${e(scoreFindings(total) || (total.checked ? "None recorded" : "—"))}</td><td>${e(p.reason || "—")}</td></tr>`;
+      }).join("")}</tbody></table></div></details>` : ""}</section>`;
+}
+
+function batchOperationResult(s, key, operation, passes) {
+  if (s.step !== "9" || !key[0]?.startsWith("batch-") || !["translate", "assess"].includes(key[2])
+    || !operation.id.startsWith("operation:") || operation.status !== "complete") return null;
+  const pass = studioOperationPass(operation.label);
+  if (!pass) return null;
+  const row = passes[pass];
+  const index = Number(key[0].slice(6));
+  const score = row?.batches[index];
+  const findings = score && scoreFindings(score);
+  const verdict = score ? `${score.passed} of ${score.checked} occurrences passed${findings ? ` · ${findings}` : ""}.`
+    : s.entryValidation?.pass === pass && s.entryValidation.phase === "testing" ? "Awaiting the graded occurrence review." : "No graded result recorded for this batch in this pass.";
+  const summary = `<p class="studio-work-result"><strong>${e(verdict)}</strong></p>`;
+  if (key[2] === "assess") return summary;
+  const paragraphs = (operation.result || "").split("\n\n");
+  const count = /^(\d+) paragraphs translated\.$/u.exec(paragraphs[0]);
+  const reason = row?.reason && pass > 1 ? `<p class="studio-work-result">${e(row.reason)}</p>` : "";
+  if (!count) return summary + reason;
+  paragraphs.shift();
+  return summary + reason + (paragraphs.length ? `<details data-studio-disclosure="${attr(`activity:${JSON.stringify(key)}:translations`)}"><summary>Read translated paragraphs (${count[1]})</summary>
+    ${paragraphs.length === Number(count[1]) ? `<ol class="studio-translations" start="${index + 1}" lang="${attr(s.scope.targetLanguage.code)}">${paragraphs.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ol>` : `<p class="studio-work-result">${escapeHtml(paragraphs.join("\n\n"))}</p>`}</details>` : "");
+}
+
+function currentBatchActivity(node, validation, row) {
+  if (!row || !/^batch-\d+$/u.test(node.id)) return null;
+  const score = row.batches[Number(node.id.slice(6))];
+  if (score) {
+    const findings = scoreFindings(score);
+    return { state: "complete", result: `${score.passed} of ${score.checked} occurrences passed.${findings ? ` ${findings}.` : ""}${score.reused ? " Saved result reused." : ""}` };
+  }
+  const operations = (node.children ?? []).flatMap((round) => (round.children ?? []).flatMap((stage) => stage.children ?? []))
+    .filter((op) => studioOperationPass(op.label) === validation.pass);
+  const active = operations.find((op) => op.status === "running") ?? operations.find((op) => op.status === "failed" || op.status === "paused");
+  if (active) return { state: active.status, result: active.label };
+  if (operations.some((op) => op.status === "complete")) return { state: "waiting", result: "Awaiting the graded occurrence review." };
+  return { state: "waiting", result: `No reviewed occurrences yet in pass ${validation.pass}.` };
+}
+
 function activityProgress(s, view) {
   if (s.step === "2a" && !studioFormsResearchStarted(s) && (!view.busy || view.recommendingStep === s.step)) return "";
   const items = studioActivityItems(s);
   const signature = s.step === "9" ? stableSignature(buildStudioDraft(s)) : null;
+  const passes = s.step === "9" ? studioValidationPasses(s) : {};
   if (!items.length) return view.busy || view.message ? `<div class="studio-progress" role="status" aria-live="polite">${view.busy ? loadingSpinner({ key: `studio-${s.id}-${s.step}`, label: "Research in progress" }) : ""}<span>${e(view.message || "Research in progress…")}</span></div>` : "";
   function list(nodes, path = []) {
     return `<ol class="studio-work-list">${nodes.map((node) => {
       const key = [...path, node.id];
       const children = node.children ?? [];
+      const currentBatch = key.length === 1 && currentBatchActivity(node, s.entryValidation, passes[s.entryValidation?.pass]);
       const descendantStates = children.map(status);
       let state = node.status ?? "waiting";
       if (descendantStates.includes("running")) state = "running";
       else if (descendantStates.includes("failed")) state = "failed";
       else if (state !== "complete" && children.length && descendantStates.every((value) => value === "complete")) state = "complete";
+      if (currentBatch) state = currentBatch.state;
       if (state === "running" && !view.busy) state = "paused";
       const icon = state === "complete" ? "✓" : state === "failed" ? "!" : state === "paused" ? "Ⅱ" : "○";
       const singleOperation = children.length === 1 && children[0].id.startsWith("operation:") && !(children[0].children?.length) ? children[0] : null;
       const originalFindings = s.step === "2a" && key.length === 2 && key[0] === "origin" && node.id === "search";
-      const result = (originalFindings && s.origin?.evidence?.summary) || (Array.isArray(node.review) && node.result ? reviewResult(node.review, s) : node.result) || singleOperation?.result || "";
-      const formatted = result ? studioResultPresentation(result, s.passages) : null;
+      const result = currentBatch?.result || (originalFindings && s.origin?.evidence?.summary) || (Array.isArray(node.review) && node.result ? reviewResult(node.review, s) : node.result) || singleOperation?.result || "";
+      const batchResult = batchOperationResult(s, key, singleOperation ?? node, passes);
+      const formatted = result && batchResult == null ? studioResultPresentation(result, s.passages) : null;
       const reused = node.reused || singleOperation?.reused ? '<p class="studio-work-result studio-work-reused">Saved result reused.</p>' : "";
       const sources = s.step === "2a" && key.length === 1 && node.id === "origin"
         ? evidenceHtml({ citations: s.origin?.evidence?.citations }) : "";
@@ -557,7 +664,7 @@ function activityProgress(s, view) {
       return `<li class="studio-work-item" data-work-state="${attr(state)}"><div class="studio-work-heading">${state === "running" ? loadingSpinner({ key: `work-${JSON.stringify(key)}`, label: `In progress: ${plain(node.label)}` }) : `<span class="studio-work-icon" aria-hidden="true">${icon}</span>`}<span>${e(node.label)}</span><span class="studio-work-state">${e(({ complete: "Completed", waiting: "Waiting", running: "In progress", paused: "Paused", failed: "Needs attention" })[state])}</span></div>
         ${completedCorpus ? `<p class="studio-work-result">We found ${quantity(corpusForms.length, "form")} used in ${corpusName}${corpusForms.length ? ":" : "."}</p>
           ${corpusForms.length ? `<ul class="studio-corpus-forms" aria-label="Forms found in the corpus">${corpusForms.map((form) => `<li>${e(form.text)} — ${e(form.paragraphCount.toLocaleString())} matching ${form.paragraphCount === 1 ? "paragraph" : "paragraphs"}</li>`).join("")}</ul>` : ""}`
-          : formatted ? `${formatted.long ? `<p class="studio-work-result">${e(formatted.preview)}</p><details data-studio-disclosure="${attr(`activity:${JSON.stringify(key)}`)}"><summary>${originalFindings ? "Read full findings" : "Read result summary"}</summary><div class="studio-work-result studio-report">${formatted.details ?? formatted.html}</div></details>` : `<div class="studio-work-result studio-report">${formatted.html}</div>`}${reused}` : ""}
+          : batchResult != null ? batchResult + reused : formatted ? `${formatted.long ? `<p class="studio-work-result">${e(formatted.preview)}</p><details data-studio-disclosure="${attr(`activity:${JSON.stringify(key)}`)}"><summary>${originalFindings ? "Read full findings" : "Read result summary"}</summary><div class="studio-work-result studio-report">${formatted.details ?? formatted.html}</div></details>` : `<div class="studio-work-result studio-report">${formatted.html}</div>`}${reused}` : ""}
         ${Array.isArray(node.review) ? reviewOutcomeLists(node.review, key, s, view, signature) : ""}
         ${sources ? `<details data-studio-disclosure="original-spelling-sources"><summary>Evidence and sources</summary>${sources}</details>` : ""}
         ${node.error || singleOperation?.error ? `<p class="studio-work-error">${e(node.error || singleOperation.error)}</p>` : ""}${completedCorpus && childList ? `<details data-studio-disclosure="forms-corpus-details"><summary>Check details</summary>${childList}</details>`
@@ -571,8 +678,11 @@ function activityProgress(s, view) {
     if (node.status === "complete" || (childStates.length && childStates.every((value) => value === "complete"))) return "complete";
     return node.status ?? "waiting";
   }
+  const overview = passProgress(s, passes, view);
+  const activeRepair = overview && s.entryValidation.phase === "repairing" && items.find((item) => item.id === `repair-pass-${s.entryValidation.pass}`);
+  const work = overview ? `${activeRepair ? list([activeRepair]) : ""}<details class="studio-batch-activity" data-studio-disclosure="validation-batch-activity"><summary>Batch activity and translated paragraphs</summary>${list(items.filter((item) => item !== activeRepair))}</details>` : list(items);
   return `<section class="studio-work" aria-label="Work in this step"><h3>Work in this step</h3>
-    <p class="studio-work-announcement" role="status" aria-live="polite">${e(view.busy ? view.message || "Research in progress" : view.error ? "Research needs attention" : "Research progress saved")}</p>${list(items)}</section>`;
+    <p class="studio-work-announcement" role="status" aria-live="polite">${e(view.busy ? view.message || "Research in progress" : view.error ? "Research needs attention" : "Research progress saved")}</p>${overview}${work}</section>`;
 }
 
 // The ticker in glossary-research-studio-auto-choice.js updates this in place.
