@@ -1,6 +1,6 @@
 [package]
 name = "gnosis-tms"
-version = "0.8.161"
+version = "0.8.162"
 description = "Gnosis TMS"
 license = "GPL-3.0-only"
 authors = ["you"]
