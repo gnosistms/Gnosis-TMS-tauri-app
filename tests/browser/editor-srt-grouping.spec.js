@@ -427,6 +427,9 @@ test("group grammar review presents every fragment and applies an intentionally 
   await expect(apply).toBeVisible();
   await expect(page.locator("[data-srt-review-suggestion]")).toContainText("Corrected complete sentence");
   await expect(page.locator("[data-srt-review-suggestion] .translation-srt-marker")).toHaveText(["⟦1⟧", "⟦2⟧"]);
+  await expect(page.locator('[data-action="review-editor-text-now:meaning"]')).toBeEnabled();
+  await input(page).fill("Manual edit⟦1⟧target2⟦2⟧target3");
+  await expect(apply).toBeEnabled();
   await apply.click();
   await expect.poll(() => page.evaluate(() => window.__srtStored.slice(0, 3).map((row) => row.fields.vi))).toEqual(["Corrected complete sentence", "", ""]);
 });

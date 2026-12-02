@@ -4,8 +4,8 @@ import { buildSrtGroupLastUpdate } from "../app/editor-srt-review-history.js";
 import { renderSrtGroupLastUpdate } from "./translate-srt-review-last-update.js";
 import { serializeEditorFootnotesForLegacy, mergeEditorFootnoteCorrections } from "../app/editor-footnotes.js";
 import { srtGroupSnapshot } from "../app/editor-srt-group-ai.js";
-import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/editor-media-kind.js";
 import { pendingSrtGroupEdits } from "../app/editor-srt-group-edit-flow.js";
+import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/editor-media-kind.js";
 import {
   escapeHtml,
   loadingSpinnerKeyAttribute,
@@ -100,11 +100,13 @@ function renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage
 
 function renderSrtReviewSuggestions(review, group, language) {
   const code = language.code;
-  const markers = group.sections.find((section) => section.code === code)?.srtMarkers ?? [];
+  const section = group.sections.find((entry) => entry.code === code);
+  const markers = section?.srtMarkers ?? [];
   const text = review.results.map((result, index) => {
     const member = group.srtGroup.members[index];
     const marker = index ? `<span class="translation-srt-marker">${escapeHtml(markers[index - 1] ?? `⟦${index}⟧`)}</span>` : "";
-    return marker + renderHistoryContent({ plainText: result.suggestedText }, { plainText: member.fields?.[code] ?? "" });
+    const current = section?.srtParts?.[index] ?? member.fields?.[code] ?? "";
+    return marker + renderHistoryContent({ plainText: result.replaceText || !review.hasCorrections ? result.suggestedText : current }, { plainText: current });
   }).join("");
   const attachments = review.results.map((result, index) => {
     const member = group.srtGroup.members[index];
@@ -171,27 +173,22 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   const summaryMetaHtml = showsPendingLocalSave && !pendingLocalSaveIsOverdue
     ? '<span class="history-group__spinner button__spinner" aria-hidden="true"></span>'
     : escapeHtml(summaryMeta);
-  let aiReview = resolveVisibleEditorAiReview(
+  const aiReview = resolveVisibleEditorAiReview(
     editorChapter,
     activeRow?.id ?? null,
     activeLanguage?.code ?? null,
     activeSection?.text ?? "",
     activeSectionFootnote,
     activeSection?.imageCaption ?? "",
+    activeRow?.srtGroup && { ...activeRow.srtGroup, sourceCode: editorChapter.selectedSourceLanguageCode },
   );
-  const groupReview = activeRow?.srtGroup && editorChapter.srtGroupReview?.first === activeRow.id
-    && editorChapter.srtGroupReview.targetCode === activeLanguage?.code ? editorChapter.srtGroupReview : null;
-  if (groupReview && aiReview.status === "ready") {
-    const stale = editorChapter.selectedSourceLanguageCode !== groupReview.sourceCode
-      || srtGroupSnapshot(activeRow.srtGroup.members) !== groupReview.captured
+  const groupReview = aiReview.group;
+  if (groupReview?.results) {
+    aiReview.isStale = srtGroupSnapshot(activeRow.srtGroup.members) !== groupReview.captured
       || pendingSrtGroupEdits(editorChapter, { rowIds: groupReview.memberRowIds }).length > 0;
-    const corrections = groupReview.results.some((result, index) => !result.reviewed
-      || result.suggestedText !== (activeRow.srtGroup.members[index]?.fields?.[activeLanguage.code] ?? "")
-      || result.suggestedFootnotes?.length || result.suggestedImageCaption);
-    aiReview = { ...aiReview, isStale: stale, showSuggestion: !stale && corrections,
-      showLooksGoodMessage: !stale && !corrections,
-      fullReviewPassed: !stale && !corrections && aiReview.reviewMode === "meaning",
-      showGrammarReviewButton: stale || !corrections, showFullReviewButton: stale || !corrections };
+    aiReview.showSuggestion = groupReview.hasCorrections;
+    aiReview.showLooksGoodMessage = !aiReview.isStale && !groupReview.hasCorrections;
+    aiReview.fullReviewPassed = aiReview.showLooksGoodMessage && aiReview.reviewMode === "meaning";
   }
   const aiReviewMeta = offlineMode === true
     ? "Offline"
@@ -208,11 +205,10 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
         : aiReview.status === "error"
           ? "Error"
           : "Review now";
-  // Keep old results available for comparison without making them applicable
-  // or treating a previously clean review as approval of the user's new edits.
+  // A previously clean result can still be compared with later edits.
   const showStaleReview = aiReview.isStale
     && (aiReview.status === "ready" || aiReview.status === "applying");
-  const aiReviewMessage = aiReview.status === "error"
+  const aiReviewMessage = aiReview.error
       ? renderInlineStateBox({
         tone: "error",
         message: aiReview.error,
@@ -229,43 +225,25 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       help: "The save operation is still running in the background. Leaving the editor is blocked until it finishes or reports an error.",
     })
     : "";
-  const showFullReviewButton = aiReview.status === "loading"
-    ? aiReview.reviewMode === "meaning"
-    : aiReview.showFullReviewButton;
-  const showGrammarReviewButton = aiReview.status === "loading"
-    ? aiReview.reviewMode !== "meaning"
-    : aiReview.showGrammarReviewButton;
+  const reviewDisabled = readOnly || offlineMode || aiReview.status === "loading" || aiReview.status === "applying";
   const reviewModeButtons = `
-    ${showFullReviewButton
-      ? renderAiReviewModeButton({
-        label: "Full review",
-        action: "review-editor-text-now:meaning",
-        reviewMode: "meaning",
-        tooltip: "Check to see if the translation is correct in addition to checking spelling and grammar.",
-        isLoading: aiReview.status === "loading" && aiReview.reviewMode === "meaning",
-        disabled: readOnly || offlineMode === true || aiReview.status === "loading",
-      })
-      : ""}
-    ${showGrammarReviewButton
-      ? renderAiReviewModeButton({
-        label: "Spelling and grammar only",
-        action: "review-editor-text-now:grammar",
-        reviewMode: "grammar",
-        tooltip: "Check only for spelling and grammar errors.",
-        isLoading: aiReview.status === "loading" && aiReview.reviewMode !== "meaning",
-        disabled: readOnly || offlineMode === true || aiReview.status === "loading",
-      })
-      : ""}
+    ${renderAiReviewModeButton({
+      label: "Full review",
+      action: "review-editor-text-now:meaning",
+      reviewMode: "meaning",
+      tooltip: "Check to see if the translation is correct in addition to checking spelling and grammar.",
+      isLoading: aiReview.status === "loading" && aiReview.reviewMode === "meaning",
+      disabled: reviewDisabled,
+    })}
+    ${renderAiReviewModeButton({
+      label: "Spelling and grammar only",
+      action: "review-editor-text-now:grammar",
+      reviewMode: "grammar",
+      tooltip: "Check only for spelling and grammar errors.",
+      isLoading: aiReview.status === "loading" && aiReview.reviewMode !== "meaning",
+      disabled: reviewDisabled,
+    })}
   `;
-  const reviewModeButtonsFooter = reviewModeButtons.trim()
-    ? `
-      <div class="history-item__footer">
-        <div class="history-item__actions">
-          ${reviewModeButtons}
-        </div>
-      </div>
-    `
-    : "";
   const applyButton = secondaryButton(
     aiReview.status === "applying" ? "Applying..." : "Apply",
     "apply-editor-ai-review",
@@ -327,31 +305,20 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
         </div>
         <div class="history-group__entries">
           <article class="history-item">
-            ${
-              aiReview.showSuggestion || showStaleReview
-                ? `
-                  ${groupReview ? renderSrtReviewSuggestions(groupReview, activeRow, activeLanguage) : renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, showStaleReview, paragraphs)}
-                  ${aiReview.showSuggestion ? `<div class="history-item__footer">
-                    <div class="history-item__actions">
-                      ${applyButton}
-                    </div>
-                  </div>` : ""}
-                  <p class="history-item__meta">Compared with the current text in the editor.</p>
-                  ${renderAiReviewPromptDetails(aiReview)}
-                  ${showStaleReview ? reviewModeButtonsFooter : ""}
-                `
-                : aiReview.showLooksGoodMessage
-                  ? `
-                    <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${escapeHtml(aiReview.fullReviewPassed ? "Your translation looks good!" : "Spelling and grammar look good!")}</p>
-                    ${renderAiReviewPromptDetails(aiReview)}
-                    ${reviewModeButtonsFooter}
-                  `
-                : `
-                  ${aiReviewMessage}
-                  ${renderAiReviewPromptDetails(aiReview)}
-                  ${reviewModeButtonsFooter}
-                `
-            }
+            ${aiReviewMessage}
+            ${aiReview.showSuggestion || showStaleReview ? `
+              ${groupReview ? renderSrtReviewSuggestions(groupReview, activeRow, activeLanguage) : renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, showStaleReview && !aiReview.showSuggestion, paragraphs)}
+              <p class="history-item__meta">Compared with the current text in the editor.</p>
+            ` : aiReview.showLooksGoodMessage ? `
+              <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${escapeHtml(aiReview.fullReviewPassed ? "Your translation looks good!" : "Spelling and grammar look good!")}</p>
+            ` : ""}
+            <div class="history-item__footer">
+              <div class="history-item__actions history-item__actions--review">
+                ${aiReview.showSuggestion ? applyButton : ""}
+                ${reviewModeButtons}
+              </div>
+            </div>
+            ${renderAiReviewPromptDetails(aiReview)}
           </article>
         </div>
       </section>

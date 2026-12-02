@@ -219,8 +219,12 @@ const {
   buildEditorGlossaryRevisionKey,
 } = await import("./editor-derived-glossary-state.js");
 const { normalizeEditorAiReviewMode } = await import("./editor-ai-review-request.js");
-const { resolveVisibleEditorAiReview } = await import("./editor-ai-review-state.js");
+const { currentEditorAiReviewForSelection, editorAiReviewStorageKey, setEditorAiReview, resolveVisibleEditorAiReview } = await import("./editor-ai-review-state.js");
 const { resolveVisibleEditorAiTranslateAction } = await import("./editor-ai-translate-state.js");
+
+function rowOneReview(chapter = state.editorChapter) {
+  return currentEditorAiReviewForSelection(chapter, "row-1", "vi");
+}
 
 function installTranslateFixture(options = {}) {
   const languages = Array.isArray(options.languages) && options.languages.length > 0
@@ -467,9 +471,9 @@ test("runEditorAiReview uses the configured provider and model", async () => {
 
   await runEditorAiReview(() => {});
 
-  assert.equal(state.editorChapter.aiReview.status, "ready");
-  assert.equal(state.editorChapter.aiReview.suggestedText, "Texto revisado");
-  assert.equal(state.editorChapter.aiReview.promptText, "Review prompt for Texto original");
+  assert.equal(rowOneReview().status, "ready");
+  assert.equal(rowOneReview().suggestedText, "Texto revisado");
+  assert.equal(rowOneReview().promptText, "Review prompt for Texto original");
 });
 
 test("runEditorAiReview keeps provider errors visible on rows with marked footnotes", async () => {
@@ -489,9 +493,9 @@ test("runEditorAiReview keeps provider errors visible on rows with marked footno
 
   await runEditorAiReview(() => {});
 
-  assert.equal(state.editorChapter.aiReview.status, "error");
-  assert.equal(state.editorChapter.aiReview.sourceFootnote, "[9] Note");
-  assert.equal(state.editorChapter.aiReview.sourceImageCaption, "Caption");
+  assert.equal(rowOneReview().status, "error");
+  assert.equal(rowOneReview().sourceFootnote, "[9] Note");
+  assert.equal(rowOneReview().sourceImageCaption, "Caption");
   const visible = resolveVisibleEditorAiReview(
     state.editorChapter,
     "row-1",
@@ -692,10 +696,10 @@ test("runEditorAiReview translation mode uses the same review request shape as R
     committedAt: "",
     text: "Ban dich hien tai",
   }]);
-  assert.equal(state.editorChapter.aiReview.status, "ready");
-  assert.equal(state.editorChapter.aiReview.reviewMode, "meaning");
-  assert.equal(state.editorChapter.aiReview.reviewed, true);
-  assert.equal(state.editorChapter.aiReview.promptText, "translation review prompt");
+  assert.equal(rowOneReview().status, "ready");
+  assert.equal(rowOneReview().reviewMode, "meaning");
+  assert.equal(rowOneReview().reviewed, true);
+  assert.equal(rowOneReview().promptText, "translation review prompt");
 });
 
 test("translate-flow AI review facade preserves the selected review mode", async () => {
@@ -726,7 +730,7 @@ test("translate-flow AI review facade preserves the selected review mode", async
   await runEditorAiReviewFacade(() => {}, "meaning");
 
   assert.equal(reviewPayload.request.reviewMode, "meaning");
-  assert.equal(state.editorChapter.aiReview.reviewMode, "meaning");
+  assert.equal(rowOneReview().reviewMode, "meaning");
 });
 
 test("normalizeEditorAiReviewMode accepts trimmed full-review mode values", () => {
@@ -756,14 +760,14 @@ test("runEditorAiReview enters loading state before provider readiness resolves"
 
   const reviewPromise = runEditorAiReview(render);
 
-  assert.equal(state.editorChapter.aiReview.status, "loading");
+  assert.equal(rowOneReview().status, "loading");
   assert.equal(render.calls.length > 0, true);
 
   providerReady.resolve("oa-key");
   await reviewPromise;
 
-  assert.equal(state.editorChapter.aiReview.status, "ready");
-  assert.equal(state.editorChapter.aiReview.suggestedText, "Texto revisado");
+  assert.equal(rowOneReview().status, "ready");
+  assert.equal(rowOneReview().suggestedText, "Texto revisado");
 });
 
 test("runEditorAiReview completes when the user selects a different row before the response returns", async () => {
@@ -804,8 +808,8 @@ test("runEditorAiReview completes when the user selects a different row before t
 
   const reviewPromise = runEditorAiReview(() => {});
 
-  assert.equal(state.editorChapter.aiReview.status, "loading");
-  assert.equal(state.editorChapter.aiReview.rowId, "row-1");
+  assert.equal(rowOneReview().status, "loading");
+  assert.equal(rowOneReview().rowId, "row-1");
 
   state.editorChapter = {
     ...state.editorChapter,
@@ -818,9 +822,9 @@ test("runEditorAiReview completes when the user selects a different row before t
   await reviewPromise;
 
   assert.equal(state.editorChapter.activeRowId, "row-2");
-  assert.equal(state.editorChapter.aiReview.status, "ready");
-  assert.equal(state.editorChapter.aiReview.rowId, "row-1");
-  assert.equal(state.editorChapter.aiReview.suggestedText, "Texto revisado");
+  assert.equal(rowOneReview().status, "ready");
+  assert.equal(rowOneReview().rowId, "row-1");
+  assert.equal(rowOneReview().suggestedText, "Texto revisado");
 
   const visibleForOtherRow = resolveVisibleEditorAiReview(
     state.editorChapter,
@@ -3524,7 +3528,7 @@ test("applyEditorAiReview updates the editor row and clears the suggestion after
   installTranslateFixture();
   state.editorChapter = {
     ...state.editorChapter,
-    aiReview: {
+    ...setEditorAiReview({}, {
       status: "ready",
       error: "",
       rowId: "row-1",
@@ -3532,7 +3536,7 @@ test("applyEditorAiReview updates the editor row and clears the suggestion after
       requestKey: "req-1",
       sourceText: "Texto original",
       suggestedText: "Texto revisado",
-    },
+    }),
   };
 
   let persistCount = 0;
@@ -3554,18 +3558,61 @@ test("applyEditorAiReview updates the editor row and clears the suggestion after
   assert.equal(persistCount, 1);
   assert.equal(state.editorChapter.rows[0].fields.vi, "Texto revisado");
   assert.equal(state.editorChapter.rows[0].persistedFields.vi, "Texto revisado");
-  assert.equal(state.editorChapter.aiReview.status, "idle");
+  assert.equal(rowOneReview().status, "idle");
   assert.equal(
     invokeLog.some((entry) => entry.command === "run_ai_review"),
     false,
   );
 });
 
+test("completed reviews survive reopening their file, a failed rerun, and edits to unrelated fields", async () => {
+  installTranslateFixture({ footnotes: { vi: "Original note" } });
+  installSelectedTeam({ canDelete: true });
+  const initialChapter = state.editorChapter;
+  const openFile = (chapterId) => {
+    state.editorChapter = {
+      ...initialChapter, chapterId, projectId: "project-1", aiReviews: {},
+      aiReviewStorageKey: editorAiReviewStorageKey(state.teams[0], "project-1", chapterId),
+    };
+  };
+  openFile("chapter-1");
+  let failReview = false;
+  invokeHandler = async (command) => {
+    if (command === "load_ai_provider_secret") return "mock-key";
+    if (command === "run_ai_review") {
+      if (failReview) throw new Error("Review unavailable");
+      return { suggestedText: "Texto original", suggestedFootnotes: [{ marker: 1, text: "Corrected note" }] };
+    }
+    return null;
+  };
+  await runEditorAiReview(() => {}, "meaning");
+  openFile("other-file");
+  assert.equal(rowOneReview().status, "idle");
+  openFile("chapter-1");
+  assert.equal(rowOneReview().reviewMode, "meaning");
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "row-1", "es").status, "idle");
+
+  state.editorChapter.rows[0].fields.vi = "Manual body edit";
+  failReview = true;
+  await runEditorAiReview(() => {}, "grammar");
+  assert.equal(rowOneReview().status, "ready");
+  assert.equal(rowOneReview().error, "Review unavailable");
+  const updates = [];
+  await applyEditorAiReview(() => {}, {
+    updateEditorRowFieldValue: (...args) => updates.push(args),
+    persistEditorRowOnBlur: async () => true,
+  });
+  assert.deepEqual(updates, [["row-1", "vi", "Corrected note", "footnote", { marker: 1 }]]);
+  assert.equal(state.editorChapter.rows[0].fields.vi, "Manual body edit");
+  openFile("chapter-1");
+  assert.equal(rowOneReview().status, "idle");
+});
+
 test("applyEditorAiReview does not wait for durable row persistence", async () => {
   installTranslateFixture();
   state.editorChapter = {
     ...state.editorChapter,
-    aiReview: {
+    ...setEditorAiReview({}, {
       status: "ready",
       error: "",
       rowId: "row-1",
@@ -3573,7 +3620,7 @@ test("applyEditorAiReview does not wait for durable row persistence", async () =
       requestKey: "req-1",
       sourceText: "Texto original",
       suggestedText: "Texto revisado",
-    },
+    }),
   };
 
   const durableWrite = createDeferred();
@@ -3599,7 +3646,7 @@ test("applyEditorAiReview does not wait for durable row persistence", async () =
   assert.equal(persistOptions?.waitForDurable, false);
   assert.equal(state.editorChapter.rows[0].fields.vi, "Texto revisado");
   assert.equal(state.editorChapter.rows[0].saveStatus, "saving");
-  assert.equal(state.editorChapter.aiReview.status, "idle");
+  assert.equal(rowOneReview().status, "idle");
 });
 
 test("applyEditorAiReview applies footnote and image caption suggestions separately", async () => {
@@ -3613,7 +3660,7 @@ test("applyEditorAiReview applies footnote and image caption suggestions separat
   });
   state.editorChapter = {
     ...state.editorChapter,
-    aiReview: {
+    ...setEditorAiReview({}, {
       status: "ready",
       error: "",
       rowId: "row-1",
@@ -3626,7 +3673,7 @@ test("applyEditorAiReview applies footnote and image caption suggestions separat
       suggestedFootnote: "Chu thich moi",
       suggestedFootnotes: [{ marker: 1, text: "Chu thich moi" }],
       suggestedImageCaption: "Chu thich anh moi",
-    },
+    }),
   };
 
   const updates = [];
@@ -3666,7 +3713,7 @@ test("applyEditorAiReview rejects a suggestion after a marker-only footnote chan
   });
   state.editorChapter = {
     ...state.editorChapter,
-    aiReview: {
+    ...setEditorAiReview({}, {
       status: "ready",
       error: "",
       rowId: "row-1",
@@ -3677,7 +3724,7 @@ test("applyEditorAiReview rejects a suggestion after a marker-only footnote chan
       suggestedText: "",
       suggestedFootnote: "[1] Corrected note",
       suggestedFootnotes: [{ marker: 1, text: "Corrected note" }],
-    },
+    }),
   };
   let updateCount = 0;
 
@@ -3698,7 +3745,7 @@ test("applyEditorAiReview does nothing when the suggestion matches the current t
   installTranslateFixture();
   state.editorChapter = {
     ...state.editorChapter,
-    aiReview: {
+    ...setEditorAiReview({}, {
       status: "ready",
       error: "",
       rowId: "row-1",
@@ -3706,7 +3753,7 @@ test("applyEditorAiReview does nothing when the suggestion matches the current t
       requestKey: "req-1",
       sourceText: "Texto original",
       suggestedText: "Texto original",
-    },
+    }),
   };
 
   let updateCount = 0;
@@ -3724,7 +3771,7 @@ test("applyEditorAiReview does nothing when the suggestion matches the current t
   assert.equal(updateCount, 0);
   assert.equal(persistCount, 0);
   assert.equal(state.editorChapter.rows[0].fields.vi, "Texto original");
-  assert.equal(state.editorChapter.aiReview.status, "ready");
+  assert.equal(rowOneReview().status, "ready");
 });
 
 test("saveSelectedTeamAiProviderSecret wraps a shared key for the broker and caches the current version", async () => {
@@ -6366,7 +6413,7 @@ test("runEditorAiReview loads shared team action preferences before choosing the
 
   assert.equal(state.aiSettings.actionConfig.unified.providerId, "openai");
   assert.equal(state.aiSettings.actionConfig.unified.modelId, "gpt-5.4-mini");
-  assert.equal(state.editorChapter.aiReview.status, "ready");
+  assert.equal(rowOneReview().status, "ready");
 });
 
 test("runEditorAiTranslate does not refresh team metadata before an ordinary action", async () => {
@@ -6910,12 +6957,12 @@ test("pickPreferredAiModelId keeps Gemini selections on the newest non-Pro famil
   );
 });
 
-test("AI review visibility suppresses stale suggestions and same-chapter UI keeps ai review state", () => {
+test("AI review visibility retains suggestions after edits and same-chapter UI keeps ai review state", () => {
   const visible = resolveVisibleEditorAiReview(
     {
       ...createEditorChapterState(),
       chapterId: "chapter-1",
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         error: "",
         rowId: "row-1",
@@ -6923,16 +6970,15 @@ test("AI review visibility suppresses stale suggestions and same-chapter UI keep
         requestKey: "req-1",
         sourceText: "Texto original",
         suggestedText: "Texto revisado",
-      },
+      }),
     },
     "row-1",
     "vi",
     "Texto cambiado",
   );
 
-  assert.equal(visible.showSuggestion, false);
+  assert.equal(visible.showSuggestion, true);
   assert.equal(visible.isStale, true);
-  assert.equal(visible.showReviewNow, true);
 
   const nextState = applyEditorUiState(
     {
@@ -6946,7 +6992,7 @@ test("AI review visibility suppresses stale suggestions and same-chapter UI keep
       activeRowId: "row-1",
       activeLanguageCode: "vi",
       reviewExpandedSectionKeys: new Set(["ai-review"]),
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         error: "",
         rowId: "row-1",
@@ -6954,13 +7000,13 @@ test("AI review visibility suppresses stale suggestions and same-chapter UI keep
         requestKey: "req-2",
         sourceText: "Texto original",
         suggestedText: "Texto revisado",
-      },
+      }),
     },
   );
 
   assert.deepEqual([...nextState.reviewExpandedSectionKeys], ["ai-review"]);
-  assert.equal(nextState.aiReview.status, "ready");
-  assert.equal(nextState.aiReview.suggestedText, "Texto revisado");
+  assert.equal(rowOneReview(nextState).status, "ready");
+  assert.equal(rowOneReview(nextState).suggestedText, "Texto revisado");
 });
 
 test("AI review visibility treats marker-only footnote changes as stale", () => {
@@ -6968,7 +7014,7 @@ test("AI review visibility treats marker-only footnote changes as stale", () => 
     {
       ...createEditorChapterState(),
       chapterId: "chapter-1",
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         rowId: "row-1",
         languageCode: "vi",
@@ -6977,7 +7023,7 @@ test("AI review visibility treats marker-only footnote changes as stale", () => 
         sourceFootnote: "[1] Same note",
         suggestedFootnote: "[1] Corrected note",
         suggestedFootnotes: [{ marker: 1, text: "Corrected note" }],
-      },
+      }),
     },
     "row-1",
     "vi",
@@ -6986,7 +7032,7 @@ test("AI review visibility treats marker-only footnote changes as stale", () => 
   );
 
   assert.equal(visible.isStale, true);
-  assert.equal(visible.showSuggestion, false);
+  assert.equal(visible.showSuggestion, true);
 });
 
 test("AI review visibility treats unchanged suggestions as looks good instead of actionable", () => {
@@ -6994,7 +7040,7 @@ test("AI review visibility treats unchanged suggestions as looks good instead of
     {
       ...createEditorChapterState(),
       chapterId: "chapter-1",
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         error: "",
         rowId: "row-1",
@@ -7002,7 +7048,7 @@ test("AI review visibility treats unchanged suggestions as looks good instead of
         requestKey: "req-1",
         sourceText: "Texto original",
         suggestedText: "Texto original",
-      },
+      }),
     },
     "row-1",
     "vi",
@@ -7012,11 +7058,7 @@ test("AI review visibility treats unchanged suggestions as looks good instead of
   assert.equal(visible.isStale, false);
   assert.equal(visible.showSuggestion, false);
   assert.equal(visible.showLooksGoodMessage, true);
-  assert.equal(visible.grammarReviewPassed, true);
   assert.equal(visible.fullReviewPassed, false);
-  assert.equal(visible.showFullReviewButton, true);
-  assert.equal(visible.showGrammarReviewButton, false);
-  assert.equal(visible.showReviewNow, true);
 });
 
 test("AI review visibility scopes clean grammar and full review results separately", () => {
@@ -7024,7 +7066,7 @@ test("AI review visibility scopes clean grammar and full review results separate
     {
       ...createEditorChapterState(),
       chapterId: "chapter-1",
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         error: "",
         rowId: "row-1",
@@ -7034,7 +7076,7 @@ test("AI review visibility scopes clean grammar and full review results separate
         suggestedText: "",
         reviewMode: "grammar",
         reviewed: true,
-      },
+      }),
     },
     "row-1",
     "vi",
@@ -7042,16 +7084,13 @@ test("AI review visibility scopes clean grammar and full review results separate
   );
 
   assert.equal(grammarVisible.showLooksGoodMessage, true);
-  assert.equal(grammarVisible.grammarReviewPassed, true);
   assert.equal(grammarVisible.fullReviewPassed, false);
-  assert.equal(grammarVisible.showFullReviewButton, true);
-  assert.equal(grammarVisible.showGrammarReviewButton, false);
 
   const fullVisible = resolveVisibleEditorAiReview(
     {
       ...createEditorChapterState(),
       chapterId: "chapter-1",
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         error: "",
         rowId: "row-1",
@@ -7061,7 +7100,7 @@ test("AI review visibility scopes clean grammar and full review results separate
         suggestedText: "",
         reviewMode: "meaning",
         reviewed: true,
-      },
+      }),
     },
     "row-1",
     "vi",
@@ -7069,11 +7108,7 @@ test("AI review visibility scopes clean grammar and full review results separate
   );
 
   assert.equal(fullVisible.showLooksGoodMessage, true);
-  assert.equal(fullVisible.grammarReviewPassed, false);
   assert.equal(fullVisible.fullReviewPassed, true);
-  assert.equal(fullVisible.showFullReviewButton, false);
-  assert.equal(fullVisible.showGrammarReviewButton, false);
-  assert.equal(fullVisible.showReviewNow, false);
 });
 
 test("AI review visibility invalidates clean review results after text changes", () => {
@@ -7081,7 +7116,7 @@ test("AI review visibility invalidates clean review results after text changes",
     {
       ...createEditorChapterState(),
       chapterId: "chapter-1",
-      aiReview: {
+      ...setEditorAiReview({}, {
         status: "ready",
         error: "",
         rowId: "row-1",
@@ -7091,7 +7126,7 @@ test("AI review visibility invalidates clean review results after text changes",
         suggestedText: "",
         reviewMode: "meaning",
         reviewed: true,
-      },
+      }),
     },
     "row-1",
     "vi",
@@ -7101,8 +7136,6 @@ test("AI review visibility invalidates clean review results after text changes",
   assert.equal(visible.isStale, true);
   assert.equal(visible.showLooksGoodMessage, false);
   assert.equal(visible.fullReviewPassed, false);
-  assert.equal(visible.showFullReviewButton, true);
-  assert.equal(visible.showGrammarReviewButton, true);
 });
 
 test("AI translate visibility suppresses stale errors for changed source text", () => {

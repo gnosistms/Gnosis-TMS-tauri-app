@@ -30,7 +30,9 @@ const {
   applyEditorHistoryGroupExpandedToggle,
 } = await import("../app/editor-history-state.js");
 
-function activeEditorChapter(overrides = {}) {
+const { setEditorAiReview } = await import("../app/editor-ai-review-state.js");
+
+function activeEditorChapter({ aiReview, ...overrides } = {}) {
   return {
     chapterId: "chapter-1",
     activeRowId: "row-1",
@@ -41,6 +43,7 @@ function activeEditorChapter(overrides = {}) {
     assistant: {},
     reviewExpandedSectionKeys: new Set(),
     ...overrides,
+    ...(aiReview && setEditorAiReview({}, aiReview)),
   };
 }
 
@@ -1462,7 +1465,7 @@ test("review sidebar shows the loading spinner on the active full review button"
   assert.match(html, /data-loading-spinner-key="review-editor-text-now:meaning"/);
   assert.match(html, /data-ai-review-mode="meaning"/);
   assert.match(html, /aria-busy="true"/);
-  assert.doesNotMatch(html, />Spelling and grammar only<\/span>/);
+  assert.match(html, />Spelling and grammar only<\/span>/);
 });
 
 test("review sidebar gives grammar review its own stable loading key", () => {
@@ -1494,7 +1497,7 @@ test("review sidebar gives grammar review its own stable loading key", () => {
   assert.match(html, /data-loading-spinner-key="review-editor-text-now:grammar"/);
   assert.match(html, /data-ai-review-mode="grammar"/);
   assert.match(html, /aria-busy="true"/);
-  assert.doesNotMatch(html, />Full review<\/span>/);
+  assert.match(html, />Full review<\/span>/);
 });
 
 test("review sidebar keeps existing AI review suggestions locally applicable offline", () => {
@@ -1585,11 +1588,11 @@ test("review sidebar keeps full review available after clean grammar-only review
   assert.match(html, /<summary>Show prompt<\/summary>/);
   assert.match(html, /data-action="review-editor-text-now:meaning"/);
   assert.match(html, />Full review<\/span>/);
-  assert.doesNotMatch(html, /data-action="review-editor-text-now:grammar"/);
-  assert.doesNotMatch(html, />Spelling and grammar only<\/span>/);
+  assert.match(html, /data-action="review-editor-text-now:grammar"/);
+  assert.match(html, />Spelling and grammar only<\/span>/);
 });
 
-test("review sidebar hides review buttons after clean full review", () => {
+test("review sidebar keeps both modes available after a clean full review", () => {
   const html = renderTranslateSidebar(
     activeEditorChapter({
       sidebarTab: "review",
@@ -1619,8 +1622,8 @@ test("review sidebar hides review buttons after clean full review", () => {
 
   assert.match(html, /Your translation looks good!/);
   assert.match(html, /<summary>Show prompt<\/summary>/);
-  assert.doesNotMatch(html, /data-action="review-editor-text-now:meaning"/);
-  assert.doesNotMatch(html, /data-action="review-editor-text-now:grammar"/);
+  assert.match(html, /data-action="review-editor-text-now:meaning"/);
+  assert.match(html, /data-action="review-editor-text-now:grammar"/);
 });
 
 test("review sidebar compares a stale clean review with current text and reopens review actions", () => {
@@ -1683,11 +1686,11 @@ test("review sidebar keeps suggestions visible against each successive edit", ()
     assert.match(reviewHtml, /Check spelling and grammar on Xin chau/);
     assert.match(reviewHtml, /data-action="review-editor-text-now:meaning"/);
     assert.match(reviewHtml, /data-action="review-editor-text-now:grammar"/);
-    assert.doesNotMatch(reviewHtml, /The text changed since the last AI review\.|apply-editor-ai-review/);
+    assert.match(reviewHtml, /data-action="apply-editor-ai-review"/);
   }
 });
 
-test("stale review compares footnotes and captions against the editor, including unsuggested text", () => {
+test("stale suggestion shows only the fields that Apply will change", () => {
   const html = renderTranslateSidebar(
     activeEditorChapter({
       sidebarTab: "review",
@@ -1707,11 +1710,10 @@ test("stale review compares footnotes and captions against the editor, including
     languages, "es", "vi", createAiActionConfigurationState(),
   );
   const reviewHtml = html.slice(html.indexOf('data-editor-review-section="ai-review"'));
-  for (const text of ["Reviewed text", "Reviewed note", "Reviewed caption"]) {
-    assert.ok(reviewHtml.includes(`${text}<span class="history-diff__delete"> edited</span>`), reviewHtml);
-  }
+  assert.ok(reviewHtml.includes('Reviewed note<span class="history-diff__delete"> edited</span>'));
+  assert.doesNotMatch(reviewHtml, /Reviewed caption|Reviewed text/);
   assert.match(reviewHtml, />Footnote<\/p>/);
-  assert.match(reviewHtml, />Image caption<\/p>/);
+  assert.doesNotMatch(reviewHtml, />Image caption<\/p>/);
 });
 
 test("review sidebar does not show another selection's stale review", () => {

@@ -1,5 +1,4 @@
 import { saveStoredProjectsForTeam } from "./project-cache.js";
-import { currentEditorAiReviewForSelection } from "./editor-ai-review-state.js";
 import {
   buildEditorAssistantThreadKey,
   normalizeEditorAssistantState,
@@ -46,7 +45,6 @@ import {
   createEditorMainFieldEditorState,
   createEditorCommentsState,
   createEditorConflictResolutionModalState,
-  createEditorAiReviewState,
   createEditorAssistantState,
   createEditorAiTranslateActionState,
   createEditorAiTranslateState,
@@ -284,11 +282,9 @@ export function applyEditorUiState(nextEditorChapter, previousEditorChapter = st
     activeRowId,
     activeLanguageCode,
   );
-  const aiReview = currentEditorAiReviewForSelection(
-    previousEditorChapter,
-    activeRowId,
-    activeLanguageCode,
-  );
+  const sameReviewScope = isSameChapter
+    && (nextEditorChapter.projectId ?? null) === (previousEditorChapter?.projectId ?? null)
+    && (nextEditorChapter.aiReviewStorageKey ?? null) === (previousEditorChapter?.aiReviewStorageKey ?? null);
   const sidebarTab =
     typeof previousEditorChapter?.sidebarTab === "string"
       ? previousEditorChapter.sidebarTab
@@ -296,6 +292,7 @@ export function applyEditorUiState(nextEditorChapter, previousEditorChapter = st
 
   return pruneEditorCommentSeenRevisionsForRows({
     ...nextEditorChapter,
+    aiReviews: nextEditorChapter.aiReviews ?? (sameReviewScope ? previousEditorChapter?.aiReviews ?? {} : {}),
     writePermissionSnapshot: normalizeEditorWritePermissionSnapshot(
       nextEditorChapter?.writePermissionSnapshot
         ?? (isSameChapter ? previousEditorChapter?.writePermissionSnapshot : null),
@@ -312,7 +309,6 @@ export function applyEditorUiState(nextEditorChapter, previousEditorChapter = st
     srtGroupEdits: isSameChapter ? previousEditorChapter?.srtGroupEdits ?? {} : {},
     srtMarkerModal: isSameChapter ? previousEditorChapter?.srtMarkerModal ?? null : null,
     srtGroupGlossaries: isSameChapter ? previousEditorChapter?.srtGroupGlossaries ?? {} : {},
-    srtGroupReview: isSameChapter ? previousEditorChapter?.srtGroupReview ?? null : null,
     srtAiOperation: isSameChapter ? previousEditorChapter?.srtAiOperation ?? null : null,
     previewLanguageCode: preserveEditorPreviewLanguage(nextEditorChapter, previousEditorChapter, isSameChapter),
     previewSearch: preserveEditorPreviewSearch(previousEditorChapter, isSameChapter),
@@ -459,10 +455,6 @@ export function applyEditorUiState(nextEditorChapter, previousEditorChapter = st
     reviewExpandedSectionKeys: isSameChapter
       ? cloneExpandedReviewSectionKeys(previousEditorChapter?.reviewExpandedSectionKeys)
       : new Set(["last-update", "ai-review"]),
-    aiReview:
-      hasEditorRow(nextEditorChapter, activeRowId) && hasEditorLanguage(nextEditorChapter, activeLanguageCode)
-        ? aiReview
-        : createEditorAiReviewState(),
     aiTranslate: preserveEditorAiTranslateState(
       nextEditorChapter,
       previousEditorChapter,
