@@ -6,6 +6,7 @@ import {
   buildEditorAiReviewBatchRequest,
   buildEditorAiReviewRequest,
   editorAiReviewContentFingerprint,
+  editorAiReviewMeaningFingerprint,
   normalizeEditorAiReviewMode,
 } from "./editor-ai-review-request.js";
 
@@ -166,6 +167,38 @@ test("AI Review requests preserve structured target and source footnote markers"
   });
   assert.deepEqual(grammar.rows[0].footnotes, request.footnotes);
   assert.deepEqual(grammar.rows[0].sourceFootnotes, []);
+});
+
+test("meaning comments compare captions and individual footnotes only with their source counterparts", () => {
+  const state = chapterState();
+  const row = state.rows[1];
+  row.fields.es = " ";
+  row.footnotes = {
+    es: [{ marker: 4, text: "Source note." }, { marker: 2, text: "" }],
+    vi: [{ marker: 1, text: "Added." }, { marker: 2, text: "Also added." }, { marker: 4, text: "Translated note." }],
+  };
+  row.imageCaptions = { es: "Source caption.", vi: "Translated caption." };
+  const history = [{ text: "Previous translator-only body." }];
+  const options = { chapterState: state, sourceLanguageCode: "es", targetLanguageCode: "vi", reviewMode: "meaning-comments" };
+  const single = buildEditorAiReviewRequest({ ...options, row, targetLanguageHistory: history });
+  const batch = buildEditorAiReviewBatchRequest({ ...options, rows: [row], targetLanguageHistoryByRowId: new Map([["r1", history]]) });
+  for (const request of [single, batch.rows[0]]) {
+    assert.equal(request.latestTranslation, "");
+    assert.deepEqual(request.targetLanguageHistory, []);
+    assert.deepEqual(request.footnotes, [{ marker: 4, text: "Translated note." }]);
+    assert.equal(request.imageCaption, "Translated caption.");
+  }
+  assert.equal(single.text, "");
+  assert.ok(single.rowWindow.every((entry) => entry.rowId !== row.rowId));
+  assert.equal(buildEditorAiReviewRequest({ ...options, row, reviewMode: "meaning" }).footnotes.length, 3);
+
+  const fingerprint = () => editorAiReviewMeaningFingerprint(row, "es", "vi");
+  const before = fingerprint();
+  row.fields.vi = "Changed translator-only body.";
+  row.footnotes.vi[0].text = "Changed translator-only footnote.";
+  assert.equal(fingerprint(), before);
+  row.imageCaptions.vi = "Changed translated caption.";
+  assert.notEqual(fingerprint(), before);
 });
 
 test("AI Review clarity requests carry the target text and target-only context, never the source", () => {

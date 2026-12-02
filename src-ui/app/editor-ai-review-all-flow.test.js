@@ -871,6 +871,27 @@ test("AI Review All clarity check explains when every unreviewed row was already
   );
 });
 
+test("meaning comments skip an entirely translator-added row before provider setup", async () => {
+  resetSessionState();
+  editorAiReviewAllTestApi.resetActiveReviewAllRunId();
+  setupReviewRunProjectContext();
+  const extra = {
+    ...row("extra", { es: "  ", vi: "Translator's paragraph." }),
+    footnotes: { es: [{ marker: 1, text: "" }], vi: [{ marker: 1, text: "Translator's note." }] },
+    imageCaptions: { vi: "Translator's caption." },
+  };
+  extra.persistedFootnotes = structuredClone(extra.footnotes);
+  extra.persistedImageCaptions = { ...extra.imageCaptions };
+  state.editorChapter = { ...reviewBatchChapter(), rows: [extra] };
+  updateEditorAiReviewAllMode(() => {}, "meaning-comments");
+  let providerChecks = 0;
+  await confirmEditorAiReviewAll(() => {}, { ensureAiReviewAllProviderReady: () => { providerChecks++; } });
+  assert.equal(providerChecks, 0);
+  assert.equal(state.editorChapter.aiReviewAllModal.totalCount, 0);
+  assert.match(state.editorChapter.aiReviewAllModal.error, /source text to compare/);
+  assert.equal(editorAiReviewAllTestApi.buildEditorAiReviewAllWork(state.editorChapter, "meaning").length, 1);
+});
+
 test("AI Review All saves meaning comments without edits and rechecks a batch row whose source changed", async () => {
   resetSessionState();
   editorAiReviewAllTestApi.resetActiveReviewAllRunId();
@@ -888,7 +909,7 @@ test("AI Review All saves meaning comments without edits and rechecks a batch ro
   state.editorChapter = { ...reviewBatchChapter(), rows: [mistranslated, edited, clear] };
   updateEditorAiReviewAllMode(() => {}, "meaning-comments");
 
-  const comment = "1. «Họ sẽ đi» đảo ngược ý phủ định. Đề xuất «Họ sẽ không đi».\n2. Sửa chú thích.";
+  const comment = "1. «Họ sẽ đi» đảo ngược ý phủ định. Đề xuất «Họ sẽ không đi».";
   const fallbackComment = "1. «Bắt buộc» sai nghĩa. Đề xuất «Được phép».";
   const saved = [];
   const requests = [];
@@ -944,6 +965,8 @@ test("AI Review All saves meaning comments without edits and rechecks a batch ro
 
   assert.deepEqual(requests.map((request) => request.reviewMode), ["meaning-comments", "meaning-comments"]);
   assert.deepEqual(requests[0].rows.map((entry) => entry.sourceText), ["No partirán.", "Es opcional.", "Bien."]);
+  assert.deepEqual(requests[0].rows[0].footnotes, []);
+  assert.equal(requests[0].rows[0].imageCaption, "");
   assert.equal(requests[1].sourceText, "Está permitido.");
   assert.deepEqual(historyRows.sort(), ["row-a", "row-b", "row-c"]);
   assert.deepEqual(saved.map((entry) => [entry.rowId, entry.comment]), [

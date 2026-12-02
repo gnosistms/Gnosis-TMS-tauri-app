@@ -19,12 +19,11 @@ import {
   buildEditorAiReviewRequest,
   editorAiReviewContentFingerprint,
   editorAiReviewMeaningFingerprint,
+  editorAiReviewTargetSections,
   isEditorAiReviewCommentMode,
   isEditorAiReviewMeaningMode,
   normalizeEditorAiReviewMode,
   readEditorReviewRowFieldText,
-  readEditorReviewRowFootnote,
-  readEditorReviewRowImageCaption,
   selectedEditorReviewSourceLanguageCode,
   selectedEditorReviewTargetLanguageCode,
 } from "./editor-ai-review-request.js";
@@ -65,20 +64,15 @@ import { invokeEditorWriteCommand } from "./editor-write-permission.js";
 
 let activeReviewAllRunId = 0;
 
-function reviewableTranslationRows(chapterState, languageCode = selectedEditorReviewTargetLanguageCode(chapterState)) {
+function reviewableTranslationRows(chapterState, languageCode = selectedEditorReviewTargetLanguageCode(chapterState), reviewMode = "grammar") {
   const code = String(languageCode ?? "").trim();
-  if (!code) {
-    return [];
-  }
-  return (Array.isArray(chapterState?.rows) ? chapterState.rows : []).filter((row) =>
-    row?.rowId
-    && row.lifecycleState !== "deleted"
-    && (
-      readEditorReviewRowFieldText(row, code).trim()
-      || readEditorReviewRowFootnote(row, code).trim()
-      || readEditorReviewRowImageCaption(row, code).trim()
-    )
-  );
+  if (!code || !Array.isArray(chapterState?.rows)) return [];
+  const sourceCode = selectedEditorReviewSourceLanguageCode(chapterState);
+  return chapterState.rows.filter((row) => {
+    if (!row?.rowId || row.lifecycleState === "deleted") return false;
+    const { latestTranslation, footnotes, imageCaption } = editorAiReviewTargetSections(row, code, reviewMode, sourceCode);
+    return latestTranslation.trim() || footnotes.some((note) => note.text.trim()) || imageCaption.trim();
+  });
 }
 
 // A clarity check skips rows that already have an AI clarity comment written
@@ -92,8 +86,9 @@ function rowHasCurrentClarityComment(row, languageCode) {
 
 function buildEditorAiReviewAllWork(chapterState, reviewMode = "grammar") {
   const languageCode = selectedEditorReviewTargetLanguageCode(chapterState);
-  const clarity = normalizeEditorAiReviewMode(reviewMode) === EDITOR_AI_REVIEW_MODE_CLARITY;
-  return reviewableTranslationRows(chapterState, languageCode)
+  const mode = normalizeEditorAiReviewMode(reviewMode);
+  const clarity = mode === EDITOR_AI_REVIEW_MODE_CLARITY;
+  return reviewableTranslationRows(chapterState, languageCode, mode)
     .filter((row) => row.fieldStates?.[languageCode]?.reviewed !== true)
     .filter((row) => !clarity || !rowHasCurrentClarityComment(row, languageCode))
     .map((row) => ({ rowId: row.rowId, languageCode }));
@@ -495,7 +490,9 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       languageProgress: buildLanguageProgress(counts.languageCode, 0),
       error: initialReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY && counts.totalCount > 0
         ? "Every unreviewed translation was already checked, and none has changed since."
-        : "There are no unreviewed translations to review.",
+        : initialReviewMode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS && counts.totalCount > 0
+          ? "No unreviewed translations have corresponding source text to compare."
+          : "There are no unreviewed translations to review.",
     });
     render?.();
     return;
@@ -568,8 +565,9 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
 
   const isReviewActive = () => isActiveAiReviewAllRun(runId, editorChapter.chapterId);
 
+  const targetSections = (row) => editorAiReviewTargetSections(row, targetLanguageCode, reviewMode, sourceLanguageCode);
   const loadHistoryForItem = async (item, latestTranslation) =>
-    meaning
+    meaning && (!meaningComments || latestTranslation.trim())
       ? loadAssistantTargetLanguageHistory({
         chapterId: editorChapter.chapterId,
         rowId: item.rowId,
@@ -806,9 +804,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       return "abort";
     }
     const row = findEditorRowById(item.rowId, state.editorChapter);
-    const latestTranslation = readEditorReviewRowFieldText(row, targetLanguageCode);
-    const latestFootnote = readEditorReviewRowFootnote(row, targetLanguageCode);
-    const latestImageCaption = readEditorReviewRowImageCaption(row, targetLanguageCode);
+    const { latestTranslation, footnotes, imageCaption: latestImageCaption } = targetSections(row);
+    const latestFootnote = editorFootnotesPlainText(footnotes);
     if (
       !row
       || (!latestTranslation.trim() && !latestFootnote.trim() && !latestImageCaption.trim())
@@ -863,9 +860,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     const liveItems = [];
     for (const item of batch.items) {
       const row = findEditorRowById(item.rowId, state.editorChapter);
-      const latestTranslation = readEditorReviewRowFieldText(row, targetLanguageCode);
-      const latestFootnote = readEditorReviewRowFootnote(row, targetLanguageCode);
-      const latestImageCaption = readEditorReviewRowImageCaption(row, targetLanguageCode);
+      const { latestTranslation, footnotes, imageCaption: latestImageCaption } = targetSections(row);
+      const latestFootnote = editorFootnotesPlainText(footnotes);
       if (
         !row
         || (!latestTranslation.trim() && !latestFootnote.trim() && !latestImageCaption.trim())
@@ -892,11 +888,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       // worst case is pool × this many concurrent local git-history
       // processes, which is the number to keep small (Windows process spawns
       // are the slow path).
-      await mapWithConcurrency(liveItems, 2, async ({ item, row }) => {
-        const history = await loadHistoryForItem(
-          item,
-          readEditorReviewRowFieldText(row, targetLanguageCode),
-        );
+      await mapWithConcurrency(liveItems, 2, async ({ item, latestTranslation }) => {
+        const history = await loadHistoryForItem(item, latestTranslation);
         targetLanguageHistoryByRowId.set(item.rowId, history);
       });
       if (!isReviewActive()) {
@@ -1015,9 +1008,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
         // Re-validate against the CURRENT row: the batch call leaves a long
         // window in which the user or background sync may have changed this row.
         const currentRow = findEditorRowById(item.rowId, state.editorChapter);
-        const currentTranslation = readEditorReviewRowFieldText(currentRow, targetLanguageCode);
-        const currentFootnote = readEditorReviewRowFootnote(currentRow, targetLanguageCode);
-        const currentImageCaption = readEditorReviewRowImageCaption(currentRow, targetLanguageCode);
+        const { latestTranslation: currentTranslation, footnotes, imageCaption: currentImageCaption } = targetSections(currentRow);
+        const currentFootnote = editorFootnotesPlainText(footnotes);
         if (
           !currentRow
           || (meaningComments && currentRow.lifecycleState === "deleted")
