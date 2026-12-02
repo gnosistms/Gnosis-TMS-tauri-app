@@ -1,11 +1,10 @@
 import {
-  applyEditorAiReviewApplying,
+  currentEditorAiReviewForSelection,
   applyEditorAiReviewFailed,
   applyEditorAiReviewLoaded,
   applyEditorAiReviewLoading,
-  clearEditorAiReview,
-  currentEditorAiReviewRequestMatches,
-  normalizeEditorAiReviewState,
+  finishEditorAiReviewApply,
+  setEditorAiReview,
   resolveVisibleEditorAiReview,
 } from "./editor-ai-review-state.js";
 import {
@@ -99,41 +98,33 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
     return;
   }
 
+  const reviewRequest = {
+    rowId: context.rowId,
+    languageCode: context.languageCode,
+    requestKey: createAiReviewRequestKey(context.chapterId, context.rowId, context.languageCode),
+    reviewMode: normalizeEditorAiReviewMode(reviewMode),
+    sourceText: context.text,
+    sourceFootnote: context.footnote,
+    sourceImageCaption: context.imageCaption,
+  };
   if (!context.text.trim() && !context.footnote.trim() && !context.imageCaption.trim()) {
-    const requestKey = createAiReviewRequestKey(
-      context.chapterId,
-      context.rowId,
-      context.languageCode,
-    );
-    state.editorChapter = applyEditorAiReviewFailed(
-      state.editorChapter,
-      context.rowId,
-      context.languageCode,
-      requestKey,
-      context.text,
-      "There is no text to review yet.",
-    );
+    state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest, "There is no text to review yet.");
     render?.({ scope: "translate-sidebar" });
     return;
   }
 
-  const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
-  const requestKey = createAiReviewRequestKey(
-    context.chapterId,
-    context.rowId,
-    context.languageCode,
-  );
-  const previousAiReviewState = normalizeEditorAiReviewState(state.editorChapter.aiReview);
-  state.editorChapter = applyEditorAiReviewLoading(
-    state.editorChapter,
-    context.rowId,
-    context.languageCode,
-    requestKey,
-      context.text,
-      context.footnote,
-      context.imageCaption,
-      normalizedReviewMode,
-  );
+  const previousAiReviewState = currentEditorAiReviewForSelection(state.editorChapter, context.rowId, context.languageCode);
+  const isCurrent = () => state.editorChapter.chapterId === context.chapterId
+    && currentEditorAiReviewForSelection(state.editorChapter, context.rowId, context.languageCode).requestKey === reviewRequest.requestKey;
+  const showMissingKey = () => {
+    if (!isCurrent()) return;
+    state.editorChapter = setEditorAiReview(state.editorChapter, {
+      ...previousAiReviewState, rowId: context.rowId, languageCode: context.languageCode,
+    });
+    openAiReviewMissingKeyModal();
+    render?.({ scope: "translate-sidebar" });
+  };
+  state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, reviewRequest);
   render?.({ scope: "translate-sidebar" });
 
   const usedStoredTeamActionPreferences = applyStoredSelectedTeamAiActionPreferences(render);
@@ -141,25 +132,8 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
     await ensureSharedAiActionConfigurationLoaded(render);
   } catch (error) {
     if (selectedProjectsTeam()?.canDelete !== true && !usedStoredTeamActionPreferences) {
-      if (
-        !currentEditorAiReviewRequestMatches(
-          state.editorChapter,
-          context.chapterId,
-          context.rowId,
-          context.languageCode,
-          requestKey,
-        )
-      ) {
-        return;
-      }
-      state.editorChapter = applyEditorAiReviewFailed(
-        state.editorChapter,
-        context.rowId,
-        context.languageCode,
-        requestKey,
-        context.text,
-        error instanceof Error ? error.message : String(error),
-      );
+      if (!isCurrent()) return;
+      state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest, error instanceof Error ? error.message : String(error));
       render?.({ scope: "translate-sidebar" });
       return;
     }
@@ -170,52 +144,18 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
   try {
     const ensureKeyResult = await ensureSelectedTeamAiProviderReady(render, providerId);
     if (!ensureKeyResult?.ok) {
-      openAiReviewMissingKeyModal();
-      if (
-        currentEditorAiReviewRequestMatches(
-          state.editorChapter,
-          context.chapterId,
-          context.rowId,
-          context.languageCode,
-          requestKey,
-        )
-      ) {
-        state.editorChapter = {
-          ...state.editorChapter,
-          aiReview: previousAiReviewState,
-        };
-        render?.({ scope: "translate-sidebar" });
-      } else {
-        render?.();
-      }
+      showMissingKey();
       return;
     }
   } catch (error) {
-    if (
-      !currentEditorAiReviewRequestMatches(
-        state.editorChapter,
-        context.chapterId,
-        context.rowId,
-        context.languageCode,
-        requestKey,
-      )
-    ) {
-      return;
-    }
-    state.editorChapter = applyEditorAiReviewFailed(
-      state.editorChapter,
-      context.rowId,
-      context.languageCode,
-      requestKey,
-      context.text,
-      error instanceof Error ? error.message : String(error),
-    );
+    if (!isCurrent()) return;
+    state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest, error instanceof Error ? error.message : String(error));
     render?.({ scope: "translate-sidebar" });
     return;
   }
 
   try {
-    const targetLanguageHistory = normalizedReviewMode === "meaning"
+    const targetLanguageHistory = reviewRequest.reviewMode === "meaning"
       ? await loadAssistantTargetLanguageHistory({
         chapterId: context.chapterId,
         rowId: context.rowId,
@@ -232,17 +172,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
         imageCaption: context.imageCaption,
       }],
     });
-    if (
-      !currentEditorAiReviewRequestMatches(
-        state.editorChapter,
-        context.chapterId,
-        context.rowId,
-        context.languageCode,
-        requestKey,
-      )
-    ) {
-      return;
-    }
+    if (!isCurrent()) return;
     const payload = await invoke("run_ai_review", {
       request: withSelectedInstallation({
         ...buildEditorAiReviewRequest({
@@ -250,7 +180,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
           row: context.row,
           providerId,
           modelId,
-          reviewMode: normalizedReviewMode,
+          reviewMode: reviewRequest.reviewMode,
           sourceLanguageCode: context.sourceLanguageCode,
           targetLanguageCode: context.languageCode,
           targetLanguageHistory,
@@ -259,17 +189,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
       }),
     });
 
-    if (
-      !currentEditorAiReviewRequestMatches(
-        state.editorChapter,
-        context.chapterId,
-        context.rowId,
-        context.languageCode,
-        requestKey,
-      )
-    ) {
-      return;
-    }
+    if (!isCurrent()) return;
 
     const suggestedText = String(payload?.suggestedText ?? "");
     const suggestedFootnotes = Array.isArray(payload?.suggestedFootnotes)
@@ -283,84 +203,29 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
       (suggestedText.trim() && !editorFootnoteMarkerSequencesEqual(context.text, suggestedText))
       || !mergedFootnotes.ok
     ) {
-      state.editorChapter = applyEditorAiReviewFailed(
-        state.editorChapter,
-        context.rowId,
-        context.languageCode,
-        requestKey,
-        context.text,
-        "The AI review changed footnote markers, so its suggestion was not applied.",
-        context.footnote,
-        context.imageCaption,
-      );
+      state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest, "The AI review changed footnote markers, so its suggestion was not applied.");
       render?.({ scope: "translate-sidebar" });
       return;
     }
     const suggestedFootnote = suggestedFootnotes.length > 0
       ? serializeEditorFootnotesForLegacy(mergedFootnotes.footnotes)
       : "";
-    state.editorChapter = applyEditorAiReviewLoaded(
-      state.editorChapter,
-      context.rowId,
-      context.languageCode,
-      requestKey,
-      context.text,
-      context.footnote,
-      context.imageCaption,
-      suggestedText,
-      suggestedFootnote,
-      suggestedFootnotes,
-      payload?.suggestedImageCaption ?? "",
-      payload?.promptText ?? "",
-      normalizedReviewMode,
-      typeof payload?.reviewed === "boolean" ? payload.reviewed : null,
-    );
+    state.editorChapter = applyEditorAiReviewLoaded(state.editorChapter, {
+      ...reviewRequest, suggestedText, suggestedFootnote, suggestedFootnotes,
+      suggestedImageCaption: payload?.suggestedImageCaption,
+      promptText: payload?.promptText,
+      reviewed: payload?.reviewed,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (errorMeansMissingAiKey(message)) {
-      openAiReviewMissingKeyModal();
-      if (
-        currentEditorAiReviewRequestMatches(
-          state.editorChapter,
-          context.chapterId,
-          context.rowId,
-          context.languageCode,
-          requestKey,
-        )
-      ) {
-        state.editorChapter = {
-          ...state.editorChapter,
-          aiReview: previousAiReviewState,
-        };
-        render?.({ scope: "translate-sidebar" });
-      } else {
-        render?.();
-      }
+      showMissingKey();
       return;
     }
 
-    if (
-      !currentEditorAiReviewRequestMatches(
-        state.editorChapter,
-        context.chapterId,
-        context.rowId,
-        context.languageCode,
-        requestKey,
-      )
-    ) {
-      return;
-    }
+    if (!isCurrent()) return;
 
-    state.editorChapter = applyEditorAiReviewFailed(
-      state.editorChapter,
-      context.rowId,
-      context.languageCode,
-      requestKey,
-      context.text,
-      message,
-      context.footnote,
-      context.imageCaption,
-    );
+    state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest, message);
   }
 
   render?.({ scope: "translate-sidebar" });
@@ -391,7 +256,7 @@ export async function applyEditorAiReview(render, operations = {}) {
     context.footnote,
     context.imageCaption,
   );
-  if (!visibleAiReview.showSuggestion) {
+  if (!visibleAiReview.showSuggestion || visibleAiReview.status !== "ready") {
     return;
   }
 
@@ -404,21 +269,15 @@ export async function applyEditorAiReview(render, operations = {}) {
       && !editorFootnoteMarkerSequencesEqual(context.text, visibleAiReview.suggestedText))
     || !mergedFootnotes.ok
   ) {
-    state.editorChapter = applyEditorAiReviewFailed(
-      state.editorChapter,
-      context.rowId,
-      context.languageCode,
-      visibleAiReview.requestKey,
-      context.text,
-      "The AI review changed footnote markers, so its suggestion was not applied.",
-      context.footnote,
-      context.imageCaption,
-    );
+    state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, visibleAiReview,
+      "The footnote markers have changed. Run a new review for these notes.");
     render?.({ scope: "translate-sidebar" });
     return;
   }
 
-  state.editorChapter = applyEditorAiReviewApplying(state.editorChapter);
+  const origin = state.editorChapter;
+  const review = currentEditorAiReviewForSelection(origin, context.rowId, context.languageCode);
+  state.editorChapter = setEditorAiReview(state.editorChapter, { ...review, status: "applying", error: "" });
   render?.({ scope: "translate-sidebar" });
 
   try {
@@ -452,34 +311,10 @@ export async function applyEditorAiReview(render, operations = {}) {
       waitForDurable: false,
     });
 
-    if (state.editorChapter?.chapterId !== context.chapterId) {
-      return;
-    }
-
-    if (queued !== false) {
-      state.editorChapter = clearEditorAiReview(state.editorChapter);
-    } else {
-      state.editorChapter = {
-        ...state.editorChapter,
-        aiReview: {
-          ...normalizeEditorAiReviewState(state.editorChapter.aiReview),
-          status: "ready",
-        },
-      };
-    }
+    state.editorChapter = finishEditorAiReviewApply(state.editorChapter, origin, review, queued !== false);
   } catch (error) {
-    if (state.editorChapter?.chapterId !== context.chapterId) {
-      return;
-    }
     const message = error instanceof Error ? error.message : String(error);
-    state.editorChapter = {
-      ...state.editorChapter,
-      aiReview: {
-        ...normalizeEditorAiReviewState(state.editorChapter.aiReview),
-        status: "ready",
-        error: message,
-      },
-    };
+    state.editorChapter = finishEditorAiReviewApply(state.editorChapter, origin, review, false, message);
     showNoticeBadge(message || "The AI review suggestion could not be applied.", render);
   }
 

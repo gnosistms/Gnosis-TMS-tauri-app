@@ -1,5 +1,6 @@
 import { loadActiveEditorRowComments, loadEditorCommentSeenRevisionsForChapter } from "./editor-comments-flow.js";
 import { applyStoredSelectedTeamAiActionPreferences } from "./ai-settings-flow.js";
+import { editorAiReviewStorageKey } from "./editor-ai-review-state.js";
 import { loadStoredEditorAssistantChapterData } from "./editor-ai-assistant-cache.js";
 import { loadStoredEditorDerivedGlossariesForChapter, saveStoredEditorDerivedGlossariesForChapter } from "./editor-derived-glossary-cache.js";
 import { hydrateEditorDerivedGlossariesByRowId, refreshEditorDerivedGlossaryMetadata } from "./editor-derived-glossary-state.js";
@@ -207,6 +208,8 @@ function applyEditorPayloadToState(
     persistedTargetLanguageCode: selectedTargetLanguageCode,
     selectionPersistStatus: "idle",
     filters: initialEditorChapterFiltersForContext(existingChapter),
+    aiReviews: state.editorChapter.aiReviews,
+    aiReviewStorageKey: state.editorChapter.aiReviewStorageKey,
     assistant: previousEditorChapter?.assistant,
     commentSeenRevisions: loadEditorCommentSeenRevisionsForChapter(
       payload.chapterId,
@@ -352,6 +355,7 @@ export async function loadSelectedChapterEditorData(render, options = {}, operat
     return false;
   }
 
+  const reviewStorageKey = editorAiReviewStorageKey(team, context.project.id, context.chapter.id);
   const preserveVisibleRows =
     options.preserveVisibleRows === true
     && state.screen === "translate"
@@ -435,6 +439,10 @@ export async function loadSelectedChapterEditorData(render, options = {}, operat
       ? state.editorChapter.pendingSelection
       : createEditorPendingSelectionState(),
     sidebarTab: preserveVisibleRows ? state.editorChapter.sidebarTab : "review",
+    aiReviewStorageKey: reviewStorageKey,
+    aiReviews: state.editorChapter.chapterId === context.chapter.id
+      && state.editorChapter.projectId === context.project.id
+      && state.editorChapter.aiReviewStorageKey === reviewStorageKey ? state.editorChapter.aiReviews : {},
     assistant: preserveVisibleRows ? state.editorChapter.assistant : storedAssistantChapterData,
     commentSeenRevisions: preserveVisibleRows ? state.editorChapter.commentSeenRevisions : {},
     comments: preserveVisibleRows ? state.editorChapter.comments : createEditorCommentsState(),
@@ -464,6 +472,9 @@ export async function loadSelectedChapterEditorData(render, options = {}, operat
     // Read after the chapter payload so a local save/rollback during that load
     // cannot leave us applying an earlier, already-resolved glossary snapshot.
     const glossaryState = await loadEditorGlossaryState(team, context.chapter);
+    if (state.editorChapter.chapterId !== context.chapter.id
+      || state.editorChapter.projectId !== context.project.id
+      || state.editorChapter.aiReviewStorageKey !== reviewStorageKey) return false;
     const validRowIds = new Set(
       (Array.isArray(payload?.rows) ? payload.rows : [])
         .map((row) => row?.rowId)

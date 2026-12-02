@@ -2,7 +2,7 @@ import { state } from "./state.js";
 import { invoke } from "./runtime.js";
 import { srtGroupingEnabled, srtGroupForRow, combineSrtRows } from "./editor-srt-grouping.js";
 import { beginSrtGroupEdit, updateSrtGroupDraft, pendingSrtGroupEdits } from "./editor-srt-group-edit-flow.js";
-import { composeSrtGroupText } from "./editor-srt-group-text.js";
+import { composeSrtGroupText, normalizeSrtGroupText } from "./editor-srt-group-text.js";
 import { ensureEditorAiTranslateProviderReady } from "./editor-ai-translate-flow.js";
 import { buildEditorAiReviewBatchRequest } from "./editor-ai-review-request.js";
 import { buildEditorAiTranslationGlossaryHints, buildEditorDerivedGlossaryModel } from "./editor-glossary-highlighting.js";
@@ -11,8 +11,8 @@ import { applyStoredSelectedTeamAiActionPreferences, ensureSharedAiActionConfigu
 import { ensureSelectedTeamAiProviderReady } from "./team-ai-flow.js";
 import { selectedProjectsTeamInstallationId } from "./project-context.js";
 import { editorFootnotesPlainText } from "./editor-utils.js";
-import { editorFootnoteMarkerSequencesEqual, mergeEditorFootnoteCorrections, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
-import { applyEditorAiReviewLoading, applyEditorAiReviewLoaded, applyEditorAiReviewFailed } from "./editor-ai-review-state.js";
+import { editorFootnoteMarkerSequencesEqual, mergeEditorFootnoteCorrections, normalizeEditorFootnotes, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
+import { applyEditorAiReviewLoading, applyEditorAiReviewLoaded, applyEditorAiReviewFailed, currentEditorAiReviewForSelection, setEditorAiReview, finishEditorAiReviewApply } from "./editor-ai-review-state.js";
 import { logEditorAssistantTranslationDraft } from "./editor-ai-assistant-flow.js";
 import { loadEditorAiReviewQaHints } from "./editor-ai-qa.js";
 import { buildBatchSourceContext } from "./editor-ai-context-window.js";
@@ -73,19 +73,23 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   const requestKey = `${first}:${Date.now()}`;
   const edit = beginSrtGroupEdit(first, target.code);
   if (!edit) return true;
+  const group = { sourceCode: source.code, memberRowIds: edit.memberRowIds };
   const originalText = edit.draft;
   const footnote = editorFootnotesPlainText(members[0].footnotes?.[target.code]);
   const caption = members[0].imageCaptions?.[target.code] ?? "";
+  const reviewRequest = { rowId: first, languageCode: target.code, requestKey, reviewMode: kind,
+    sourceText: originalText, sourceFootnote: footnote, sourceImageCaption: caption, group };
   const current = () => state.editorChapter?.chapterId === chapter.chapterId
+    && state.editorChapter.srtAiOperation?.requestKey === requestKey
     && srtGroupingEnabled(state.editorChapter)
     && state.editorChapter.selectedSourceLanguageCode === source.code
     && (kind === "translate" ? state.editorChapter.selectedTargetLanguageCode : state.editorChapter.activeLanguageCode) === target.code
     && state.editorChapter.glossary?.matcherModel === chapter.glossary?.matcherModel
     && srtGroupSnapshot(srtGroupForRow(state.editorChapter, first)) === captured
     && pendingSrtGroupEdits(state.editorChapter).length === 0;
-  state.editorChapter = { ...state.editorChapter, activeRowId: first, srtGroupReview: null,
+  state.editorChapter = { ...state.editorChapter, activeRowId: first,
     srtAiOperation: { status: "loading", rowId: first, requestKey } };
-  if (kind !== "translate") state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, first, target.code, requestKey, originalText, footnote, caption, kind);
+  if (kind !== "translate") state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, reviewRequest);
   render?.({ scope: "translate-sidebar" });
   try {
     let provider;
@@ -98,6 +102,10 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
       await ensureSharedAiActionConfigurationLoaded(render);
       provider = resolveAiReviewProviderAndModel();
       if (!(await ensureSelectedTeamAiProviderReady(render, provider.providerId))?.ok) {
+        if (state.editorChapter.srtAiOperation?.requestKey === requestKey) {
+          state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest,
+            "Configure the AI review provider before reviewing.");
+        }
         openAiReviewMissingKeyModal();
         return true;
       }
@@ -163,14 +171,29 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
       for (const [index, result] of results.entries()) {
         if (result.suggestedText && !editorFootnoteMarkerSequencesEqual(members[index].fields[target.code] ?? "", result.suggestedText)) throw new Error("AI changed footnote markers. Nothing was applied.");
       }
+      const groupResults = results.map((result, index) => {
+        const member = members[index];
+        const notes = normalizeEditorFootnotes(member.footnotes?.[target.code]);
+        return {
+          ...result,
+          replaceText: result.suggestedText !== (member.fields[target.code] ?? ""),
+          suggestedFootnotes: (result.suggestedFootnotes ?? []).filter((correction) =>
+            notes.find((note) => note.marker === correction.marker)?.text !== correction.text),
+          suggestedImageCaption: result.suggestedImageCaption === member.imageCaptions?.[target.code]
+            ? "" : result.suggestedImageCaption,
+        };
+      });
+      const hasCorrections = groupResults.some((result) =>
+        result.replaceText || result.suggestedFootnotes?.length || result.suggestedImageCaption);
       const suggested = composeSrtGroupText(results.map((result) => result.suggestedText), edit.markers);
-      state.editorChapter = applyEditorAiReviewLoaded(state.editorChapter, first, target.code, requestKey,
-        originalText, footnote, caption, suggested, "", [], "", promptText, kind, results.every((result) => result.reviewed));
-      state.editorChapter = { ...state.editorChapter, srtGroupReview: { first, sourceCode: source.code, targetCode: target.code, memberRowIds: edit.memberRowIds, captured, results } };
+      state.editorChapter = applyEditorAiReviewLoaded(state.editorChapter, {
+        ...reviewRequest, suggestedText: suggested, promptText, reviewed: results.every((result) => result.reviewed),
+        group: { ...group, captured, results: groupResults, hasCorrections },
+      });
     }
     render?.({ scope: "translate-body" });
   } catch (error) {
-    if (state.editorChapter?.chapterId === chapter.chapterId && kind !== "translate") state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, first, target.code, requestKey, originalText, error.message, footnote, caption);
+    if (state.editorChapter?.srtAiOperation?.requestKey === requestKey && kind !== "translate") state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, reviewRequest, error.message);
     showNoticeBadge(error?.message ?? String(error), render);
   } finally {
     if (state.editorChapter?.chapterId === chapter.chapterId && state.editorChapter.srtAiOperation?.requestKey === requestKey) {
@@ -187,21 +210,41 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
 }
 
 export async function applySrtGroupReview(render, operations) {
-  const review = state.editorChapter?.srtGroupReview;
-  if (!srtGroupingEnabled(state.editorChapter) || !review || !review.memberRowIds.includes(state.editorChapter.activeRowId)) return false;
-  const members = srtGroupForRow(state.editorChapter, review.first);
-  if (state.editorChapter.selectedSourceLanguageCode !== review.sourceCode
-    || srtGroupSnapshot(members) !== review.captured || pendingSrtGroupEdits(state.editorChapter).length) { showNoticeBadge("The sentence changed. Review it again before applying.", render); return true; }
-  const edit = beginSrtGroupEdit(review.first, review.targetCode);
-  const corrections = review.results.map((result, index) => mergeEditorFootnoteCorrections(members[index].footnotes?.[review.targetCode], result.suggestedFootnotes ?? []));
-  if (corrections.some((result) => !result.ok)) { showNoticeBadge("AI changed footnote markers. Nothing was applied.", render); return true; }
+  const chapter = state.editorChapter;
+  if (!srtGroupingEnabled(chapter)) return false;
+  const members = srtGroupForRow(chapter, chapter.activeRowId);
+  if (members.length < 2) return false;
+  const first = members[0].rowId;
+  const code = chapter.activeLanguageCode;
+  const group = { sourceCode: chapter.selectedSourceLanguageCode, memberRowIds: members.map((row) => row.rowId) };
+  const review = currentEditorAiReviewForSelection(chapter, first, code, group);
+  if (review.status !== "ready" || !review.group?.hasCorrections) return true;
+  const edit = beginSrtGroupEdit(first, code);
   if (!edit) return true;
-  updateSrtGroupDraft(review.first, review.targetCode, composeSrtGroupText(review.results.map((result) => result.suggestedText), edit.markers), { forceSave: true });
-  for (const [index, result] of review.results.entries()) {
-    if (result.suggestedFootnotes?.length) operations.updateEditorRowFieldValue(members[index].rowId, review.targetCode, serializeEditorFootnotesForLegacy(corrections[index].footnotes), "footnote");
-    if (result.suggestedImageCaption) operations.updateEditorRowFieldValue(members[index].rowId, review.targetCode, result.suggestedImageCaption, "image-caption");
+  const { parts, error } = normalizeSrtGroupText(edit.draft, edit.markers);
+  if (error) { showNoticeBadge(error, render); return true; }
+  const results = review.group.results;
+  const nextParts = results.map((result, index) => result.replaceText ? result.suggestedText : parts[index]);
+  const corrections = results.map((result, index) =>
+    mergeEditorFootnoteCorrections(members[index].footnotes?.[code], result.suggestedFootnotes));
+  if (corrections.some((result) => !result.ok)
+    || nextParts.some((text, index) => !editorFootnoteMarkerSequencesEqual(parts[index], text))) {
+    showNoticeBadge("The footnote markers have changed. Run a new review for these notes.", render);
+    return true;
   }
-  if (await operations.flushDirtyEditorRows(render)) state.editorChapter = { ...state.editorChapter, srtGroupReview: null };
-  render?.({ scope: "translate-body" });
+  state.editorChapter = setEditorAiReview(state.editorChapter, { ...review, status: "applying" });
+  render?.({ scope: "translate-sidebar" });
+  let saved = false;
+  try {
+    updateSrtGroupDraft(first, code, composeSrtGroupText(nextParts, edit.markers), { forceSave: true });
+    for (const [index, result] of results.entries()) {
+      if (result.suggestedFootnotes?.length) operations.updateEditorRowFieldValue(members[index].rowId, code, serializeEditorFootnotesForLegacy(corrections[index].footnotes), "footnote");
+      if (result.suggestedImageCaption) operations.updateEditorRowFieldValue(members[index].rowId, code, result.suggestedImageCaption, "image-caption");
+    }
+    saved = await operations.flushDirtyEditorRows(render);
+  } finally {
+    state.editorChapter = finishEditorAiReviewApply(state.editorChapter, chapter, review, saved);
+    if (state.editorChapter.chapterId === chapter.chapterId) render?.({ scope: "translate-body" });
+  }
   return true;
 }

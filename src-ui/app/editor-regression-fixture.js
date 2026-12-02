@@ -5,6 +5,7 @@ import {
 } from "./editor-deleted-rows.js";
 import { normalizeStoredAiActionPreferences } from "./ai-action-config.js";
 import { buildEditorGlossaryModel } from "./editor-glossary-highlighting.js";
+import { editorAiReviewStorageKey } from "./editor-ai-review-state.js";
 import { setActiveStorageLogin } from "./team-storage.js";
 import {
   createEditorChapterGlossaryState,
@@ -460,6 +461,7 @@ export function applyEditorRegressionFixture(appState, options = {}) {
   // Login-scoped preferences (editor location, font size) silently no-op
   // without an active storage login, which real auth normally sets.
   setActiveStorageLogin("fixture-user");
+  editorChapter.aiReviewStorageKey = editorAiReviewStorageKey(team, projectId, chapterId);
   appState.offline = {
     ...appState.offline,
     checked: true,

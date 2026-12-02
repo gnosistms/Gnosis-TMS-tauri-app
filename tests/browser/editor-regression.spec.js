@@ -7901,21 +7901,31 @@ test("connected row remains selected when soft deletion joins an expanded sectio
   await expect.poll(() => page.evaluate(() => window.__gnosisDebug.readEditorState().activeRowId)).toBeNull();
 });
 
-test("AI review remains visible and diffs successive editor edits", async ({ page }) => {
-  await mountEditorFixture(page, { rowCount: 6, chapterStatus: "ready" }, { mockTauri: true });
+test("AI review remains visible after editing, replacing the review, and reopening the file", async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      run_ai_review: ({ request }) => ({
+        suggestedText: request.reviewMode === "meaning" ? "Full revision" : "Reviewed translation",
+      }),
+      load_gtms_glossary_editor_data: () => ({
+        glossaryId: "fixture-glossary", title: "Fixture Glossary",
+        sourceLanguage: { code: "es", name: "Spanish" }, targetLanguage: { code: "vi", name: "Vietnamese" },
+        terms: [], termCount: 0,
+      }),
+    };
+  });
+  await mountEditorFixture(page, { rowCount: 6, glossary: true, chapterStatus: "ready" }, { mockTauri: true });
   const rowId = "fixture-row-0001";
   await activateMainEditorField(page, rowId, "vi");
-  await page.evaluate(async (activeRowId) => {
-    const { state } = await import(new URL("/app/state.js", window.location.href).href);
-    state.editorChapter.aiReview = {
-      status: "ready", rowId: activeRowId, languageCode: "vi",
-      sourceText: state.editorChapter.rows.find((row) => row.rowId === activeRowId).fields.vi,
-      suggestedText: "Reviewed translation",
-      promptText: "Review this translation",
-    };
-  }, rowId);
   await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
   const review = page.locator('[data-editor-review-section="ai-review"]');
+  const full = review.getByRole("button", { name: "Full review", exact: true });
+  const grammar = review.getByRole("button", { name: "Spelling and grammar only", exact: true });
+  await full.click();
+  await expect(review.locator(".history-item__content")).toContainText("Full");
+  await expect(full).toBeEnabled();
+  await grammar.click();
   await expect(review.locator('[data-action="apply-editor-ai-review"]')).toBeVisible();
   await activateMainEditorField(page, rowId, "vi");
   const input = page.locator(`[data-editor-row-field][data-row-id="${rowId}"][data-language-code="vi"]`);
@@ -7927,8 +7937,44 @@ test("AI review remains visible and diffs successive editor edits", async ({ pag
     await expect(review.getByText("The text changed since the last AI review.")).toHaveCount(0);
     await expect(input).toBeFocused();
   }
-  await expect(review.locator('[data-action="apply-editor-ai-review"]')).toHaveCount(0);
-  await expect(review.locator('[data-action="review-editor-text-now:meaning"]')).toBeVisible();
+  await expect(review.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
+  await activateMainEditorField(page, "fixture-row-0002", "vi");
+  await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await full.click();
+  await expect(review.getByRole("button", { name: "Apply", exact: true })).toBeVisible();
+  // Open another file with the very same row IDs and languages through the
+  // normal chapter loader, then return to the reviewed file through navigation.
+  await page.evaluate(async () => {
+    const { state } = await import("/app/state.js");
+    const project = state.projects.find((item) => item.id === state.selectedProjectId);
+    const other = { ...project.chapters[0], id: "fixture-other-chapter", name: "Other file" };
+    project.chapters.push(other);
+    globalThis.__gnosisMockTauri.mountEditorFixture({
+      chapterId: other.id, languages: other.languages, sourceCode: "es", targetCode: "vi",
+      rows: state.editorChapter.rows.map(({ rowId, orderKey, fields }) => ({ rowId, orderKey, fields })),
+    });
+  });
+  const openFromGlossary = async (chapterId) => {
+    await page.locator('[data-action="open-editor-glossary"]').click();
+    await expect(page.locator("h1.page-header__title")).toHaveText("Fixture Glossary");
+    await page.evaluate(async (id) => { (await import("/app/state.js")).state.selectedChapterId = id; }, chapterId);
+    await page.locator('[data-nav-target="translate"]').click();
+    await expect.poll(() => page.evaluate(async () => {
+      const { editorChapter } = (await import("/app/state.js")).state;
+      return editorChapter.status === "ready" && editorChapter.chapterId;
+    })).toBe(chapterId);
+  };
+  await openFromGlossary("fixture-other-chapter");
+  await activateMainEditorField(page, rowId, "vi");
+  await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await openFromGlossary("fixture-chapter");
+  await activateMainEditorField(page, rowId, "vi");
+  await expect(review.locator(".history-item__content")).toContainText("Reviewed translation");
+  await review.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText).toBe("Reviewed translation");
+  await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await expect(full).toBeEnabled();
+  await expect(grammar).toBeEnabled();
 });
 
 test("changed-after-my-edit filter shows other people's changes as diffs on the static fields", async ({ page }) => {

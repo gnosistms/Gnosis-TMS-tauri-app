@@ -1,10 +1,18 @@
+import { mergeEditorFootnoteCorrections, normalizeEditorFootnotes, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
+import { readPersistentValue, removePersistentValue, writePersistentValue } from "./persistent-store.js";
+import { scopedTeamStorageKey, teamCacheKey } from "./team-cache.js";
 import { createEditorAiReviewState } from "./state.js";
 
-function normalizeEditorAiReviewComparisonText(value) {
-  return typeof value === "string" ? value.replace(/\r\n/g, "\n") : String(value ?? "");
+function comparableText(value) {
+  return String(value ?? "").replace(/\r\n/g, "\n");
 }
 
-export function normalizeEditorAiReviewState(aiReview) {
+// Providers may echo unchanged fields alongside a correction to another field.
+function correctedText(suggested, source) {
+  return suggested.trim() && comparableText(suggested) !== comparableText(source) ? suggested : "";
+}
+
+function normalizeEditorAiReviewState(aiReview) {
   return {
     ...createEditorAiReviewState(),
     ...(aiReview && typeof aiReview === "object" ? aiReview : {}),
@@ -29,160 +37,69 @@ export function normalizeEditorAiReviewState(aiReview) {
   };
 }
 
-export function currentEditorAiReviewForSelection(chapterState, rowId, languageCode) {
-  const aiReview = normalizeEditorAiReviewState(chapterState?.aiReview);
-  if (aiReview.rowId === rowId && aiReview.languageCode === languageCode) {
-    return aiReview;
-  }
-
-  return createEditorAiReviewState();
+export function editorAiReviewStorageKey(team, projectId, chapterId) {
+  const teamKey = teamCacheKey(team);
+  return teamKey && projectId && chapterId
+    ? scopedTeamStorageKey(`gnosis-tms-editor-review:${JSON.stringify([teamKey, projectId, chapterId])}`)
+    : null;
 }
 
-export function currentEditorAiReviewRequestMatches(
-  chapterState,
-  chapterId,
-  rowId,
-  languageCode,
-  requestKey,
-) {
-  const aiReview = normalizeEditorAiReviewState(chapterState?.aiReview);
-  return (
-    chapterState?.chapterId === chapterId
-    && aiReview.rowId === rowId
-    && aiReview.languageCode === languageCode
-    && aiReview.requestKey === requestKey
-  );
+function selectionKey(rowId, languageCode, group) {
+  return JSON.stringify(group
+    ? [rowId, languageCode, group.sourceCode, ...group.memberRowIds]
+    : [rowId, languageCode]);
 }
 
-export function applyEditorAiReviewLoading(
-  chapterState,
-  rowId,
-  languageCode,
-  requestKey,
-  sourceText,
-  sourceFootnote = "",
-  sourceImageCaption = "",
-  reviewMode = "grammar",
-) {
-  if (!chapterState?.chapterId || !rowId || !languageCode) {
-    return chapterState;
-  }
-
-  return {
-    ...chapterState,
-    aiReview: {
-      ...createEditorAiReviewState(),
-      status: "loading",
-      rowId,
-      languageCode,
-      requestKey,
-      sourceText: typeof sourceText === "string" ? sourceText : "",
-      sourceFootnote: typeof sourceFootnote === "string" ? sourceFootnote : "",
-      sourceImageCaption: typeof sourceImageCaption === "string" ? sourceImageCaption : "",
-      reviewMode: reviewMode === "meaning" ? "meaning" : "grammar",
-    },
-  };
+export function currentEditorAiReviewForSelection(chapter, rowId, languageCode, group = null) {
+  const key = selectionKey(rowId, languageCode, group);
+  const review = chapter?.aiReviews?.[key]
+    ?? (chapter?.aiReviewStorageKey && readPersistentValue(`${chapter.aiReviewStorageKey}:${key}`));
+  return normalizeEditorAiReviewState(review);
 }
 
-export function applyEditorAiReviewLoaded(
-  chapterState,
-  rowId,
-  languageCode,
-  requestKey,
-  sourceText,
-  sourceFootnote = "",
-  sourceImageCaption = "",
-  suggestedText,
-  suggestedFootnote = "",
-  suggestedFootnotes = [],
-  suggestedImageCaption = "",
-  promptText = "",
-  reviewMode = "grammar",
-  reviewed = null,
-) {
-  if (!chapterState?.chapterId || !rowId || !languageCode) {
-    return chapterState;
-  }
-
-  return {
-    ...chapterState,
-    aiReview: {
-      ...createEditorAiReviewState(),
-      status: "ready",
-      rowId,
-      languageCode,
-      requestKey,
-      sourceText: typeof sourceText === "string" ? sourceText : "",
-      sourceFootnote: typeof sourceFootnote === "string" ? sourceFootnote : "",
-      sourceImageCaption: typeof sourceImageCaption === "string" ? sourceImageCaption : "",
-      suggestedText: typeof suggestedText === "string" ? suggestedText : "",
-      suggestedFootnote: typeof suggestedFootnote === "string" ? suggestedFootnote : "",
-      suggestedFootnotes: Array.isArray(suggestedFootnotes)
-        ? suggestedFootnotes.map((entry) => ({ ...entry }))
-        : [],
-      suggestedImageCaption: typeof suggestedImageCaption === "string" ? suggestedImageCaption : "",
-      promptText: typeof promptText === "string" ? promptText : "",
-      reviewMode: reviewMode === "meaning" ? "meaning" : "grammar",
-      reviewed: typeof reviewed === "boolean" ? reviewed : null,
-    },
-  };
+export function setEditorAiReview(chapter, review) {
+  const key = selectionKey(review.rowId, review.languageCode, review.group);
+  return { ...chapter, aiReviews: { ...chapter.aiReviews, [key]: review } };
 }
 
-export function applyEditorAiReviewFailed(
-  chapterState,
-  rowId,
-  languageCode,
-  requestKey,
-  sourceText,
-  error,
-  sourceFootnote = "",
-  sourceImageCaption = "",
-) {
-  if (!chapterState?.chapterId || !rowId || !languageCode) {
-    return chapterState;
-  }
-
-  return {
-    ...chapterState,
-    aiReview: {
-      ...createEditorAiReviewState(),
-      status: "error",
-      error: typeof error === "string" ? error : "",
-      rowId,
-      languageCode,
-      requestKey,
-      sourceText: typeof sourceText === "string" ? sourceText : "",
-      sourceFootnote: typeof sourceFootnote === "string" ? sourceFootnote : "",
-      sourceImageCaption: typeof sourceImageCaption === "string" ? sourceImageCaption : "",
-    },
-  };
+export function applyEditorAiReviewLoading(chapter, request) {
+  const prior = currentEditorAiReviewForSelection(chapter, request.rowId, request.languageCode, request.group);
+  return setEditorAiReview(chapter, {
+    ...request, status: "loading", previousResult: prior.status === "ready" ? prior : prior.previousResult,
+  });
 }
 
-export function applyEditorAiReviewApplying(chapterState) {
-  if (!chapterState?.chapterId) {
-    return chapterState;
+export function applyEditorAiReviewLoaded(chapter, review) {
+  const result = normalizeEditorAiReviewState({ ...review, status: "ready" });
+  if (chapter.aiReviewStorageKey) {
+    const key = selectionKey(result.rowId, result.languageCode, result.group);
+    writePersistentValue(`${chapter.aiReviewStorageKey}:${key}`, result);
   }
-
-  const aiReview = normalizeEditorAiReviewState(chapterState.aiReview);
-  return {
-    ...chapterState,
-    aiReview: {
-      ...aiReview,
-      status: "applying",
-      error: "",
-    },
-  };
+  return setEditorAiReview(chapter, result);
 }
 
-export function clearEditorAiReview(chapterState) {
-  if (!chapterState?.chapterId) {
-    return chapterState;
-  }
+export function applyEditorAiReviewFailed(chapter, request, error) {
+  const current = currentEditorAiReviewForSelection(chapter, request.rowId, request.languageCode, request.group);
+  const prior = current.status === "ready" ? current : current.previousResult;
+  return setEditorAiReview(chapter, prior ? { ...prior, error } : { ...request, status: "error", error });
+}
 
-  return {
-    ...chapterState,
-    aiReview: createEditorAiReviewState(),
-  };
+// Apply may finish after navigation or after a newer review. Only consume the
+// result that was actually applied, including its copy in the original file.
+export function finishEditorAiReviewApply(chapter, origin, review, saved, error = "") {
+  const key = selectionKey(review.rowId, review.languageCode, review.group);
+  if (saved && origin.aiReviewStorageKey) {
+    const storageKey = `${origin.aiReviewStorageKey}:${key}`;
+    if (readPersistentValue(storageKey)?.requestKey === review.requestKey) removePersistentValue(storageKey);
+  }
+  if (chapter?.chapterId !== origin.chapterId || chapter.projectId !== origin.projectId
+    || chapter.aiReviewStorageKey !== origin.aiReviewStorageKey) return chapter;
+  const current = chapter.aiReviews?.[key];
+  if (current?.status !== "applying" || current.requestKey !== review.requestKey) return chapter;
+  if (!saved) return setEditorAiReview(chapter, { ...review, error });
+  const aiReviews = { ...chapter.aiReviews };
+  delete aiReviews[key];
+  return { ...chapter, aiReviews };
 }
 
 export function resolveVisibleEditorAiReview(
@@ -192,61 +109,37 @@ export function resolveVisibleEditorAiReview(
   currentText,
   currentFootnote = "",
   currentImageCaption = "",
+  group = null,
 ) {
-  const aiReview = currentEditorAiReviewForSelection(chapterState, rowId, languageCode);
-  const normalizedCurrentText = normalizeEditorAiReviewComparisonText(currentText);
-  const normalizedCurrentFootnote = normalizeEditorAiReviewComparisonText(currentFootnote);
-  const normalizedCurrentImageCaption = normalizeEditorAiReviewComparisonText(currentImageCaption);
-  const reviewResultMatchesCurrentText =
-    aiReview.sourceText === normalizedCurrentText
-    && aiReview.sourceFootnote === normalizedCurrentFootnote
-    && aiReview.sourceImageCaption === normalizedCurrentImageCaption;
-  const hasSuggestion =
-    (aiReview.status === "ready" || aiReview.status === "applying")
-    && (
-      aiReview.suggestedText.trim().length > 0
-      || aiReview.suggestedFootnote.trim().length > 0
-      || aiReview.suggestedFootnotes.length > 0
-      || aiReview.suggestedImageCaption.trim().length > 0
-    );
-  const hasReviewResult =
-    hasSuggestion
-    || aiReview.reviewed === true
-    || aiReview.reviewed === false
-    || aiReview.status === "error";
-  const isStale = hasReviewResult && !reviewResultMatchesCurrentText;
-  const suggestedTextMatchesCurrentText =
-    hasSuggestion
-    && !isStale
-    && (!aiReview.suggestedText.trim() || normalizeEditorAiReviewComparisonText(aiReview.suggestedText) === normalizedCurrentText)
-    && (!aiReview.suggestedFootnote.trim() || normalizeEditorAiReviewComparisonText(aiReview.suggestedFootnote) === normalizedCurrentFootnote)
-    && (!aiReview.suggestedImageCaption.trim() || normalizeEditorAiReviewComparisonText(aiReview.suggestedImageCaption) === normalizedCurrentImageCaption);
-  const reviewedLooksGood =
-    aiReview.status === "ready"
-    && aiReview.reviewed === true
-    && reviewResultMatchesCurrentText;
-  const reviewPassed =
-    aiReview.status === "ready"
-    && (reviewedLooksGood || suggestedTextMatchesCurrentText);
-  const grammarReviewPassed = reviewPassed && aiReview.reviewMode !== "meaning";
-  const fullReviewPassed = reviewPassed && aiReview.reviewMode === "meaning";
-  const showSuggestion = hasSuggestion && !isStale && !suggestedTextMatchesCurrentText;
-  const isBusy = aiReview.status === "loading" || aiReview.status === "applying";
-  const canReview = !isBusy && !showSuggestion;
-  const showFullReviewButton = canReview && !fullReviewPassed;
-  const showGrammarReviewButton = canReview && !grammarReviewPassed && !fullReviewPassed;
-
+  const aiReview = currentEditorAiReviewForSelection(chapterState, rowId, languageCode, group);
+  const completed = aiReview.status === "ready" || aiReview.status === "applying";
+  const isStale = completed && (
+    comparableText(aiReview.sourceText) !== comparableText(currentText)
+    || comparableText(aiReview.sourceFootnote) !== comparableText(currentFootnote)
+    || comparableText(aiReview.sourceImageCaption) !== comparableText(currentImageCaption)
+  );
+  const suggestedText = correctedText(aiReview.suggestedText, aiReview.sourceText);
+  const suggestedImageCaption = correctedText(aiReview.suggestedImageCaption, aiReview.sourceImageCaption);
+  const sourceNotes = normalizeEditorFootnotes(aiReview.sourceFootnote);
+  const suggestedFootnotes = aiReview.suggestedFootnotes.filter((correction) =>
+    sourceNotes.find((entry) => entry.marker === correction.marker)?.text !== correction.text);
+  let suggestedFootnote = correctedText(aiReview.suggestedFootnote, aiReview.sourceFootnote);
+  if (suggestedFootnotes.length) {
+    const merged = mergeEditorFootnoteCorrections(currentFootnote, suggestedFootnotes);
+    if (merged.ok) suggestedFootnote = serializeEditorFootnotesForLegacy(merged.footnotes);
+  }
+  const showSuggestion = completed && Boolean(suggestedText || suggestedFootnote || suggestedFootnotes.length || suggestedImageCaption);
+  const reviewPassed = aiReview.status === "ready" && !isStale && !showSuggestion
+    && Boolean(aiReview.reviewed || aiReview.suggestedText || aiReview.suggestedFootnote || aiReview.suggestedImageCaption);
   return {
     ...aiReview,
-    hasSuggestion,
+    suggestedText,
+    suggestedFootnote,
+    suggestedFootnotes,
+    suggestedImageCaption,
     isStale,
-    grammarReviewPassed,
-    fullReviewPassed,
-    showLooksGoodMessage: suggestedTextMatchesCurrentText || reviewedLooksGood,
+    showLooksGoodMessage: reviewPassed,
+    fullReviewPassed: reviewPassed && aiReview.reviewMode === "meaning",
     showSuggestion,
-    showFullReviewButton,
-    showGrammarReviewButton,
-    showReviewNow:
-      showFullReviewButton || showGrammarReviewButton,
   };
 }

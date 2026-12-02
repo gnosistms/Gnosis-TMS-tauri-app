@@ -2817,6 +2817,11 @@
   flex-shrink: 0;
 }
 
+.history-item__actions--review {
+  flex-shrink: 1;
+  flex-wrap: wrap;
+}
+
 .editor-image-preview-overlay {
   position: fixed;
   inset: 0;
