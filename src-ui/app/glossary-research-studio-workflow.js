@@ -692,7 +692,7 @@ export function applyStudioEntryEdit(study, edit, meaningId) {
   study.footnote = edit.footnote ?? "";
 }
 
-function currentEntryBatches(study) {
+export function currentEntryBatches(study) {
   const assignments = studyAssignments(study);
   const paragraphs = study.passages.filter((p) => assignments.some((a) => a.paragraphId === p.id));
   const batches = [];
@@ -704,10 +704,14 @@ function currentEntryBatches(study) {
   return batches;
 }
 
+export function reusableEntryTrial(trial, signature, batchSignature, count, rounds) {
+  return trial?.phase === "9" && trial.signature === signature && trial.batchSignature === batchSignature
+    && trial.choices?.length === count && (trial.passed || trial.rounds === rounds);
+}
+
 function currentEntryTrial(study, input, signature) {
   const trial = study.tests[input.key];
-  return trial?.phase === "9" && trial.passed && trial.signature === signature && trial.batchSignature === input.signature
-    && trial.choices?.length === input.assignments.length ? trial : null;
+  return trial?.passed && reusableEntryTrial(trial, signature, input.signature, input.assignments.length) ? trial : null;
 }
 
 export function entryTrialsAreCurrent(study) {

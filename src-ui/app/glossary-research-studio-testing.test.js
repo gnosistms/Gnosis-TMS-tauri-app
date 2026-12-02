@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { restoreStudioPassScores, studioPassScore } from "./glossary-research-studio-validation-progress.js";
 import { testMeanings, testCompleteEntry, assessTrial, translateTrial, trialGlossary, STUDIO_UNCONFIRMED_RENDERING, studioEntryFindingKind, studioNeedsFormOffer, studioTranslationChoices, approveStudioCandidate, rejectStudioCandidate, approveStudioWording, restoreStudioWordingReview, studioWordingOffers, regradeStudioEntryTrials } from "./glossary-research-studio-testing.js";
 import { newStudioStudy, deduplicatePassages, finalUsage, reviseAssignment, buildStudioDraft, stableSignature, meaningTrialSignature, meaningTrialsAreCurrent, entryTrialsAreCurrent, studioGlossaryContext, studyAssignments, entryBatchSignature, currentStudioFinding, reviewStudioFinding } from "./glossary-research-studio-workflow.js";
 function fixture(size = 1) {
@@ -874,6 +875,18 @@ test("several failing batches are repaired together without intermediate entry v
   assert.equal(finalUsage(s).c.occurrences, 31);
 });
 
+test("a saved pass without activity receipts recovers verified results and excludes a batch with stale source evidence", async () => {
+  const s = fixture(16);
+  await testCompleteEntry(s, { run: translations, ask: async (_question, data) => choices(data) });
+  delete s.entryValidation.passes; delete s.activitySteps; s.testHistory = [];
+  s.tests["9:15"].batchSignature = "older source evidence";
+  await restoreStudioPassScores(s, () => assert.fail("no history read needed"));
+  const restored = s.entryValidation.passes[s.entryValidation.pass];
+  assert.equal(restored.expected, 16);
+  assert.deepEqual(Object.keys(restored.batches), ["0"]);
+  assert.equal(studioPassScore(restored).passed, 15);
+});
+
 test("resume before coordinated repair reuses completed failures as well as completed passes", async () => {
   const s = fixture(16); let translationsMade = 0; let shouldPause = true;
   const tools = { run: async (...args) => { translationsMade++; return translations(...args); },
@@ -887,6 +900,10 @@ test("resume before coordinated repair reuses completed failures as well as comp
   shouldPause = false;
   await testCompleteEntry(s, tools);
   assert.equal(translationsMade, 4, "only the updated-entry pass translates again");
+  const passes = s.entryValidation.passes;
+  assert.deepEqual(Object.values(passes).map((p) => Object.values(p.batches).map((b) => [b.passed, b.checked])),
+    [[[15, 15], [0, 1]], [[15, 15], [1, 1]]]);
+  assert.match(passes[2].reason, /Revised 1 usage note/u);
   assert.equal(entryTrialsAreCurrent(s), true);
 });
 
@@ -903,6 +920,9 @@ test("a local occurrence correction does not invalidate other unchanged batches 
   assert.equal(finalUsage(s).c.occurrences, 30, "only the corrected batch loses its verdict");
   await testCompleteEntry(s, tools);
   assert.deepEqual(batches, [15, 15, 1, 1]);
+  const progress = s.entryValidation.passes[s.entryValidation.pass];
+  assert.deepEqual(Object.values(progress.batches).map((b) => Boolean(b.reused)), [true, true, false]);
+  assert.match(progress.reason, /assigned meanings changed/u);
   assert.equal(finalUsage(s).c.occurrences, 31);
   s.assignmentRevision++;
   assert.equal(entryTrialsAreCurrent(s), true, "the counter itself is provenance, not changed research input");

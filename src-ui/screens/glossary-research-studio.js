@@ -1,5 +1,6 @@
 import { markedStudioText, studioCitationText } from "../app/glossary-research-studio-citations.js";
 import { studioActivityItems } from "../app/glossary-research-studio-activity.js";
+import { studioPassScore, studioOperationPass, studioValidationPasses } from "../app/glossary-research-studio-validation-progress.js";
 import { studioResultPresentation, studioNarrativeText, studioNarrativeHtml } from "../app/glossary-research-studio-result.js";
 import { escapeHtml, primaryButton, secondaryButton, errorButton, actionNavButton, pageShell, loadingSpinner } from "../lib/ui.js";
 import { renderGlossaryTermEditorModal } from "./glossary-term-editor-modal.js";
@@ -192,7 +193,7 @@ function testingReport(s, view, phase = s.step) {
   const skipped = phase === "8" && s.steps["8"]?.status === "skipped" && (s.steps["8"].approved?.reason ?? s.steps["8"].value?.reason);
   return `${skipped ? `<p>Skipped. ${e(skipped)}</p>` : ""}<p>${phase === "8" ? "Testing candidates separately for each meaning." : "Testing the complete entry without telling the translator which meaning applies."}</p>
     <p>This entry: ${quantity(assignments.length, "occurrence")} in ${quantity(paragraphCount, "paragraph")}. Full research sample: ${quantity(s.passages.length, "paragraph")}${recovered ? `, including ${quantity(recovered, "recovered example")}` : ""}.</p>${sourceSpellingNotice(assignments)}
-    ${phase === "9" ? `<p>Each validation pass uses one unchanged entry across all batches. Findings are combined before shared notes or preferences are repaired.${s.entryValidation ? ` Current pass: ${s.entryValidation.pass}.` : ""}</p>` : ""}
+    ${phase === "9" ? "<p>Each validation pass tests one version of the glossary entry across the sample. A batch’s repair round advances when its findings go through repair.</p>" : ""}
     ${splitCount ? `<p>${quantity(splitCount, "occurrence")} will be tested separately with the queued split entries.</p>` : ""}${preview}
     ${usageNoteReport(Object.values(s.reports ?? {}).filter((report) => report.kind === "usage-notes" && report.step === phase), `usage-note-repairs:${phase}`)}
     ${phase === "9" && s.assignmentReviewPending ? "<p>Source context or meaning assignments changed. Review any other affected occurrences, then choose Retest meanings. Earlier translation results will be rechecked.</p>" : ""}
@@ -392,7 +393,11 @@ function needsFormDialog(s, decision) {
   if (decision.kind === "wording-review") {
     const number = meaningNumber(s, offer.meaningId);
     const meaning = s.meanings.find((m) => m.id === offer.meaningId);
-    const count = `<p>${quantity(offer.refs.length, "occurrence")} in ${quantity(offer.sentences.length, "paragraph")} · ${quantity(decision.offers.length, "wording group")} remaining</p>`;
+    const pass = s.entryValidation?.pass;
+    const row = studioValidationPasses(s)[pass];
+    const score = row && studioPassScore(row);
+    const result = score?.checked ? `<p>Validation pass ${pass} · <strong>${score.passed} of ${score.checked} reviewed occurrences passed</strong>. ${e(scoreFindings(score))}</p>` : "";
+    const count = result + `<p>${quantity(offer.refs.length, "occurrence")} in ${quantity(offer.sentences.length, "paragraph")} · ${quantity(decision.offers.length, "wording group")} remaining</p>`;
     if (offer.otherMeaningIds?.length) {
       const dialog = otherMeaningQuestion(s, offer, { word, term, below });
       return { ...dialog, body: count + dialog.body, actions: button("Reject for this meaning", "decision:decline") + dialog.actions };
@@ -549,26 +554,101 @@ function reviewOutcomeLists(review, key, s, view, signature) {
   }).join("");
 }
 
+function scoreFindings(score) {
+  return [["meaning", "meaning error"], ["wording", "unapproved wording"], ["span", "target span issue"], ["guidance", "selection rule issue"]]
+    .filter(([key]) => score[key]).map(([key, label]) => quantity(score[key], label))
+    .concat(score.ignored ? [`${score.ignored} ignored`] : []).join(" · ");
+}
+
+function passProgress(s, passes, view) {
+  const validation = s.entryValidation;
+  const row = passes[validation?.pass];
+  if (!row) return "";
+  const score = studioPassScore(row);
+  const reviewed = Object.keys(row.batches).length;
+  const coverage = row.batchCount ? `${reviewed} of ${row.batchCount} batches reviewed` : `${reviewed} ${reviewed === 1 ? "batch" : "batches"} reviewed`;
+  const reused = Object.values(row.batches).filter((b) => b.reused).length;
+  const expected = row.expected ?? studyAssignments(s).length;
+  const earlier = Object.keys(passes).map(Number).filter((n) => n < validation.pass).sort((a, b) => b - a);
+  const previous = earlier.length && studioPassScore(passes[earlier[0]]);
+  const pending = s.pendingDecision;
+  const next = pending?.kind === "wording-review" ? `Waiting for your decision on ${quantity(pending.offers.length, "wording group")}.`
+    : pending ? "Waiting for your review." : validation.phase === "repairing" ? "Updating glossary guidance for the flagged occurrences."
+      : view.busy ? view.message : "";
+  const findings = scoreFindings(score);
+  return `<section class="studio-validation" aria-label="Validation progress"><h4>Validation pass ${validation.pass}</h4>
+    <p class="studio-validation-score"><strong>${score.checked ? `${score.passed} of ${score.checked} reviewed occurrences passed` : "Awaiting the first reviewed batch"}</strong></p>
+    <p>${coverage}${score.checked < expected ? ` · ${score.checked} of ${expected} occurrences reviewed` : ""}${reused ? ` · ${quantity(reused, "saved batch result")} reused` : ""}${row.batchCount ? `<progress aria-label="Batches reviewed" value="${reviewed}" max="${row.batchCount}"></progress>` : ""}</p>
+    ${findings ? `<p>${e(findings)}</p>` : ""}${previous?.checked ? `<p>Previous pass ${earlier[0]} · ${previous.passed} of ${previous.checked} reviewed occurrences passed.</p>` : ""}
+    ${row.reason ? `<p>${e(row.reason)}</p>` : ""}${next ? `<p>${e(next)}</p>` : ""}
+    ${earlier.length ? `<details data-studio-disclosure="validation-pass-history"><summary>Previous validation passes (${earlier.length})</summary>
+      <div class="studio-pass-table"><table><thead><tr><th scope="col">Pass</th><th scope="col">Batches reviewed</th><th scope="col">Occurrences passed / reviewed</th><th scope="col">Findings</th><th scope="col">Why this pass ran</th></tr></thead>
+      <tbody>${earlier.map((n) => { const p = passes[n]; const total = studioPassScore(p);
+        return `<tr><th scope="row">${n}</th><td>${Object.keys(p.batches).length}${p.batchCount ? ` / ${p.batchCount}` : ""}</td><td>${total.checked ? `${total.passed} / ${total.checked}` : "Unrecorded"}</td><td>${e(scoreFindings(total) || (total.checked ? "None recorded" : "—"))}</td><td>${e(p.reason || "—")}</td></tr>`;
+      }).join("")}</tbody></table></div></details>` : ""}</section>`;
+}
+
+function batchOperationResult(s, key, operation, passes) {
+  if (s.step !== "9" || !key[0]?.startsWith("batch-") || !["translate", "assess"].includes(key[2])
+    || !operation.id.startsWith("operation:") || operation.status !== "complete") return null;
+  const pass = studioOperationPass(operation.label);
+  if (!pass) return null;
+  const row = passes[pass];
+  const index = Number(key[0].slice(6));
+  const score = row?.batches[index];
+  const findings = score && scoreFindings(score);
+  const verdict = score ? `${score.passed} of ${score.checked} occurrences passed${findings ? ` · ${findings}` : ""}.`
+    : s.entryValidation?.pass === pass && s.entryValidation.phase === "testing" ? "Awaiting the graded occurrence review." : "No graded result recorded for this batch in this pass.";
+  const summary = `<p class="studio-work-result"><strong>${e(verdict)}</strong></p>`;
+  if (key[2] === "assess") return summary;
+  const paragraphs = (operation.result || "").split("\n\n");
+  const count = /^(\d+) paragraphs translated\.$/u.exec(paragraphs[0]);
+  const reason = row?.reason && pass > 1 ? `<p class="studio-work-result">${e(row.reason)}</p>` : "";
+  if (!count) return summary + reason;
+  paragraphs.shift();
+  return summary + reason + (paragraphs.length ? `<details data-studio-disclosure="${attr(`activity:${JSON.stringify(key)}:translations`)}"><summary>Read translated paragraphs (${count[1]})</summary>
+    ${paragraphs.length === Number(count[1]) ? `<ol class="studio-translations" start="${index + 1}" lang="${attr(s.scope.targetLanguage.code)}">${paragraphs.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ol>` : `<p class="studio-work-result">${escapeHtml(paragraphs.join("\n\n"))}</p>`}</details>` : "");
+}
+
+function currentBatchActivity(node, validation, row) {
+  if (!row || !/^batch-\d+$/u.test(node.id)) return null;
+  const score = row.batches[Number(node.id.slice(6))];
+  if (score) {
+    const findings = scoreFindings(score);
+    return { state: "complete", result: `${score.passed} of ${score.checked} occurrences passed.${findings ? ` ${findings}.` : ""}${score.reused ? " Saved result reused." : ""}` };
+  }
+  const operations = (node.children ?? []).flatMap((round) => (round.children ?? []).flatMap((stage) => stage.children ?? []))
+    .filter((op) => studioOperationPass(op.label) === validation.pass);
+  const active = operations.find((op) => op.status === "running") ?? operations.find((op) => op.status === "failed" || op.status === "paused");
+  if (active) return { state: active.status, result: active.label };
+  if (operations.some((op) => op.status === "complete")) return { state: "waiting", result: "Awaiting the graded occurrence review." };
+  return { state: "waiting", result: `No reviewed occurrences yet in pass ${validation.pass}.` };
+}
+
 function activityProgress(s, view) {
   if (s.step === "2a" && !studioFormsResearchStarted(s) && (!view.busy || view.recommendingStep === s.step)) return "";
   const items = studioActivityItems(s);
   const signature = s.step === "9" ? stableSignature(buildStudioDraft(s)) : null;
+  const passes = s.step === "9" ? studioValidationPasses(s) : {};
   if (!items.length) return view.busy || view.message ? `<div class="studio-progress" role="status" aria-live="polite">${view.busy ? loadingSpinner({ key: `studio-${s.id}-${s.step}`, label: "Research in progress" }) : ""}<span>${e(view.message || "Research in progress…")}</span></div>` : "";
   function list(nodes, path = []) {
     return `<ol class="studio-work-list">${nodes.map((node) => {
       const key = [...path, node.id];
       const children = node.children ?? [];
+      const currentBatch = key.length === 1 && currentBatchActivity(node, s.entryValidation, passes[s.entryValidation?.pass]);
       const descendantStates = children.map(status);
       let state = node.status ?? "waiting";
       if (descendantStates.includes("running")) state = "running";
       else if (descendantStates.includes("failed")) state = "failed";
       else if (state !== "complete" && children.length && descendantStates.every((value) => value === "complete")) state = "complete";
+      if (currentBatch) state = currentBatch.state;
       if (state === "running" && !view.busy) state = "paused";
       const icon = state === "complete" ? "✓" : state === "failed" ? "!" : state === "paused" ? "Ⅱ" : "○";
       const singleOperation = children.length === 1 && children[0].id.startsWith("operation:") && !(children[0].children?.length) ? children[0] : null;
       const originalFindings = s.step === "2a" && key.length === 2 && key[0] === "origin" && node.id === "search";
-      const result = (originalFindings && s.origin?.evidence?.summary) || (Array.isArray(node.review) && node.result ? reviewResult(node.review, s) : node.result) || singleOperation?.result || "";
-      const formatted = result ? studioResultPresentation(result, s.passages) : null;
+      const result = currentBatch?.result || (originalFindings && s.origin?.evidence?.summary) || (Array.isArray(node.review) && node.result ? reviewResult(node.review, s) : node.result) || singleOperation?.result || "";
+      const batchResult = batchOperationResult(s, key, singleOperation ?? node, passes);
+      const formatted = result && batchResult == null ? studioResultPresentation(result, s.passages) : null;
       const reused = node.reused || singleOperation?.reused ? '<p class="studio-work-result studio-work-reused">Saved result reused.</p>' : "";
       const sources = s.step === "2a" && key.length === 1 && node.id === "origin"
         ? evidenceHtml({ citations: s.origin?.evidence?.citations }) : "";
@@ -584,7 +664,7 @@ function activityProgress(s, view) {
       return `<li class="studio-work-item" data-work-state="${attr(state)}"><div class="studio-work-heading">${state === "running" ? loadingSpinner({ key: `work-${JSON.stringify(key)}`, label: `In progress: ${plain(node.label)}` }) : `<span class="studio-work-icon" aria-hidden="true">${icon}</span>`}<span>${e(node.label)}</span><span class="studio-work-state">${e(({ complete: "Completed", waiting: "Waiting", running: "In progress", paused: "Paused", failed: "Needs attention" })[state])}</span></div>
         ${completedCorpus ? `<p class="studio-work-result">We found ${quantity(corpusForms.length, "form")} used in ${corpusName}${corpusForms.length ? ":" : "."}</p>
           ${corpusForms.length ? `<ul class="studio-corpus-forms" aria-label="Forms found in the corpus">${corpusForms.map((form) => `<li>${e(form.text)} — ${e(form.paragraphCount.toLocaleString())} matching ${form.paragraphCount === 1 ? "paragraph" : "paragraphs"}</li>`).join("")}</ul>` : ""}`
-          : formatted ? `${formatted.long ? `<p class="studio-work-result">${e(formatted.preview)}</p><details data-studio-disclosure="${attr(`activity:${JSON.stringify(key)}`)}"><summary>${originalFindings ? "Read full findings" : "Read result summary"}</summary><div class="studio-work-result studio-report">${formatted.details ?? formatted.html}</div></details>` : `<div class="studio-work-result studio-report">${formatted.html}</div>`}${reused}` : ""}
+          : batchResult != null ? batchResult + reused : formatted ? `${formatted.long ? `<p class="studio-work-result">${e(formatted.preview)}</p><details data-studio-disclosure="${attr(`activity:${JSON.stringify(key)}`)}"><summary>${originalFindings ? "Read full findings" : "Read result summary"}</summary><div class="studio-work-result studio-report">${formatted.details ?? formatted.html}</div></details>` : `<div class="studio-work-result studio-report">${formatted.html}</div>`}${reused}` : ""}
         ${Array.isArray(node.review) ? reviewOutcomeLists(node.review, key, s, view, signature) : ""}
         ${sources ? `<details data-studio-disclosure="original-spelling-sources"><summary>Evidence and sources</summary>${sources}</details>` : ""}
         ${node.error || singleOperation?.error ? `<p class="studio-work-error">${e(node.error || singleOperation.error)}</p>` : ""}${completedCorpus && childList ? `<details data-studio-disclosure="forms-corpus-details"><summary>Check details</summary>${childList}</details>`
@@ -598,8 +678,11 @@ function activityProgress(s, view) {
     if (node.status === "complete" || (childStates.length && childStates.every((value) => value === "complete"))) return "complete";
     return node.status ?? "waiting";
   }
+  const overview = passProgress(s, passes, view);
+  const activeRepair = overview && s.entryValidation.phase === "repairing" && items.find((item) => item.id === `repair-pass-${s.entryValidation.pass}`);
+  const work = overview ? `${activeRepair ? list([activeRepair]) : ""}<details class="studio-batch-activity" data-studio-disclosure="validation-batch-activity"><summary>Batch activity and translated paragraphs</summary>${list(items.filter((item) => item !== activeRepair))}</details>` : list(items);
   return `<section class="studio-work" aria-label="Work in this step"><h3>Work in this step</h3>
-    <p class="studio-work-announcement" role="status" aria-live="polite">${e(view.busy ? view.message || "Research in progress" : view.error ? "Research needs attention" : "Research progress saved")}</p>${list(items)}</section>`;
+    <p class="studio-work-announcement" role="status" aria-live="polite">${e(view.busy ? view.message || "Research in progress" : view.error ? "Research needs attention" : "Research progress saved")}</p>${overview}${work}</section>`;
 }
 
 // The ticker in glossary-research-studio-auto-choice.js updates this in place.

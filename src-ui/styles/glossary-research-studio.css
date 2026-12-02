@@ -224,6 +224,15 @@
 .studio-corpus-forms{margin:6px 0 0 27px;padding-left:20px;font-size:.875rem;line-height:1.55;overflow-wrap:anywhere}
 .studio-work-item>details{font-size:.875rem;margin:6px 0 0 27px}.studio-work-item>details>summary{cursor:pointer}.studio-work-item>details .studio-work-result{margin-left:0}.studio-work-reused{color:var(--muted)}
 .studio-work-announcement{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.studio-validation{margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid var(--surface-border)}
+.studio-validation h4,.studio-validation p{margin:0 0 6px}
+.studio-validation-score{font-size:1.05rem;font-variant-numeric:tabular-nums}
+.studio-validation progress{display:block;width:min(100%,22rem);height:7px;margin:8px 0 10px;accent-color:var(--accent)}
+.studio-validation summary{cursor:pointer;margin-top:8px}
+.studio-batch-activity>summary{cursor:pointer}.studio-batch-activity[open]>summary{margin-bottom:12px}
+.studio-pass-table{overflow-x:auto}.studio-pass-table table{width:100%;border-collapse:collapse;margin-top:8px;font-size:.875rem}
+.studio-pass-table th,.studio-pass-table td{padding:6px 9px;text-align:left;vertical-align:top;border-bottom:1px solid var(--surface-border);font-variant-numeric:tabular-nums}
+.studio-translations{padding-inline-start:2.8rem}.studio-translations li{margin:.75rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .studio-report{white-space:normal;max-width:78ch}
 .studio-report > :first-child{margin-top:0}.studio-report > :last-child{margin-bottom:0}
 .studio-report p{margin:0 0 10px}.studio-report h4{font-size:1em;line-height:1.4;margin:18px 0 8px}

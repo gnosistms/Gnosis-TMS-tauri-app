@@ -1,5 +1,6 @@
 import { invoke } from "./runtime.js";
 import { queryClient } from "./query-client.js";
+import { restoreStudioPassScores } from "./glossary-research-studio-validation-progress.js";
 
 const knownPieces = new WeakMap();
 const isPiece = (value) => typeof value?._studioArtifact === "string";
@@ -39,6 +40,7 @@ export async function resolveStudioEvidence(study, value) {
 
 export async function hydrateStudioStep(study, step) {
   if (passageSteps.has(step) && isPiece(study.passages)) study.passages = await resolveStudioEvidence(study, study.passages);
+  if (step === "9") await restoreStudioPassScores(study, (value) => resolveStudioEvidence(study, value));
   const record = study.steps?.[step];
   if (!record) return;
   for (const key of ["value", "approved"]) if (isPiece(record[key])) record[key] = await resolveStudioEvidence(study, record[key]);

@@ -2427,6 +2427,10 @@ test("step9 collects a stable pass before one coordinated repair and finishes wi
   await mountEntryPassStudy(page);
   await page.getByRole("button", { name: "Run this step", exact: true }).click();
   await expect(page.getByText("Coordinated repair after validation pass 1", { exact: true })).toBeVisible();
+  const progress = page.getByRole("region", { name: "Validation progress" });
+  await expect(progress).toContainText("29 of 31 reviewed occurrences passed");
+  await expect(progress).toContainText("3 of 3 batches reviewed");
+  await expect(progress).toContainText("2 meaning errors");
   const before = await page.evaluate(async () => {
     const { state } = await import(`/${"app"}/state.js`); const s = state.glossaryResearchStudio.study;
     const calls = window.studioCalls.filter((c) => c.command === "start_glossary_studio_tool");
@@ -2452,6 +2456,18 @@ test("step9 collects a stable pass before one coordinated repair and finishes wi
   });
   expect(after).toEqual({ current: true, usage: 31, translations: 6, repairs: 1 });
   await expect(page.getByText(/Recheck pending · Translation batch/)).toHaveCount(0);
+  await expect(progress).toContainText("31 of 31 reviewed occurrences passed");
+  await expect(progress).toContainText("Previous pass 1 · 29 of 31");
+  await expect(progress).toContainText("Revised 1 usage note");
+  await progress.getByText("Previous validation passes (1)", { exact: true }).click();
+  await expect(progress.getByRole("row").last()).toContainText("29 / 31");
+  await page.getByText("Batch activity and translated paragraphs", { exact: true }).click();
+  const firstBatch = page.locator(".studio-batch-activity > ol > li").first();
+  await firstBatch.getByText("Test details", { exact: true }).click();
+  const translation = firstBatch.getByText(/Entry validation pass 2 .*translating paragraphs 1–15/u).locator("xpath=ancestor::li[1]");
+  await expect(translation).toContainText("15 of 15 occurrences passed");
+  await translation.getByText("Read translated paragraphs (15)", { exact: true }).click();
+  await expect(translation.locator("ol.studio-translations > li")).toHaveCount(15);
 });
 
 async function mountNeedsFormDecision(page) {

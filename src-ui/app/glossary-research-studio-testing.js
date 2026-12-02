@@ -1,12 +1,12 @@
 import { STUDIO_USAGE_NOTE_POLICY, applyUsageNoteRepairs, recordUsageNoteRepair } from "./glossary-research-studio-notes.js";
 import { studioReviewOutcomes } from "./glossary-research-studio-activity.js";
 import { STUDIO_UNCONFIRMED_RENDERING, STUDIO_MISSING_TARGET_SPAN, STUDIO_UNQUOTED_RENDERING, STUDIO_SPELLING_NOT_RETAINED,
-  STUDIO_UNVERIFIED_WORDING, STUDIO_GRADER_PROBLEMS, studioEntryFindingKind } from "./glossary-research-studio-validation-progress.js";
+  STUDIO_UNVERIFIED_WORDING, STUDIO_GRADER_PROBLEMS, studioEntryFindingKind, studioBatchScore, studioValidationPasses, startStudioPass } from "./glossary-research-studio-validation-progress.js";
 export { STUDIO_UNCONFIRMED_RENDERING, studioEntryFindingKind } from "./glossary-research-studio-validation-progress.js";
 import { focusedSample, exploratoryContext } from "./glossary-research-studio-sampling.js";
 import { buildEditorGlossaryModel, buildEditorAiTranslationGlossaryHints } from "./editor-glossary-highlighting.js";
 import { activeMeanings, meaningNumber, studioTrialRoundLabel, buildStudioDraft, draftCandidates, stableSignature, exactOccurrences, exactTargetOccurrences, studioSplitForms, applyStudioSplitForms, studioSplitFormReport, temporaryGlossaryTerms,
-  studyAssignments, studioSourceContext, studioToolSignature, meaningTrialSignature, meaningTrialsAreCurrent, entryBatchSignature, applyStudioReviewOverrides,
+  studyAssignments, studioSourceContext, studioToolSignature, meaningTrialSignature, meaningTrialsAreCurrent, entryBatchSignature, reusableEntryTrial, applyStudioReviewOverrides,
   STUDIO_TRANSLATION_CONTRACT_VERSION } from "./glossary-research-studio-workflow.js";
 export { studyAssignments } from "./glossary-research-studio-workflow.js";
 
@@ -632,10 +632,12 @@ export async function testCompleteEntry(s, tools) {
     const previous = s.entryValidation;
     // Any change made outside the repair loop, such as a human edit, starts the best-entry comparison afresh.
     const best = previous?.best?.basis === basis && [undefined, signature].includes(previous.expectedSignature) ? previous.best : undefined;
-    if (previous?.input !== passInput) s.entryValidation = { pass: (previous?.pass ?? 0) + 1, input: passInput, bootstrapPending: bootstrap };
+    if (previous?.input !== passInput) s.entryValidation = { pass: (previous?.pass ?? 0) + 1, input: passInput,
+      passes: studioValidationPasses(s), bootstrapPending: bootstrap };
     Object.assign(s.entryValidation, { best, expectedSignature: signature });
     s.entryValidation.phase = "testing";
     const pass = s.entryValidation.pass;
+    const progress = startStudioPass(s, pass, previous?.input, signature, assignments.length, Math.ceil(paragraphs.length / 15));
     const candidates = draftCandidates(s);
     tools.planActivity?.(Array.from({ length: Math.ceil(paragraphs.length / 15) }, (_, i) => ({ id: `batch-${i * 15}`,
       label: `Batch ${i + 1} · paragraphs ${i * 15 + 1}–${Math.min(paragraphs.length, (i + 1) * 15)} of ${paragraphs.length}`,
@@ -653,21 +655,23 @@ export async function testCompleteEntry(s, tools) {
       const rounds = s.rounds[key] ?? 0;
       const batchTools = branch(tools, `batch-${index}`);
       const previous = s.tests[key];
-      const reusable = previous?.phase === "9" && previous.signature === signature && previous.batchSignature === batchSignature
-        && previous.choices?.length === members.length && (previous.passed || previous.rounds === rounds);
+      const reusable = reusableEntryTrial(previous, signature, batchSignature, members.length, rounds);
       let trial = previous;
       if (!reusable) {
+        delete progress.batches[index];
         const roundTools = branch(batchTools, `round-${rounds}`);
         const translations = await translateTrial(s, branch(roundTools, "translate"), batch, candidates, `${key}:${rounds}:${signature}`, null,
           `Entry validation pass ${pass} · ${studioTrialRoundLabel(rounds)} · translating paragraphs ${index + 1}–${index + batch.length} of ${paragraphs.length}`);
+        branch(roundTools, "translate").finishActivity?.(`${batch.length} paragraphs translated.`);
         const assessment = await assessTrial(s, branch(roundTools, "assess"), translations, members, candidates, `${key}:${rounds}:${signature}`,
           `Entry validation pass ${pass} · paragraphs ${index + 1}–${index + batch.length} of ${paragraphs.length}`);
         trial = { ...assessment, phase: "9", signature, batchSignature, rounds, translations, assignmentRevision: s.assignmentRevision ?? 0 };
         s.tests[key] = trial; s.testHistory ??= []; s.testHistory.push(structuredClone(trial));
+        progress.batches[index] = studioBatchScore(trial);
         branch(roundTools, "assess").finishActivity?.(`${trial.choices.filter((choice) => choice.passed).length} of ${trial.choices.length} occurrences passed.`, studioReviewOutcomes(trial));
         roundTools.finishActivity?.(trial.passed ? "All occurrences passed." : "Findings collected for coordinated entry repair.");
         await tools.checkpoint?.(`Entry validation pass ${pass} · paragraphs ${index + 1}–${index + batch.length} · ${trial.passed ? "passed" : "findings collected; shared entry unchanged"}`);
-      }
+      } else progress.batches[index] = { ...studioBatchScore(trial), reused: progress.batches[index]?.reused ?? !progress.batches[index] };
       batchTools.finishActivity?.(`${trial.choices.filter((choice) => choice.passed).length} of ${trial.choices.length} occurrences passed${reusable ? "; saved result reused" : ""}.`);
       return trial.passed ? [] : [{ key, trial, rounds }];
     };
