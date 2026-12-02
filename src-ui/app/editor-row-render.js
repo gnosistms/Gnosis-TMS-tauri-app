@@ -546,7 +546,7 @@ function renderEditorLanguageImageCaption(row, language) {
     return `
       <div class="translation-language-panel__image-caption-shell translation-language-panel__image-caption-shell--editing">
         <div
-          class="translation-language-panel__field-stack translation-language-panel__field-stack--footnote translation-language-panel__field-stack--image-caption"
+          class="translation-language-panel__field-stack"
           data-editor-glossary-field-stack
           data-row-id="${escapeHtml(row.id)}"
           data-language-code="${escapeHtml(language.code)}"
@@ -554,7 +554,7 @@ function renderEditorLanguageImageCaption(row, language) {
         >
           ${renderSearchHighlightLayer(language)}
           <textarea
-            class="translation-language-panel__field translation-language-panel__image-caption-input"
+            class="translation-language-panel__field"
             data-editor-row-field
             data-editor-image-caption-input
             data-text-has-paragraphs

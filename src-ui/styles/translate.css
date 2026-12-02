@@ -1440,24 +1440,6 @@
   align-items: stretch;
 }
 
-.translation-language-panel__field-stack--image-caption {
-  width: 100%;
-  min-height: 116px;
-  --translation-field-padding-left: 12px;
-  --translation-field-padding-right: 12px;
-}
-
-.translation-language-panel__image-caption-input {
-  min-height: 116px;
-  padding-top: 10px;
-  padding-bottom: 10px;
-}
-
-.translation-language-panel__image-caption-input::placeholder {
-  color: var(--placeholder-text);
-  opacity: 1;
-}
-
 .translation-language-panel__image-preview {
   display: inline-flex;
   align-items: center;

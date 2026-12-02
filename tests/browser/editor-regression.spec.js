@@ -1,5 +1,7 @@
 import { expect, test } from "./test.js";
 
+const focusedFieldBackground = "rgba(255, 251, 246, 0.96)";
+
 async function installMockTauri(page) {
   await page.addInitScript(() => {
     const clone = (value) => globalThis.structuredClone(value);
@@ -6744,13 +6746,16 @@ test.describe("editor regressions", () => {
     }).toBeLessThan(4);
   });
 
-  test("image captions are upright in the editor and the preview, as in every export", async ({ page }) => {
+  test("image captions use the body editing style and stay upright in preview", async ({ page }) => {
     const rowId = "fixture-row-0001";
     await mountEditorFixture(page, {
       rowCount: 2,
       chapterStatus: "ready",
       imagesByRowId: { [rowId]: { vi: { kind: "url", url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Crect width='80' height='80' fill='orange'/%3E%3C/svg%3E" } } },
     }, { mockTauri: true });
+    const body = await activateMainEditorField(page, rowId, "vi");
+    await expect(body.locator("..")).toHaveCSS("background-color", focusedFieldBackground);
+    const bodyPadding = await body.evaluate((field) => getComputedStyle(field).padding);
     const captionField = await activateImageCaptionEditor(page, rowId, "vi");
     await captionField.fill("Upright caption");
     await page.keyboard.press(await editorSaveShortcut(page));
@@ -6760,6 +6765,13 @@ test.describe("editor regressions", () => {
     );
     await expect(editorCaption).toHaveText("Upright caption");
     await expect(editorCaption).toHaveCSS("font-style", "normal");
+    const displayColor = await editorCaption.evaluate((node) => getComputedStyle(node).color);
+    await editorCaption.click();
+    await expect(captionField).toBeFocused();
+    await expect(captionField.locator("..")).toHaveCSS("background-color", focusedFieldBackground);
+    await expect(captionField).toHaveCSS("padding", bodyPadding);
+    await expect(captionField).toHaveCSS("color", displayColor);
+    await expect(captionField).toHaveCSS("opacity", "1");
 
     await page.locator('[data-action="set-editor-mode:preview"]').click();
     const previewCaption = page.locator(".translate-preview__image-caption").filter({ hasText: "Upright caption" });
@@ -8089,6 +8101,7 @@ test("quote attribution saves separately, previews like the PDF, and appends whe
   await expect(prompt).toBeVisible();
   await prompt.click();
   await expect(attribution).toBeFocused();
+  await expect(attribution).toHaveCSS("background-color", focusedFieldBackground);
   await expect(attribution).toHaveAttribute("placeholder", "Enter attribution here.");
   await expect(attribution).toHaveValue("");
   await attribution.fill("Quote source author");
@@ -8345,7 +8358,7 @@ test("formatting shortcuts leave SRT and custom HTML text unchanged", async ({ p
   }
 });
 
-test("footnotes edit one at a time without a surrounding focus surface", async ({ page }) => {
+test("footnotes edit one at a time without a surrounding focus surface", async ({ page, browserName }) => {
   const rowId = "fixture-row-0001";
   await mountEditorFixture(page, { rowCount: 2, chapterStatus: "ready" }, { mockTauri: true });
   await page.evaluate(async (rowId) => {
@@ -8365,8 +8378,10 @@ test("footnotes edit one at a time without a surrounding focus surface", async (
   await expect(fields).toHaveCount(0);
   const secondButton = panel.getByRole("button", { name: "Edit footnote 2", exact: true });
   await secondButton.focus();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
+  // Option+Tab includes buttons in macOS WebKit's keyboard navigation.
+  const tabKey = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.keyboard.press(tabKey);
+  await page.keyboard.press(`Shift+${tabKey}`);
   await expect(secondButton).toBeFocused();
   await expect(secondButton).toHaveCSS("outline-style", "solid");
   await expect(notes).toHaveCSS("box-shadow", "none");
@@ -8378,6 +8393,7 @@ test("footnotes edit one at a time without a surrounding focus surface", async (
   await expect(notes).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
   await expect(notes).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(firstField.locator("..")).toHaveCSS("border-top-color", "rgba(236, 134, 9, 0.52)");
+  await expect(firstField.locator("..")).toHaveCSS("background-color", focusedFieldBackground);
   await firstField.fill("Edited first independent footnote.");
   await panel.getByRole("button", { name: "Edit footnote 2", exact: true }).click();
   await expect(fields).toHaveCount(1);
