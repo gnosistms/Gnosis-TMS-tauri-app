@@ -652,6 +652,7 @@ test("search and post selection drive the overwrite picker", async () => {
   const wordpress = currentWordPressExportState();
   assert.equal(wordpress.searchStatus, "done");
   assert.equal(wordpress.searchResults.length, 2);
+  assert.equal(wordpress.selectedPostId, null);
 
   selectWordPressPost(() => {}, "7");
   assert.equal(currentWordPressExportState().selectedPostId, 7);
@@ -659,6 +660,39 @@ test("search and post selection drive the overwrite picker", async () => {
 
   selectWordPressPost(() => {}, "999");
   assert.equal(currentWordPressExportState().selectedPostId, 7);
+});
+
+test("an overwrite search selects its only post and clears it when the next search is empty", async () => {
+  installWordPressFixture();
+  setWordPress({ mode: "overwrite", connectionStatus: "connected" });
+  const post = { id: 12, title: "Con đường độc thân" };
+  for (const results of [[post], []]) {
+    await searchWordPressPosts(() => {}, {
+      invoke: async (command) => {
+        assert.equal(command, "search_wordpress_posts");
+        return results;
+      },
+    });
+    assert.equal(selectedWordPressPost(currentWordPressExportState()), results[0] ?? null);
+    assert.equal(currentWordPressExportState().selectedPostId, results[0]?.id ?? null);
+  }
+});
+
+test("a late search from a previous site cannot select an overwrite destination", async () => {
+  installWordPressFixture();
+  const first = { siteId: "wpcom:first" };
+  const second = { siteId: "wpcom:second" };
+  setWordPress({ mode: "overwrite", connectionStatus: "connected", connection: first, connections: [first, second] });
+  let finishFirstSearch;
+  const firstSearch = searchWordPressPosts(() => {}, {
+    invoke: () => new Promise((resolve) => { finishFirstSearch = resolve; }),
+  });
+  selectWordPressSite(() => {}, second.siteId);
+  setWordPressExportMode(() => {}, "overwrite");
+  await searchWordPressPosts(() => {}, { invoke: async () => [{ id: 8, title: "Second site" }] });
+  finishFirstSearch([{ id: 17, title: "First site" }]);
+  await firstSearch;
+  assert.equal(selectedWordPressPost(currentWordPressExportState())?.id, 8);
 });
 
 test("submitWordPressExport sends content, footnotes, and a job id for create", async () => {

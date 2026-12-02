@@ -384,11 +384,21 @@ export function updateWordPressSearchQuery(value) {
 export async function searchWordPressPosts(render, operations = {}) {
   const invokeCommand = operations.invoke ?? invoke;
   const wordpress = currentWordPressExportState();
-  if (!invokeCommand || !wordpress || wordpress.searchStatus === "searching") {
+  if (
+    !invokeCommand || wordpress?.mode !== "overwrite"
+    || wordpress.searchStatus === "searching" || currentExportModal()?.status === "exporting"
+  ) {
     return;
   }
 
-  updateWordPressState({ searchStatus: "searching" });
+  const searchRequestId = createWordPressJobId();
+  const isCurrentSearch = () => {
+    const modal = currentExportModal();
+    return modal?.isOpen && modal.wordpress?.searchStatus === "searching"
+      && modal.wordpress.searchRequestId === searchRequestId
+      && modal.wordpress.connection?.siteId === wordpress.connection?.siteId;
+  };
+  updateWordPressState({ searchStatus: "searching", searchRequestId, searchResults: [], selectedPostId: null });
   updateExportModal({ error: "" });
   render();
   try {
@@ -397,12 +407,19 @@ export async function searchWordPressPosts(render, operations = {}) {
       siteId: wordpress.connection?.siteId ?? "",
       search: wordpress.searchQuery ?? "",
     });
+    if (!isCurrentSearch()) return;
+    const posts = Array.isArray(results) ? results : [];
+    const selectedPost = posts.length === 1
+      ? posts[0]
+      : posts.find((post) => post.id === wordpress.selectedPostId);
     updateWordPressState({
       searchStatus: "done",
-      searchResults: Array.isArray(results) ? results : [],
+      searchResults: posts,
+      selectedPostId: selectedPost?.id ?? null,
     });
     render();
   } catch (error) {
+    if (!isCurrentSearch()) return;
     updateWordPressState({ searchStatus: "error", searchResults: [] });
     if (String(error).includes("WORDPRESS_REAUTH_REQUIRED:")) {
       updateWordPressState({ reauthRequired: true });
