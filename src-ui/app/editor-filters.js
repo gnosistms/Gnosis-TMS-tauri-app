@@ -70,6 +70,29 @@ function normalizeSearchCase(value, languageCode = "") {
   }
 }
 
+// Locale lowercasing can expand or contract a grapheme. Only use boundaries that
+// map back to whole text, so a match cannot replace the wrong stored characters.
+function foldedSearchOffsets(text, languageCode) {
+  const graphemes = typeof Intl.Segmenter === "function"
+    ? Array.from(new Intl.Segmenter().segment(text), ({ segment }) => segment)
+    : Array.from(text);
+  const offsets = [0];
+  let sourceOffset = 0;
+  let foldedOffset = 0;
+  for (const grapheme of graphemes) {
+    const length = normalizeSearchCase(grapheme, languageCode).length;
+    if (length === grapheme.length) {
+      for (let index = 1; index < length; index += 1) {
+        offsets[foldedOffset + index] = sourceOffset + index;
+      }
+    }
+    sourceOffset += grapheme.length;
+    foldedOffset += length;
+    offsets[foldedOffset] = sourceOffset;
+  }
+  return offsets;
+}
+
 function resolveLanguageCode(language) {
   return typeof language?.code === "string" && language.code.trim()
     ? language.code.trim()
@@ -138,6 +161,12 @@ export function findEditorSearchMatches(text, query, languageCode = "", options 
   }
 
   const matches = [];
+  const offsets = haystack.length !== sourceText.length
+    ? foldedSearchOffsets(sourceText, languageCode)
+    : null;
+  if (offsets && offsets.length !== haystack.length + 1) {
+    return matches;
+  }
   let fromIndex = 0;
   while (fromIndex <= haystack.length - needle.length) {
     const start = haystack.indexOf(needle, fromIndex);
@@ -146,7 +175,11 @@ export function findEditorSearchMatches(text, query, languageCode = "", options 
     }
 
     const end = start + needle.length;
-    matches.push({ start, end });
+    const sourceStart = offsets ? offsets[start] : start;
+    const sourceEnd = offsets ? offsets[end] : end;
+    if (sourceStart !== undefined && sourceEnd !== undefined && sourceStart < sourceEnd) {
+      matches.push({ start: sourceStart, end: sourceEnd });
+    }
     fromIndex = end;
   }
 

@@ -283,6 +283,22 @@ export function createProjectsSearchState() {
     requestId: 0,
     queryTooShort: false,
     minimumQueryLength: 2,
+    replace: createProjectSearchReplaceState(),
+  };
+}
+
+export function createProjectSearchReplaceState() {
+  return {
+    enabled: false,
+    replaceQuery: "",
+    languageCode: "",
+    selectedKeys: new Set(),
+    status: "idle",
+    rows: [],
+    readErrors: [],
+    error: "",
+    review: null,
+    outcome: null,
   };
 }
 

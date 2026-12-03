@@ -147,14 +147,41 @@ const LARGE_FIXTURE = { projectCount: 120, filesPerProject: 15, expandAll: true 
 // Minimal Tauri mock so chapter metadata writes run their full optimistic +
 // queued pipeline in the browser harness. Unknown commands resolve to null;
 // metadata updates resolve asynchronously like a real backend.
-async function installProjectsMockTauri(page) {
-  await page.addInitScript(() => {
+async function installProjectsMockTauri(page, searchRows = []) {
+  await page.addInitScript((searchRows) => {
     const invokeLog = [];
     window.__projectsInvokeLog = invokeLog;
     window.__TAURI__ = {
       core: {
         async invoke(command, payload = {}) {
           invokeLog.push({ command, payload });
+          if (command === "search_projects" && searchRows.length) {
+            return {
+              indexStatus: "ready",
+              results: searchRows.map(({ fields, ...row }) => ({
+                ...row,
+                excerpts: [{ languageCode: "en", languageName: "English", snippet: fields.en }],
+              })),
+              total: searchRows.length,
+            };
+          }
+          if (command === "load_project_replace_rows") {
+            return payload.input.chapters.map(({ projectId, chapterId, rowIds }) => ({
+              projectId, chapterId,
+              languages: [{ code: "en", name: "English" }, { code: "es", name: "Spanish" }],
+              rows: searchRows.filter((row) => row.projectId === projectId && row.chapterId === chapterId
+                && rowIds.includes(row.rowId)).map(({ rowId, fields }) => ({ rowId, fields, footnotes: {} })),
+            }));
+          }
+          if (command === "update_gtms_editor_row_fields_batch") {
+            const { projectId, chapterId, rows } = payload.input;
+            for (const update of rows) {
+              const stored = searchRows.find((row) => row.projectId === projectId && row.chapterId === chapterId
+                && row.rowId === update.rowId);
+              stored.fields = update.fields;
+            }
+            return { rowIds: rows.map(({ rowId }) => rowId) };
+          }
           if (command.startsWith("update_gtms_chapter_")) {
             return new Promise((resolve) => setTimeout(() => resolve(null), 30));
           }
@@ -168,8 +195,102 @@ async function installProjectsMockTauri(page) {
         openUrl() {},
       },
     };
-  });
+  }, searchRows);
 }
+
+test("Projects replace starts off and cascades selections through collapsed results", async ({ page }) => {
+  const searchRow = (project, file, rowId, en) => ({
+    projectId: `fixture-project-00${project + 1}`,
+    projectTitle: `Fixture Project 00${project + 1}`,
+    chapterId: `fixture-chapter-${project}-${file}`,
+    chapterTitle: `File 00${file + 1}`,
+    rowId,
+    rowOrderKey: rowId,
+    fields: { en, es: "Drukpa en español" },
+  });
+  await installProjectsMockTauri(page, [
+    searchRow(0, 0, "row-1", "Drukpa one"),
+    searchRow(0, 0, "row-2", "Drukpa two"),
+    searchRow(0, 1, "row-1", "Drukpa three"),
+    searchRow(1, 0, "row-1", "Drukpa four"),
+    searchRow(1, 0, "row-2", "drukpa five"),
+  ]);
+  await mountProjectsFixture(page, { projectCount: 2, filesPerProject: 2 });
+
+  const toggle = page.getByRole("checkbox", { name: "Replace", exact: true });
+  const find = page.getByRole("textbox", { name: "Search all project files" });
+  const replacement = page.getByRole("textbox", { name: "Replace with" });
+  await expect(toggle).not.toBeChecked();
+  await expect(replacement).toHaveCount(0);
+  await page.getByRole("button", { name: "Enable case-sensitive search" }).click();
+  await find.fill("Drukpa");
+  await expect(page.getByText("5 strong matching rows")).toBeVisible();
+  await toggle.check();
+  await replacement.fill("Kagyu");
+  const findBox = await find.boundingBox();
+  const replacementBox = await replacement.boundingBox();
+  expect(Math.abs(findBox.y - replacementBox.y)).toBeLessThan(1);
+  expect(replacementBox.x).toBeGreaterThan(findBox.x + findBox.width);
+
+  await page.getByRole("combobox", { name: "Replacement language" }).selectOption("en");
+  await expect(page.getByText("4 matches in 4 rows")).toBeVisible();
+  await expect(page.getByText("0 rows selected · 0 replacements")).toBeVisible();
+  const all = page.getByRole("checkbox", { name: "Select all listed rows" });
+  const firstProject = page.getByRole("checkbox", { name: "Select all matching rows in Fixture Project 001" });
+  const firstFile = page.getByRole("checkbox", { name: "Select all matching rows in File 001" });
+  const secondFile = page.getByRole("checkbox", { name: "Select all matching rows in File 002" });
+  const review = page.getByRole("button", { name: "Review changes" });
+  await expect(review).toBeDisabled();
+
+  // The project and its files are collapsed when the selection is made.
+  await firstProject.check();
+  await expect(page.getByText("3 rows selected · 3 replacements")).toBeVisible();
+  await page.getByRole("button", { name: /Fixture Project 001/ }).click();
+  await expect(firstFile).toBeChecked();
+  await expect(secondFile).toBeChecked();
+  await firstFile.uncheck();
+  await expect(firstProject).toHaveJSProperty("indeterminate", true);
+  await page.getByRole("button", { name: /File 001.*2 rows/ }).click();
+  const visibleRows = page.getByRole("checkbox", { name: "Select row for replacement" });
+  await expect(visibleRows).toHaveCount(2);
+  await expect(visibleRows.first()).not.toBeChecked();
+  await expect(visibleRows.last()).not.toBeChecked();
+  await firstFile.check();
+  await expect(visibleRows.first()).toBeChecked();
+  await expect(visibleRows.last()).toBeChecked();
+  await firstProject.uncheck();
+  await expect(firstFile).not.toBeChecked();
+  await expect(secondFile).not.toBeChecked();
+  await all.check();
+  await expect(page.getByText("4 rows selected · 4 replacements")).toBeVisible();
+  await all.uncheck();
+  await expect(review).toBeDisabled();
+
+  await firstFile.check();
+  await visibleRows.last().uncheck();
+  await expect(firstFile).toHaveJSProperty("indeterminate", true);
+  await review.click();
+  let dialog = page.getByRole("dialog", { name: "Review replacements" });
+  await expect(dialog.getByText("Replace 1 match in 1 row across 1 chapter in 1 project.")).toBeVisible();
+  const writes = () => page.evaluate(() => window.__projectsInvokeLog
+    .filter(({ command }) => command === "update_gtms_editor_row_fields_batch").map(({ payload }) => payload.input));
+  expect(await writes()).toEqual([]);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(visibleRows.first()).toBeChecked();
+  await review.click();
+  dialog = page.getByRole("dialog", { name: "Review replacements" });
+  await dialog.getByRole("button", { name: "Replace 1 match", exact: true }).click();
+  await expect(page.getByText("Replaced text in 1 row across 1 chapter.")).toBeVisible();
+  await expect(page.getByText("3 matches in 3 rows")).toBeVisible();
+  expect(await writes()).toEqual([expect.objectContaining({
+    chapterId: "fixture-chapter-0-0",
+    rows: [expect.objectContaining({
+      rowId: "row-1",
+      fields: { en: "Kagyu one", es: "Drukpa en español" },
+      baseFields: { en: "Drukpa one", es: "Drukpa en español" },
+    })],
+  })]);
+});
 
 test.describe("projects page virtualization", () => {
   test("small lists render without virtualization", async ({ page }) => {

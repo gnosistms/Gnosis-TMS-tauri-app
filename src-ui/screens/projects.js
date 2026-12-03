@@ -14,12 +14,25 @@ import {
 import { formatErrorForDisplay } from "../app/error-display.js";
 import { buildProjectSearchSnippetMarkup } from "../app/project-search-highlighting.js";
 import {
+  projectReplaceChapterKey,
+  projectReplaceRowKey,
+  projectReplaceScopedRows,
+} from "../app/project-search-replace-model.js";
+import {
   buildProjectSearchTree,
   projectSearchVisibleResults,
   projectSearchWeakerToggleLabel,
   projectsSearchModeIsActiveForState,
   projectsSearchResultCountLabel,
 } from "../app/project-search-state.js";
+import {
+  buildProjectReplaceExcerptMarkup,
+  renderProjectReplaceCheckbox,
+  renderProjectReplaceFeedback,
+  renderProjectReplaceReviewModal,
+  renderProjectReplaceSelection,
+  renderProjectSearchReplaceTools,
+} from "./project-search-replace.js";
 import { renderProjectCreationModal } from "./project-creation-modal.js";
 import { renderChapterPermanentDeletionModal } from "./chapter-permanent-deletion-modal.js";
 import { renderChapterRenameModal } from "./chapter-rename-modal.js";
@@ -39,6 +52,7 @@ import {
 } from "../app/status-feedback.js";
 import { listProjectRepoFallbackConflictEntries } from "../app/project-repo-sync-shared.js";
 import {
+  canEditProjectFileContent,
   canPermanentlyDeleteProjectFiles,
   canDownloadProjectFiles,
   canManageTeamAiSettings,
@@ -74,13 +88,19 @@ function projectSearchExcerptSourceLabel(source) {
   return "Text";
 }
 
-function renderProjectSearchRow(row, search) {
+function renderProjectSearchRow(row, search, replace) {
+  const key = projectReplaceRowKey(row);
+  const selected = replace?.selectedKeys.has(key) === true;
   return `
-    <article class="project-search-tree__row" data-project-search-row>
-      ${(Array.isArray(row?.excerpts) ? row.excerpts : []).map((excerpt) => {
+    <article class="project-search-tree__row${replace ? " project-search-tree__row--replace" : ""}${selected ? " is-selected" : ""}" data-project-search-row>
+      ${replace ? renderProjectReplaceCheckbox(replace, [row], "row", key, "Select row for replacement") : ""}
+      <div class="project-search-tree__row-body">
+      ${(row.excerpts ?? []).map((excerpt) => {
         const languageCode = typeof excerpt?.languageCode === "string" ? excerpt.languageCode.trim() : "";
         const languageName = excerpt?.languageName ?? languageCode;
-        const snippetMarkup = buildProjectSearchSnippetMarkup(excerpt?.snippet ?? "", search.query ?? "", languageCode, { caseSensitive: search.caseSensitive === true });
+        const snippetMarkup = replace
+          ? buildProjectReplaceExcerptMarkup(excerpt, replace.replaceQuery, selected)
+          : buildProjectSearchSnippetMarkup(excerpt?.snippet ?? "", search.query ?? "", languageCode, { caseSensitive: search.caseSensitive === true });
         return `
           <div class="project-search-tree__excerpt">
             <p class="project-search-tree__excerpt-meta">${escapeHtml(languageName)} · ${escapeHtml(projectSearchExcerptSourceLabel(excerpt?.snippetSource))}</p>
@@ -88,17 +108,19 @@ function renderProjectSearchRow(row, search) {
           </div>
         `;
       }).join("")}
+      </div>
     </article>
   `;
 }
 
-function renderProjectSearchChapter(chapter, search, projectIndex, chapterIndex) {
+function renderProjectSearchChapter(chapter, search, replace, projectIndex, chapterIndex) {
   const expanded = search.expandedChapterIds instanceof Set
     && search.expandedChapterIds.has(chapter.id);
   const panelId = `project-search-chapter-${projectIndex}-${chapterIndex}`;
   return `
     <section class="project-search-tree__chapter">
       <div class="project-search-tree__chapter-header">
+        ${replace ? renderProjectReplaceCheckbox(replace, chapter.rows, "chapter", projectReplaceChapterKey(chapter.rows[0]), `Select all matching rows in ${chapter.title}`) : ""}
         <button
           type="button"
           class="project-search-tree__disclosure project-search-tree__disclosure--chapter"
@@ -117,17 +139,19 @@ function renderProjectSearchChapter(chapter, search, projectIndex, chapterIndex)
           aria-label="${escapeHtml(`Open ${chapter.title} and search for ${search.query ?? ""}`)}"
         >Open</button>
       </div>
-      <div class="project-search-tree__rows" id="${panelId}"${expanded ? "" : " hidden"}>${expanded ? chapter.rows.map((row) => renderProjectSearchRow(row, search)).join("") : ""}</div>
+      <div class="project-search-tree__rows" id="${panelId}"${expanded ? "" : " hidden"}>${expanded ? chapter.rows.map((row) => renderProjectSearchRow(row, search, replace)).join("") : ""}</div>
     </section>
   `;
 }
 
-function renderProjectSearchProject(project, search, projectIndex) {
+function renderProjectSearchProject(project, search, replace, projectIndex) {
   const expanded = search.expandedProjectIds instanceof Set
     && search.expandedProjectIds.has(project.id);
   const panelId = `project-search-project-${projectIndex}`;
   return `
     <section class="card project-search-tree__project">
+      <div class="project-search-tree__project-header">
+        ${replace ? renderProjectReplaceCheckbox(replace, project.chapters.flatMap((chapter) => chapter.rows), "project", project.id, `Select all matching rows in ${project.title}`) : ""}
       <button
         type="button"
         class="project-search-tree__disclosure project-search-tree__disclosure--project"
@@ -139,27 +163,38 @@ function renderProjectSearchProject(project, search, projectIndex) {
         <span>${escapeHtml(project.title)}</span>
         <span class="project-search-tree__count">${escapeHtml(`${project.rowCount} row${project.rowCount === 1 ? "" : "s"}`)}</span>
       </button>
-      <div class="project-search-tree__chapters" id="${panelId}"${expanded ? "" : " hidden"}>${expanded ? project.chapters.map((chapter, chapterIndex) => renderProjectSearchChapter(chapter, search, projectIndex, chapterIndex)).join("") : ""}</div>
+      </div>
+      <div class="project-search-tree__chapters" id="${panelId}"${expanded ? "" : " hidden"}>${expanded ? project.chapters.map((chapter, chapterIndex) => renderProjectSearchChapter(chapter, search, replace, projectIndex, chapterIndex)).join("") : ""}</div>
     </section>
   `;
 }
 
-function renderProjectSearchResults(state) {
+function renderProjectSearchResults(state, replace) {
   const search = state.projectsSearch ?? {};
-  const visibleResults = projectSearchVisibleResults(search);
-  const weakerToggle = Number(search.weakerTotal ?? 0) > 0
+  const visibleResults = replace ? projectReplaceScopedRows(replace) : projectSearchVisibleResults(search);
+  const weakerToggle = !replace && Number(search.weakerTotal ?? 0) > 0
     ? `<div class="project-search-results__more">
         <button type="button" class="text-link" data-action="toggle-project-search-weaker" aria-expanded="${search.includeWeakerMatches === true}">${escapeHtml(projectSearchWeakerToggleLabel(search))}</button>
       </div>`
     : "";
+  const matchCount = replace
+    ? visibleResults.reduce((sum, row) => sum + row.excerpts.reduce((count, excerpt) => count + excerpt.matches.length, 0), 0)
+    : 0;
+  let countLabel = projectsSearchResultCountLabel(search);
+  if (replace) {
+    countLabel = replace.status === "ready"
+      ? `${matchCount} ${matchCount === 1 ? "match" : "matches"} in ${visibleResults.length} ${visibleResults.length === 1 ? "row" : "rows"}${search.totalCapped ? " shown" : ""}`
+      : "";
+  }
   const header = `
     <div class="project-search-results__toolbar">
       <div class="project-search-results__summary">
         <h2 class="project-search-results__title">Search results</h2>
-        <p class="project-search-results__count">${escapeHtml(projectsSearchResultCountLabel(search))}</p>
+        <p class="project-search-results__count" aria-live="polite">${escapeHtml(countLabel)}</p>
       </div>
       ${secondaryButton("Clear", "clear-project-search", { className: "project-search-results__clear-button" })}
     </div>
+    ${replace ? renderProjectReplaceFeedback(replace) : ""}
   `;
 
   if (search.status === "searching") {
@@ -200,6 +235,15 @@ function renderProjectSearchResults(state) {
     );
   }
 
+  if (replace && replace.status !== "ready") {
+    const failed = replace.status === "error";
+    return header + renderStateCard({
+      title: failed ? "Could not prepare replacements." : "Preparing replacements…",
+      subtitle: failed ? replace.error : "",
+      tone: failed ? "error" : "",
+    }) + (failed ? secondaryButton("Try again", "retry-project-replace-preview") : "");
+  }
+
   if (visibleResults.length === 0) {
     return (
       header +
@@ -214,8 +258,9 @@ function renderProjectSearchResults(state) {
   const tree = buildProjectSearchTree(visibleResults);
   return `
     ${header}
+    ${replace ? renderProjectReplaceSelection(replace, visibleResults) : ""}
     <section class="project-search-tree">
-      ${tree.map((project, projectIndex) => renderProjectSearchProject(project, search, projectIndex)).join("")}
+      ${tree.map((project, projectIndex) => renderProjectSearchProject(project, search, replace, projectIndex)).join("")}
     </section>
     ${weakerToggle}
   `;
@@ -398,6 +443,8 @@ export function renderProjectsScreen(state, options = {}) {
       : "";
   const projectsSyncBadgeText = getScopedSyncBadgeText("projects");
   const searchModeActive = projectsSearchModeIsActiveForState(state);
+  const canReplace = Number.isFinite(selectedTeam?.installationId) && canEditProjectFileContent(selectedTeam);
+  const replace = canReplace && state.projectsSearch?.replace?.enabled ? state.projectsSearch.replace : null;
   const recoveryMarkup = recoveryMessage
     ? `
       <div class="message-box message-box--warning">
@@ -455,7 +502,7 @@ export function renderProjectsScreen(state, options = {}) {
       ${renderProjectRepoConflictRecovery(state, selectedTeam)}
       ${recoveryMarkup}
       ${glossaryWarningMarkup}
-      ${searchModeActive ? renderProjectSearchResults(state) : projectsBody}
+      ${searchModeActive ? renderProjectSearchResults(state, replace) : projectsBody}
       ${searchModeActive ? "" : renderDeletedProjectsSection(state)}
     </section>
   `;
@@ -483,6 +530,7 @@ export function renderProjectsScreen(state, options = {}) {
       "aria-label": "Search all project files",
     },
   });
+  const searchTools = canReplace ? renderProjectSearchReplaceTools(searchField, replace) : searchField;
 
   return (
     pageShell({
@@ -497,7 +545,9 @@ export function renderProjectsScreen(state, options = {}) {
         disableWhileSpinning: false,
       }),
       navButtons: buildSectionNav("projects", { includeAiSettings: canManageAiSettings }),
-      leftTools: searchField,
+      headerClass: replace ? "page-header--project-replace" : "",
+      leftTools: replace ? "" : searchTools,
+      headerBody: replace ? searchTools : "",
       tools: [
         canCreateProjects
           ? primaryButton("+ New Project", "open-new-project", { disabled: offlineMode || mutatingWriteActionsDisabled })
@@ -524,6 +574,7 @@ export function renderProjectsScreen(state, options = {}) {
     renderProjectImportModal(state) +
     renderProjectAddTranslationModal(state) +
     renderEditorExportModal(state, options) +
-    renderEditorWordPressExportSuccessModal(state)
+    renderEditorWordPressExportSuccessModal(state) +
+    renderProjectReplaceReviewModal(replace)
   );
 }

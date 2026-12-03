@@ -987,6 +987,9 @@ function renderWithOptionsImpl(options = {}) {
     buildListState: buildProjectsScreenListState,
     renderItemsRange: renderProjectsListItemsRange,
   });
+  for (const checkbox of app.querySelectorAll("[data-project-replace-mixed]")) {
+    checkbox.indeterminate = true;
+  }
   const restoredPendingLocation = restorePendingEditorLocation(state);
   let restoredAnchor = false;
   if (!restoredPendingLocation && translateAnchor?.rowId) {

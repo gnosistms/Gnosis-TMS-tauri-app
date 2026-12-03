@@ -27,6 +27,12 @@ import {
 } from "./project-flow.js";
 import { updateProjectSearchQuery } from "./project-search-flow.js";
 import {
+  selectProjectReplaceRows,
+  toggleProjectSearchReplace,
+  updateProjectReplaceLanguage,
+  updateProjectReplaceText,
+} from "./project-search-replace-flow.js";
+import {
   selectEditorExportLanguage,
   selectEditorExportPaperSize,
   toggleEditorExportFootnoteLinks,
@@ -226,7 +232,33 @@ function handleProjectSearchInput(event, render) {
     return false;
   }
 
-  updateProjectSearchQuery(render, input.value);
+  if (input.value !== state.projectsSearch.query) {
+    updateProjectSearchQuery(render, input.value);
+  }
+  return true;
+}
+
+function handleProjectSearchReplaceInput(event, render) {
+  const input = event.target.closest("[data-project-replace-input]");
+  if (input) {
+    if (event.type === "input") updateProjectReplaceText(render, input.value);
+    return true;
+  }
+  if (event.type !== "change") return false;
+
+  const toggle = event.target.closest("[data-project-replace-toggle]");
+  if (toggle) {
+    toggleProjectSearchReplace(render, toggle.checked);
+    return true;
+  }
+  const language = event.target.closest("[data-project-replace-language]");
+  if (language) {
+    updateProjectReplaceLanguage(render, language.value);
+    return true;
+  }
+  const selection = event.target.closest("[data-project-replace-select]");
+  if (!selection) return false;
+  selectProjectReplaceRows(render, selection.dataset.projectReplaceSelect, selection.value, selection.checked);
   return true;
 }
 
@@ -1297,6 +1329,7 @@ const inputHandlers = [
   handleTeamPermanentDeleteInput,
   handleProjectRenameInput,
   handleProjectSearchInput,
+  handleProjectSearchReplaceInput,
   handleChapterRenameInput,
   handleChapterPermanentDeleteInput,
   handleInviteUserInput,

@@ -33,6 +33,9 @@ const SUPPORTED_FOCUSED_INPUT_SELECTORS = [
   "[data-project-import-link-input]",
   "[data-project-import-paste-textarea]",
   "[data-project-search-input]",
+  "[data-project-replace-toggle]",
+  "[data-project-replace-input]",
+  "[data-project-replace-language]",
   "[data-editor-search-input]",
   "[data-preview-search-input]",
   "[data-editor-replace-input]",
@@ -64,6 +67,10 @@ function focusSnapshotSelector(activeElement) {
 
   if (activeElement instanceof HTMLInputElement && activeElement.matches("[data-editor-replace-row-select]")) {
     return `[data-editor-replace-row-select][data-row-id="${activeElement.dataset.rowId}"]`;
+  }
+
+  if (activeElement instanceof HTMLInputElement && activeElement.matches("[data-project-replace-select]")) {
+    return `[data-project-replace-select="${activeElement.dataset.projectReplaceSelect}"][value="${CSS.escape(activeElement.value)}"]`;
   }
 
   if (activeElement instanceof HTMLSelectElement && activeElement.matches("[data-chapter-glossary-select]")) {
