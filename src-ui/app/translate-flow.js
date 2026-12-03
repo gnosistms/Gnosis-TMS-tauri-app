@@ -1405,8 +1405,8 @@ export function updateEditorSearchFilterQuery(render, nextValue) {
   updateEditorSearchFilterQueryFlow(render, nextValue);
 }
 
-export function applyProjectSearchToEditor(render, nextValue) {
-  applyProjectSearchToEditorFlow(render, nextValue);
+export function applyProjectSearchToEditor(render, nextValue, options) {
+  applyProjectSearchToEditorFlow(render, nextValue, options);
 }
 
 export function updateEditorRowFilterMode(render, nextValue) {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+globalThis.HTMLElement = class {};
 globalThis.document = {
   querySelector() {
     return null;
@@ -71,7 +72,7 @@ const {
   toggleProjectSearchWeakerMatches,
   updateProjectSearchQuery,
 } = await import("./project-search-flow.js");
-const { createProjectsSearchState, state } = await import("./state.js");
+const { createEditorChapterState, createProjectsSearchState, state } = await import("./state.js");
 
 test("project search expansion toggles preserve the other tree level", () => {
   const previousSearch = state.projectsSearch;
@@ -238,8 +239,9 @@ test("a failed stale-index refresh preserves usable search results", async () =>
   }
 });
 
-test("chapter search transfer only runs after navigation succeeds", async () => {
+test("chapter search transfers the query and case setting only after navigation succeeds", async () => {
   const previousSearch = state.projectsSearch;
+  const previousEditorChapter = state.editorChapter;
   try {
     state.projectsSearch = {
       ...createProjectsSearchState(),
@@ -247,22 +249,28 @@ test("chapter search transfer only runs after navigation succeeds", async () => 
       caseSensitive: true,
       results: [{ chapterId: "chapter-1" }],
     };
-    const appliedQueries = [];
+    const existingChapter = { ...createEditorChapterState(), chapterId: "other-chapter" };
+    state.editorChapter = existingChapter;
 
     const failed = await openProjectSearchChapter(() => {}, "chapter-1", {
       openTranslateChapter: async () => false,
-      applyProjectSearchToEditor: (_render, query, options) => appliedQueries.push({ query, ...options }),
     });
+    assert.equal(failed, false);
+    assert.equal(state.editorChapter, existingChapter);
+
     const opened = await openProjectSearchChapter(() => {}, "chapter-1", {
-      openTranslateChapter: async () => true,
-      applyProjectSearchToEditor: (_render, query, options) => appliedQueries.push({ query, ...options }),
+      openTranslateChapter: async (_render, chapterId) => {
+        state.editorChapter = { ...createEditorChapterState(), chapterId };
+        return true;
+      },
     });
 
-    assert.equal(failed, false);
     assert.equal(opened, true);
-    assert.deepEqual(appliedQueries, [{ query: "Raw Query", caseSensitive: true }]);
+    assert.equal(state.editorChapter.filters.searchQuery, "Raw Query");
+    assert.equal(state.editorChapter.filters.caseSensitive, true);
   } finally {
     state.projectsSearch = previousSearch;
+    state.editorChapter = previousEditorChapter;
   }
 });
 
