@@ -1,6 +1,7 @@
 import { selectedProjectsTeam } from "./project-chapter-flow.js";
+import { loadProjectSearchReplacePreview } from "./project-search-replace-flow.js";
 import { invoke } from "./runtime.js";
-import { createProjectsSearchState, state } from "./state.js";
+import { createProjectSearchReplaceState, createProjectsSearchState, state } from "./state.js";
 import {
   applyProjectSearchToEditor,
   openTranslateChapter,
@@ -128,7 +129,11 @@ async function runProjectSearch(render, query, searchVersion, caseSensitive) {
           ? response.minimumQueryLength
           : MIN_PROJECT_SEARCH_QUERY_LENGTH,
     };
-    render();
+    if (state.projectsSearch.replace?.enabled && state.projectsSearch.status === "ready") {
+      void loadProjectSearchReplacePreview(render);
+    } else {
+      render();
+    }
 
     if (response?.indexStatus === "stale") {
       void refreshProjectSearchIndex(render, selectedTeam.id).catch(() => {
@@ -209,17 +214,20 @@ export function refreshProjectSearchIndex(render, teamId = state.selectedTeamId)
   return refreshPromise;
 }
 
-export function updateProjectSearchQuery(render, query) {
+export function updateProjectSearchQuery(render, query, { preserveReplaceOutcome = false } = {}) {
   const caseSensitive = state.projectsSearch?.caseSensitive === true;
+  const previousReplace = state.projectsSearch?.replace ?? createProjectSearchReplaceState();
+  if (previousReplace.review?.status === "saving") return;
   clearPendingProjectSearchTimeout();
   activeProjectSearchVersion += 1;
 
-  state.projectsSearch = {
-    ...state.projectsSearch,
-    query,
-    error: "",
+  const replace = {
+    ...createProjectSearchReplaceState(),
+    enabled: previousReplace.enabled,
+    replaceQuery: previousReplace.replaceQuery,
+    languageCode: previousReplace.languageCode,
+    outcome: preserveReplaceOutcome ? previousReplace.outcome : null,
   };
-
   const normalizedQuery = String(query ?? "").trim();
   if (!normalizedQuery) {
     setProjectSearchIdle("", caseSensitive);
@@ -235,6 +243,7 @@ export function updateProjectSearchQuery(render, query) {
       status: "too-short",
       queryTooShort: true,
       minimumQueryLength: MIN_PROJECT_SEARCH_QUERY_LENGTH,
+      replace,
     };
     render();
     return;
@@ -246,6 +255,11 @@ export function updateProjectSearchQuery(render, query) {
     query,
     status: "searching",
     requestId: activeProjectSearchVersion,
+    replace,
+    ...(preserveReplaceOutcome ? {
+      expandedProjectIds: state.projectsSearch.expandedProjectIds,
+      expandedChapterIds: state.projectsSearch.expandedChapterIds,
+    } : {}),
   };
   render();
 
@@ -257,6 +271,7 @@ export function updateProjectSearchQuery(render, query) {
 }
 
 export function toggleProjectSearchCaseSensitive(render) {
+  if (state.projectsSearch.replace?.review?.status === "saving") return;
   state.projectsSearch = {
     ...state.projectsSearch,
     caseSensitive: state.projectsSearch?.caseSensitive !== true,
@@ -265,6 +280,7 @@ export function toggleProjectSearchCaseSensitive(render) {
 }
 
 export function clearProjectSearch(render) {
+  if (state.projectsSearch.replace?.review?.status === "saving") return;
   clearPendingProjectSearchTimeout();
   activeProjectSearchVersion += 1;
   setProjectSearchIdle("", state.projectsSearch?.caseSensitive === true);

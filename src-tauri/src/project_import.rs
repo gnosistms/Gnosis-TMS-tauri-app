@@ -114,7 +114,8 @@ use self::{
         list_local_gtms_project_files_sync, list_project_transfer_statuses,
         load_gtms_chapter_editor_data_sync, load_gtms_editor_changed_after_my_edit_sync,
         load_gtms_editor_field_history_sync, load_gtms_editor_row_sync,
-        merge_gtms_editor_rows_sync, permanently_delete_gtms_editor_row_sync,
+        load_project_replace_rows_sync, merge_gtms_editor_rows_sync,
+        permanently_delete_gtms_editor_row_sync,
         preflight_aligned_translation_to_gtms_chapter_sync, purge_local_gtms_project_repo_sync,
         remove_gtms_editor_language_image_sync, restore_gtms_editor_field_from_history_sync,
         reverse_gtms_editor_batch_replace_commit_sync, save_gtms_editor_language_image_url_sync,
@@ -139,10 +140,11 @@ use self::{
         ListLocalProjectFilesInput, LoadChapterEditorInput, LoadChapterEditorResponse,
         LoadEditorChangedAfterMyEditInput, LoadEditorChangedAfterMyEditResponse,
         LoadEditorFieldHistoryInput, LoadEditorFieldHistoryResponse, LoadEditorRowInput,
-        LoadEditorRowResponse, LocalProjectFilesResponse, MergeEditorRowsInput,
-        MergeEditorRowsResponse, PdfChapterExportInput, PdfFontInspection, PdfFontInspectionInput,
-        ProjectTransferInput, ProjectTransferStatus, ProjectTransferStatusInput,
-        PurgeLocalProjectRepoInput, RemoveEditorLanguageImageInput, RestoreEditorFieldHistoryInput,
+        LoadEditorRowResponse, LoadProjectReplaceRowsInput, LocalProjectFilesResponse,
+        MergeEditorRowsInput, MergeEditorRowsResponse, PdfChapterExportInput, PdfFontInspection,
+        PdfFontInspectionInput, ProjectReplaceChapterRows, ProjectTransferInput,
+        ProjectTransferStatus, ProjectTransferStatusInput, PurgeLocalProjectRepoInput,
+        RemoveEditorLanguageImageInput, RestoreEditorFieldHistoryInput,
         RestoreEditorFieldHistoryResponse, ReverseEditorBatchReplaceCommitInput,
         ReverseEditorBatchReplaceCommitResponse, SaveEditorLanguageImageResponse,
         SaveEditorLanguageImageUrlInput, SaveEditorRowWithConcurrencyResponse,
@@ -679,6 +681,16 @@ pub(crate) async fn load_gtms_editor_row(
     tauri::async_runtime::spawn_blocking(move || load_gtms_editor_row_sync(&app, input))
         .await
         .map_err(|error| format!("The row reload worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn load_project_replace_rows(
+    app: AppHandle,
+    input: LoadProjectReplaceRowsInput,
+) -> Result<Vec<ProjectReplaceChapterRows>, String> {
+    tauri::async_runtime::spawn_blocking(move || load_project_replace_rows_sync(&app, input))
+        .await
+        .map_err(|error| format!("The replacement preview worker failed: {error}"))
 }
 
 #[tauri::command]

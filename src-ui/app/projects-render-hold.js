@@ -1,5 +1,5 @@
 // Defers full re-renders while the user is engaged with a protected select on
-// the projects page: a chapter status/glossary pill or a project-transfer field.
+// the projects page: chapter fields, replacement language, and project transfer.
 //
 // A native <select> whose element is replaced closes its open popup, so any
 // render that lands while the user is choosing — write status badges, the
@@ -18,6 +18,7 @@ const HOLD_SELECT_SELECTOR =
   [
     "[data-chapter-status-select]",
     "[data-chapter-glossary-select]",
+    "[data-project-replace-language]",
     "[data-project-transfer-team-select]",
     "[data-project-transfer-glossary-select]",
   ].join(", ");

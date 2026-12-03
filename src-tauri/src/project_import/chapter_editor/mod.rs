@@ -59,6 +59,7 @@ mod images;
 mod list_style;
 mod media_kind;
 mod pdf_export;
+mod project_replace;
 mod project_transfer;
 mod row_fields;
 mod row_merge;
@@ -134,6 +135,9 @@ pub(crate) use self::pdf_export::{
     inspect_gtms_chapter_pdf_fonts, start_gtms_chapter_pdf_export, start_project_book_page_preview,
     start_project_book_preview_fonts, BookPagePreviewInput, BookPreviewFontsInput,
     PdfChapterExportInput, PdfFontInspection, PdfFontInspectionInput,
+};
+pub(super) use self::project_replace::{
+    load_project_replace_rows_sync, LoadProjectReplaceRowsInput, ProjectReplaceChapterRows,
 };
 pub(crate) use self::project_transfer::{
     acknowledge_project_transfer_status, get_project_transfer_status,

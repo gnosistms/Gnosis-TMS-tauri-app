@@ -13,6 +13,12 @@ import {
   toggleProjectSearchWeakerMatches,
 } from "../project-search-flow.js";
 import {
+  cancelProjectReplaceReview,
+  confirmProjectReplaceReview,
+  loadProjectSearchReplacePreview,
+  openProjectReplaceReview,
+} from "../project-search-replace-flow.js";
+import {
   cancelProjectCreation,
   cancelProjectPermanentDeletion,
   cancelProjectRename,
@@ -257,6 +263,10 @@ export function createProjectActions(render) {
     "cancel-chapter-rename": () => cancelChapterRename(render),
     "toggle-project-search-case-sensitive": () => toggleProjectSearchCaseSensitive(render),
     "clear-project-search": () => clearProjectSearch(render),
+    "review-project-replace": () => openProjectReplaceReview(render),
+    "cancel-project-replace": () => cancelProjectReplaceReview(render),
+    "confirm-project-replace": () => confirmProjectReplaceReview(render),
+    "retry-project-replace-preview": () => loadProjectSearchReplacePreview(render),
     "toggle-project-search-weaker": () => toggleProjectSearchWeakerMatches(render),
     "cancel-project-import": () => cancelProjectImportModal(render),
     "cancel-project-add-translation": () => cancelProjectAddTranslation(render),

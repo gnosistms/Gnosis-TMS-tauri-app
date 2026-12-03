@@ -1085,6 +1085,7 @@ mod tests {
 struct BatchChapterContext {
     repo_path: PathBuf,
     chapter_path: PathBuf,
+    lifecycle: StoredLifecycleState,
     languages: Vec<ChapterLanguage>,
     word_counts: BTreeMap<String, usize>,
 }
@@ -1116,6 +1117,7 @@ fn load_batch_chapter_context_from_repo(
     Ok(BatchChapterContext {
         repo_path,
         chapter_path,
+        lifecycle: chapter_file.lifecycle,
         languages,
         word_counts,
     })
@@ -1261,9 +1263,13 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
     let BatchChapterContext {
         repo_path,
         chapter_path,
+        lifecycle,
         languages,
         mut word_counts,
     } = load_batch_chapter_context_from_repo(app, repo_path, &input.chapter_id)?;
+    if input.operation.trim() == "editor-replace" && lifecycle.state != "active" {
+        return Err("This chapter became read only before saving.".into());
+    }
 
     let mut rows_by_id = BTreeMap::new();
     for row in input.rows {
@@ -1757,6 +1763,7 @@ pub(crate) fn apply_gtms_editor_ai_review_results_batch_sync(
         chapter_path,
         languages,
         mut word_counts,
+        ..
     } = load_batch_chapter_context(
         app,
         input.installation_id,
