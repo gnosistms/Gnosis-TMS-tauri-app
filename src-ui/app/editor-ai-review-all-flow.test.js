@@ -29,6 +29,7 @@ globalThis.window = {
 
 const {
   confirmEditorAiReviewAll,
+  continueEditorAiReviewAllPreflight,
   editorAiReviewAllTestApi,
   openEditorAiReviewAllModal,
   updateEditorAiReviewAllMode,
@@ -78,6 +79,14 @@ test("AI Review All work skips reviewed, empty, and deleted translations", () =>
     editorAiReviewAllTestApi.buildEditorAiReviewAllWork(chapterState),
     [
       { rowId: "row-1", languageCode: "vi" },
+      { rowId: "row-5", languageCode: "vi" },
+    ],
+  );
+  assert.deepEqual(
+    editorAiReviewAllTestApi.buildEditorAiReviewAllWork(chapterState, "grammar", true),
+    [
+      { rowId: "row-1", languageCode: "vi" },
+      { rowId: "row-2", languageCode: "vi" },
       { rowId: "row-5", languageCode: "vi" },
     ],
   );
@@ -242,7 +251,7 @@ test("AI Review All rejects missing, reordered, unknown, and duplicate markers",
   }
 });
 
-test("AI Review All opens preflight when reviewed translations exist", () => {
+test("AI Review All opens preflight and carries the selected row scope to configuration", () => {
   resetSessionState();
   state.editorChapter = chapter();
 
@@ -253,6 +262,17 @@ test("AI Review All opens preflight when reviewed translations exist", () => {
   assert.equal(state.editorChapter.aiReviewAllModal.languageCode, "vi");
   assert.equal(state.editorChapter.aiReviewAllModal.reviewedCount, 1);
   assert.equal(state.editorChapter.aiReviewAllModal.totalTranslationCount, 3);
+
+  continueEditorAiReviewAllPreflight(() => {}, true);
+  assert.equal(state.editorChapter.aiReviewAllModal.step, "configure");
+  assert.equal(state.editorChapter.aiReviewAllModal.includeReviewed, true);
+  assert.equal(state.editorChapter.aiReviewAllModal.totalCount, 3);
+
+  openEditorAiReviewAllModal(() => {});
+  continueEditorAiReviewAllPreflight(() => {}, false);
+  assert.equal(state.editorChapter.aiReviewAllModal.step, "configure");
+  assert.equal(state.editorChapter.aiReviewAllModal.includeReviewed, false);
+  assert.equal(state.editorChapter.aiReviewAllModal.totalCount, 2);
 });
 
 test("AI Review All mode update is exclusive and normalizes unknown values", () => {
@@ -704,6 +724,69 @@ function applyBatchPayload(input) {
   };
 }
 
+for (const reviewMode of ["grammar", "clarity", "meaning-comments", "meaning"]) {
+  test(`Review all rows includes reviewed rows in the ${reviewMode} batch and fallback saves`, async () => {
+    resetSessionState();
+    setupReviewRunProjectContext();
+    state.editorChapter = reviewBatchChapter();
+    const [unreviewed, reviewedInBatch, reviewedInFallback] = state.editorChapter.rows;
+    unreviewed.aiClarityFingerprints = { vi: editorAiReviewContentFingerprint(unreviewed, "vi") };
+    for (const reviewed of [reviewedInBatch, reviewedInFallback]) {
+      reviewed.fieldStates.vi = { reviewed: true, pleaseCheck: false };
+      reviewed.persistedFieldStates.vi = { ...reviewed.fieldStates.vi };
+    }
+
+    const render = () => {};
+    openEditorAiReviewAllModal(render);
+    continueEditorAiReviewAllPreflight(render, true);
+    updateEditorAiReviewAllMode(render, reviewMode);
+
+    const finding = { reviewed: false, suggestedText: "Correction", comment: "Needs attention" };
+    const batchRequests = [];
+    const singleRequests = [];
+    const saves = [];
+    invokeHandler = async (command, args) => {
+      if (command === "run_ai_review") {
+        singleRequests.push(args.request);
+        return finding;
+      }
+      if (command === "apply_gtms_editor_ai_review_result") {
+        saves.push(args.input);
+        return applyBatchPayload({ languageCode: args.input.languageCode, rows: [args.input] }).rows[0];
+      }
+      return null;
+    };
+
+    await confirmEditorAiReviewAll(render, reviewBatchOperations({
+      runAiReviewBatch: async (request) => {
+        batchRequests.push(request);
+        return {
+          rows: [
+            { rowId: unreviewed.rowId, reviewed: true },
+            { rowId: reviewedInBatch.rowId, ...finding },
+          ],
+        };
+      },
+      applyAiReviewResultsBatch: async (input) => {
+        saves.push(...input.rows);
+        return applyBatchPayload(input);
+      },
+    }));
+
+    assert.equal(batchRequests.length, 1);
+    assert.equal(batchRequests[0].reviewMode, reviewMode);
+    assert.deepEqual(batchRequests[0].rows.map(({ rowId }) => rowId), ["row-a", "row-b", "row-c"]);
+    assert.deepEqual(singleRequests.map(({ text }) => text), [reviewedInFallback.fields.vi]);
+    assert.deepEqual(
+      saves.filter(({ pleaseCheck }) => pleaseCheck).map(({ rowId, reviewed }) => [rowId, reviewed]),
+      [["row-b", false], ["row-c", false]],
+    );
+    assert.equal(state.editorChapter.aiReviewAllModal.step, "filter-enabled");
+    assert.equal(state.editorChapter.aiReviewAllModal.includeReviewed, true);
+    assert.equal(state.editorChapter.aiReviewAllModal.completedCount, 3);
+  });
+}
+
 test("AI Review All mode update accepts the clarity check", () => {
   resetSessionState();
   state.editorChapter = clarityChapter([]);
@@ -889,6 +972,10 @@ test("meaning comments skip an entirely translator-added row before provider set
   assert.equal(providerChecks, 0);
   assert.equal(state.editorChapter.aiReviewAllModal.totalCount, 0);
   assert.match(state.editorChapter.aiReviewAllModal.error, /source text to compare/);
+  assert.deepEqual(
+    editorAiReviewAllTestApi.buildEditorAiReviewAllWork(state.editorChapter, "meaning-comments", true),
+    [],
+  );
   assert.equal(editorAiReviewAllTestApi.buildEditorAiReviewAllWork(state.editorChapter, "meaning").length, 1);
 });
 

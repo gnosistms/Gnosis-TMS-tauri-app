@@ -62,6 +62,13 @@ test("filter-enabled modal shows the finished copy with the reviewed count on su
   assert.match(html, /AI Review is finished/);
   assert.match(html, /42 of 42<\/strong> unreviewed translations were reviewed/);
   assert.doesNotMatch(html, /AI Review stopped/);
+
+  const allRows = renderEditorAiReviewAllModal(stateWithModal({
+    includeReviewed: true,
+    completedCount: 1,
+    totalCount: 2,
+  }));
+  assert.match(allRows, /1 of 2<\/strong> translations was reviewed/);
 });
 
 test("filter-enabled modal omits the count line without run totals", () => {

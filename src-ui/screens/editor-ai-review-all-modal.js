@@ -1,4 +1,4 @@
-import { escapeHtml, loadingPrimaryButton, secondaryButton } from "../lib/ui.js";
+import { escapeHtml, loadingPrimaryButton, primaryButton, secondaryButton } from "../lib/ui.js";
 import { formatErrorForDisplay } from "../app/error-display.js";
 import {
   EDITOR_AI_REVIEW_MODE_CLARITY,
@@ -57,27 +57,31 @@ function renderPreflightModal(modal) {
     0,
     Number.parseInt(String(modal?.totalTranslationCount ?? 0), 10) || 0,
   );
-  const skippedLabel = reviewedCount === 1 ? "translation is" : "translations are";
+  const reviewedLabel = reviewedCount === 1 ? "translation is" : "translations are";
   const totalLabel = totalTranslationCount === 1 ? "translation" : "translations";
+  const hasUnreviewedRows = reviewedCount < totalTranslationCount;
   return `
     <div class="modal-backdrop">
-      <section class="card modal-card modal-card--compact modal-card--ai-translate-all" role="dialog" aria-modal="true" aria-labelledby="editor-ai-review-preflight-modal-title" data-modal-dialog="editor-ai-review:preflight" tabindex="-1">
+      <section class="card modal-card modal-card--compact" role="dialog" aria-modal="true" aria-labelledby="editor-ai-review-preflight-modal-title" data-modal-dialog="editor-ai-review:preflight" tabindex="-1">
         <div class="card__body modal-card__body ai-translate-all-modal">
           <p class="card__eyebrow">AI REVIEW</p>
           <h2 class="modal__title" id="editor-ai-review-preflight-modal-title">Some translations are already reviewed</h2>
-          <p class="modal__supporting">${escapeHtml(String(reviewedCount))} ${escapeHtml(skippedLabel)} already marked reviewed out of ${escapeHtml(String(totalTranslationCount))} non-empty target language ${escapeHtml(totalLabel)}. AI Review will skip reviewed translations.</p>
-          <p class="modal__supporting">If you want to review all of the translations, cancel this review, remove the "reviewed" mark from all the translations, and then restart the AI review. There's a button to remove the reviewed mark from all translations on the right side of the Gnosis TMS toolbar.</p>
+          <p class="modal__supporting">${escapeHtml(String(reviewedCount))} ${escapeHtml(reviewedLabel)} already marked reviewed out of ${escapeHtml(String(totalTranslationCount))} non-empty target language ${escapeHtml(totalLabel)}.</p>
           ${renderError(modal)}
-          <div class="modal__actions">
+          <footer class="modal__actions ai-review-preflight__actions">
             ${secondaryButton("Cancel", "cancel-editor-ai-review-all", { modalCancel: true })}
-            ${loadingPrimaryButton({
-              label: "Continue",
-              loadingLabel: "Continue",
-              action: "continue-editor-ai-review-all",
-              isLoading: false,
-              modalDefault: true,
-            })}
-          </div>
+            <div class="modal__actions ai-review-preflight__scope-actions" role="group" aria-label="Review scope">
+              ${secondaryButton("Review unreviewed rows", "continue-editor-ai-review-all:unreviewed", {
+                disabled: !hasUnreviewedRows,
+                modalDefault: hasUnreviewedRows,
+                modalInitialFocus: hasUnreviewedRows,
+              })}
+              ${primaryButton("Review all rows", "continue-editor-ai-review-all:all", {
+                modalDefault: !hasUnreviewedRows,
+                modalInitialFocus: !hasUnreviewedRows,
+              })}
+            </div>
+          </footer>
         </div>
       </section>
     </div>
@@ -100,9 +104,10 @@ function renderConfigureModal(state, modal) {
       isLoading: modal.status === "loading",
       modalDefault: true,
     });
+  const targetTranslations = modal.includeReviewed ? "all translations" : "unreviewed translations";
   const supportingMarkup = offlineMode
     ? '<p class="modal__supporting">AI actions are unavailable offline.</p>'
-    : '<p class="modal__supporting">Choose how AI should review every unreviewed translation in the selected target language.</p>';
+    : `<p class="modal__supporting">Choose how AI should review ${targetTranslations} in the selected target language.</p>`;
 
   return `
     <div class="modal-backdrop">
@@ -165,8 +170,9 @@ function renderReviewingModal(state, modal) {
 function renderFilterEnabledModal(modal) {
   const completedCount = Number(modal?.completedCount) || 0;
   const totalCount = Number(modal?.totalCount) || 0;
+  const translation = modal.includeReviewed ? "translation" : "unreviewed translation";
   const progressLine = totalCount > 0
-    ? `<p class="modal__supporting"><strong>${completedCount} of ${totalCount}</strong> unreviewed translation${totalCount === 1 ? "" : "s"} ${completedCount === 1 ? "was" : "were"} reviewed in this run.</p>`
+    ? `<p class="modal__supporting"><strong>${completedCount} of ${totalCount}</strong> ${translation}${totalCount === 1 ? "" : "s"} ${completedCount === 1 ? "was" : "were"} reviewed in this run.</p>`
     : "";
 
   const reviewMode = normalizeEditorAiReviewMode(modal?.reviewMode);
@@ -186,7 +192,7 @@ function renderFilterEnabledModal(modal) {
           <h2 class="modal__title" id="editor-ai-review-stopped-modal-title">AI Review stopped</h2>
           ${renderError(modal)}
           ${progressLine}
-          <p class="modal__supporting">Rows the AI already reviewed are marked with the red &quot;please check&quot; (?) status, and the Please check filter is enabled so you can find them. Run AI Review again to continue &mdash; it only reviews rows without the &quot;mark reviewed&quot; [&#10003;] mark, so finished rows are not reviewed twice.</p>
+          <p class="modal__supporting">The Please check filter shows translations that need attention. Run AI Review again to continue. Choose <strong>Review unreviewed rows</strong> when prompted to skip translations marked reviewed.</p>
           <div class="modal__actions">
             ${loadingPrimaryButton({
               label: "Ok",
@@ -216,7 +222,7 @@ function renderFilterEnabledModal(modal) {
             <li>If you like what the AI did, just click the &quot;mark reviewed&quot; [&#10003;] button and then click the [?] button to remove the &quot;please check&quot; status.</li>
             <li>If you don't like the changes, use the history to restore the previous version or edit the text as desired.</li>
           </ul>
-          <p class="modal__supporting">When you're done checking, you can repeat the AI review again. The AI review will only review the text that doesn't have the &quot;mark reviewed&quot; [&#10003;] mark set.</p>
+          <p class="modal__supporting">When you run AI Review again, choose <strong>Review unreviewed rows</strong> when prompted to skip translations marked reviewed.</p>
           <div class="modal__actions">
             ${loadingPrimaryButton({
               label: "Ok",
@@ -254,7 +260,7 @@ function renderCommentReviewFinishedModal(modal, progressLine, reviewMode) {
   if (modal?.error) {
     const stoppedMessage = meaningComments
       ? "Open the Comments tab on flagged translations to read the suggested corrections. Run the check again to continue."
-      : "Translations the AI found difficult to understand are marked with the red &quot;please check&quot; (?) status and have a comment from AI Review, and the Please check filter is enabled so you can find them. Run the check again to continue &mdash; it skips translations it already commented on unless their text has changed.";
+      : "The Please check filter shows translations the AI flagged. Open the Comments tab to read the AI's explanation. Run the check again to continue.";
     return `
     <div class="modal-backdrop">
       <section class="card modal-card modal-card--compact modal-card--ai-translate-all" role="dialog" aria-modal="true" aria-labelledby="editor-ai-review-stopped-modal-title" data-modal-dialog="editor-ai-review:stopped" tabindex="-1">
@@ -309,7 +315,7 @@ function renderCommentReviewFinishedModal(modal, progressLine, reviewMode) {
             ${meaningComments ? "" : "<li>Open the comments for each translation to read the AI's explanation.</li>"}
             <li>When you're done with a translation, click the [?] button to remove the &quot;please check&quot; status. You can delete the AI's comment too.</li>
           </ul>
-          ${meaningComments ? "" : '<p class="modal__supporting">If you run this check again, it skips translations it already commented on unless their text has changed.</p>'}
+          ${meaningComments ? "" : '<p class="modal__supporting">When you review unreviewed rows again, AI Review skips translations it already commented on unless their text has changed.</p>'}
           <div class="modal__actions">
             ${okButton}
           </div>

@@ -64,19 +64,28 @@ import { invokeEditorWriteCommand } from "./editor-write-permission.js";
 
 let activeReviewAllRunId = 0;
 
-function reviewableTranslationRows(chapterState, languageCode = selectedEditorReviewTargetLanguageCode(chapterState), reviewMode = "grammar") {
+function isRowInReviewScope(row, languageCode, includeReviewed) {
+  return Boolean(row?.rowId)
+    && row.lifecycleState !== "deleted"
+    && (includeReviewed || row.fieldStates?.[languageCode]?.reviewed !== true);
+}
+
+function reviewableTranslationRows(
+  chapterState,
+  languageCode = selectedEditorReviewTargetLanguageCode(chapterState),
+  reviewMode = "grammar",
+  includeReviewed = true,
+) {
   const code = String(languageCode ?? "").trim();
   if (!code || !Array.isArray(chapterState?.rows)) return [];
   const sourceCode = selectedEditorReviewSourceLanguageCode(chapterState);
   return chapterState.rows.filter((row) => {
-    if (!row?.rowId || row.lifecycleState === "deleted") return false;
+    if (!isRowInReviewScope(row, code, includeReviewed)) return false;
     const { latestTranslation, footnotes, imageCaption } = editorAiReviewTargetSections(row, code, reviewMode, sourceCode);
     return latestTranslation.trim() || footnotes.some((note) => note.text.trim()) || imageCaption.trim();
   });
 }
 
-// A clarity check skips rows that already have an AI clarity comment written
-// about their current content.
 function rowHasCurrentClarityComment(row, languageCode) {
   const fingerprint = row?.aiClarityFingerprints?.[languageCode];
   return typeof fingerprint === "string"
@@ -84,13 +93,12 @@ function rowHasCurrentClarityComment(row, languageCode) {
     && fingerprint === editorAiReviewContentFingerprint(row, languageCode);
 }
 
-function buildEditorAiReviewAllWork(chapterState, reviewMode = "grammar") {
+function buildEditorAiReviewAllWork(chapterState, reviewMode = "grammar", includeReviewed = false) {
   const languageCode = selectedEditorReviewTargetLanguageCode(chapterState);
   const mode = normalizeEditorAiReviewMode(reviewMode);
-  const clarity = mode === EDITOR_AI_REVIEW_MODE_CLARITY;
-  return reviewableTranslationRows(chapterState, languageCode, mode)
-    .filter((row) => row.fieldStates?.[languageCode]?.reviewed !== true)
-    .filter((row) => !clarity || !rowHasCurrentClarityComment(row, languageCode))
+  const skipExistingClarityComments = !includeReviewed && mode === EDITOR_AI_REVIEW_MODE_CLARITY;
+  return reviewableTranslationRows(chapterState, languageCode, mode, includeReviewed)
+    .filter((row) => !skipExistingClarityComments || !rowHasCurrentClarityComment(row, languageCode))
     .map((row) => ({ rowId: row.rowId, languageCode }));
 }
 
@@ -109,7 +117,7 @@ function chapterRowPositions(chapterState) {
   return positions;
 }
 
-function buildEditorAiReviewAllCounts(chapterState) {
+function buildEditorAiReviewAllCounts(chapterState, includeReviewed = false) {
   const languageCode = selectedEditorReviewTargetLanguageCode(chapterState);
   const translations = reviewableTranslationRows(chapterState, languageCode);
   const reviewedCount = translations.filter((row) => row.fieldStates?.[languageCode]?.reviewed === true).length;
@@ -117,7 +125,7 @@ function buildEditorAiReviewAllCounts(chapterState) {
     languageCode,
     reviewedCount,
     totalTranslationCount: translations.length,
-    totalCount: translations.length - reviewedCount,
+    totalCount: includeReviewed ? translations.length : translations.length - reviewedCount,
   };
 }
 
@@ -313,6 +321,7 @@ function enablePleaseCheckFilterAndShowModal(error = "", progress = null, review
       step: "filter-enabled",
       error,
       reviewMode: normalizedReviewMode,
+      includeReviewed: progress?.includeReviewed === true,
       completedCount: progress?.completedCount ?? 0,
       totalCount: progress?.totalCount ?? 0,
       flaggedCount,
@@ -347,13 +356,18 @@ export function openEditorAiReviewAllModal(render) {
   render?.();
 }
 
-export function continueEditorAiReviewAllPreflight(render) {
-  if (!state.editorChapter?.chapterId || isAiReviewAllBusy(state.editorChapter.aiReviewAllModal)) {
+export function continueEditorAiReviewAllPreflight(render, includeReviewed = false) {
+  const editorChapter = state.editorChapter;
+  if (!editorChapter?.chapterId || editorChapter.aiReviewAllModal?.step !== "preflight") {
     return;
   }
+  const counts = buildEditorAiReviewAllCounts(editorChapter, includeReviewed);
   applyEditorAiReviewAllModal({
     step: "configure",
     error: "",
+    includeReviewed,
+    ...counts,
+    languageProgress: buildLanguageProgress(counts.languageCode, counts.totalCount),
   });
   render?.();
 }
@@ -436,9 +450,10 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
 
   const runId = activeReviewAllRunId + 1;
   activeReviewAllRunId = runId;
-  const initialCounts = buildEditorAiReviewAllCounts(editorChapter);
+  const includeReviewed = editorChapter.aiReviewAllModal?.includeReviewed === true;
+  const initialCounts = buildEditorAiReviewAllCounts(editorChapter, includeReviewed);
   const initialReviewMode = normalizeEditorAiReviewMode(editorChapter.aiReviewAllModal?.reviewMode);
-  const initialWork = buildEditorAiReviewAllWork(editorChapter, initialReviewMode);
+  const initialWork = buildEditorAiReviewAllWork(editorChapter, initialReviewMode, includeReviewed);
   applyEditorAiReviewAllModal({
     isOpen: true,
     step: "reviewing",
@@ -477,9 +492,10 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     return;
   }
 
-  const counts = buildEditorAiReviewAllCounts(state.editorChapter);
-  const work = buildEditorAiReviewAllWork(state.editorChapter, initialReviewMode);
+  const counts = buildEditorAiReviewAllCounts(state.editorChapter, includeReviewed);
+  const work = buildEditorAiReviewAllWork(state.editorChapter, initialReviewMode, includeReviewed);
   if (!counts.languageCode || work.length === 0) {
+    const translations = includeReviewed ? "translations" : "unreviewed translations";
     applyEditorAiReviewAllModal({
       step: "configure",
       status: "idle",
@@ -488,11 +504,11 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       totalTranslationCount: counts.totalTranslationCount,
       totalCount: 0,
       languageProgress: buildLanguageProgress(counts.languageCode, 0),
-      error: initialReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY && counts.totalCount > 0
+      error: !includeReviewed && initialReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY && counts.totalCount > 0
         ? "Every unreviewed translation was already checked, and none has changed since."
         : initialReviewMode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS && counts.totalCount > 0
-          ? "No unreviewed translations have corresponding source text to compare."
-          : "There are no unreviewed translations to review.",
+          ? `No ${translations} have corresponding source text to compare.`
+          : `There are no ${translations} to review.`,
     });
     render?.();
     return;
@@ -541,13 +557,14 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
   const meaning = isEditorAiReviewMeaningMode(reviewMode);
   const sourceLanguageCode = selectedEditorReviewSourceLanguageCode(state.editorChapter);
   const targetLanguageCode = counts.languageCode;
+  const isInRunScope = (row) => isRowInReviewScope(row, targetLanguageCode, includeReviewed);
   const commentFingerprintForRow = (row) => meaningComments
     ? editorAiReviewMeaningFingerprint(row, sourceLanguageCode, targetLanguageCode)
     : editorAiReviewContentFingerprint(row, targetLanguageCode);
   let completedCount = 0;
   let flaggedCount = 0;
   let started = false;
-  const runProgress = () => ({ completedCount, totalCount: work.length, flaggedCount });
+  const runProgress = () => ({ completedCount, totalCount: work.length, flaggedCount, includeReviewed });
   applyEditorAiReviewAllModal({
     isOpen: true,
     step: "reviewing",
@@ -613,15 +630,13 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       )
       : safeReviewSuggestionsForRow(row, targetLanguageCode, reviewPayload);
 
-  // Writes one review result. A stale meaning comment is skipped.
+  // Writes one review result while the row is still eligible.
   const applyReviewOutcome = async (item, reviewPayload) => {
     const currentRow = findEditorRowById(item.rowId, state.editorChapter);
-    if (meaningComments && (
-      !currentRow
-      || currentRow.lifecycleState === "deleted"
-      || currentRow.fieldStates?.[targetLanguageCode]?.reviewed === true
-      || commentFingerprintForRow(currentRow) !== reviewPayload.sentFingerprint
-    )) {
+    if (
+      !isInRunScope(currentRow)
+      || (meaningComments && commentFingerprintForRow(currentRow) !== reviewPayload.sentFingerprint)
+    ) {
       return "skip";
     }
     if (commentOnly && !reviewCommentFor(reviewPayload)) {
@@ -807,9 +822,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
     const { latestTranslation, footnotes, imageCaption: latestImageCaption } = targetSections(row);
     const latestFootnote = editorFootnotesPlainText(footnotes);
     if (
-      !row
+      !isInRunScope(row)
       || (!latestTranslation.trim() && !latestFootnote.trim() && !latestImageCaption.trim())
-      || row.fieldStates?.[targetLanguageCode]?.reviewed === true
     ) {
       return "skip";
     }
@@ -863,9 +877,8 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
       const { latestTranslation, footnotes, imageCaption: latestImageCaption } = targetSections(row);
       const latestFootnote = editorFootnotesPlainText(footnotes);
       if (
-        !row
+        !isInRunScope(row)
         || (!latestTranslation.trim() && !latestFootnote.trim() && !latestImageCaption.trim())
-        || row.fieldStates?.[targetLanguageCode]?.reviewed === true
       ) {
         continue;
       }
@@ -1011,12 +1024,9 @@ export async function confirmEditorAiReviewAll(render, operations = {}) {
         const { latestTranslation: currentTranslation, footnotes, imageCaption: currentImageCaption } = targetSections(currentRow);
         const currentFootnote = editorFootnotesPlainText(footnotes);
         if (
-          !currentRow
-          || (meaningComments && currentRow.lifecycleState === "deleted")
+          !isInRunScope(currentRow)
           || (!currentTranslation.trim() && !currentFootnote.trim() && !currentImageCaption.trim())
-          || currentRow.fieldStates?.[targetLanguageCode]?.reviewed === true
         ) {
-          // Row emptied or manually marked reviewed mid-flight — leave it alone.
           continue;
         }
         const rowResult = returnedById.get(item.rowId);

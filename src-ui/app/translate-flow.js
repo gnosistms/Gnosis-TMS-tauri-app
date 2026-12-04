@@ -552,8 +552,8 @@ export function cancelEditorAiReviewAllModal(render) {
   cancelEditorAiReviewAllModalFlow(render);
 }
 
-export function continueEditorAiReviewAllPreflight(render) {
-  continueEditorAiReviewAllPreflightFlow(render);
+export function continueEditorAiReviewAllPreflight(render, includeReviewed) {
+  continueEditorAiReviewAllPreflightFlow(render, includeReviewed);
 }
 
 export function updateEditorAiReviewAllMode(render, mode) {

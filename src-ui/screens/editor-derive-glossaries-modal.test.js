@@ -233,32 +233,36 @@ test("AI Review All configure modal defaults to grammar mode", () => {
   assert.match(html, /data-action="confirm-editor-ai-review-all"/);
 });
 
-test("AI Review All preflight modal shows reviewed counts and continue action", () => {
-  const html = renderEditorAiReviewAllModal({
-    editorChapter: {
-      ...chapter(),
-      aiReviewAllModal: {
-        ...createEditorChapterState().aiReviewAllModal,
-        isOpen: true,
-        step: "preflight",
-        languageCode: "vi",
-        reviewedCount: 2,
-        totalTranslationCount: 5,
-      },
+test("AI Review All preflight modal offers both row scopes and keeps Cancel", () => {
+  const editorChapter = {
+    ...chapter(),
+    aiReviewAllModal: {
+      ...createEditorChapterState().aiReviewAllModal,
+      isOpen: true,
+      step: "preflight",
+      languageCode: "vi",
+      reviewedCount: 2,
+      totalTranslationCount: 5,
     },
-  });
+  };
+  const html = renderEditorAiReviewAllModal({ editorChapter });
 
   assert.match(html, /Some translations are already reviewed/);
   assert.match(
     html,
     /2 translations are already marked reviewed out of 5 non-empty target language translations/,
   );
+  assert.match(html, /data-action="cancel-editor-ai-review-all" data-modal-cancel>Cancel<\/button>/);
   assert.match(
     html,
-    /If you want to review all of the translations, cancel this review, remove the "reviewed" mark from all the translations, and then restart the AI review\. There's a button to remove the reviewed mark from all translations on the right side of the Gnosis TMS toolbar\./,
+    /class="button button--secondary" data-action="continue-editor-ai-review-all:unreviewed" data-modal-default data-modal-initial-focus>Review unreviewed rows<\/button>/,
   );
-  assert.match(html, /data-action="cancel-editor-ai-review-all"/);
-  assert.match(html, /data-action="continue-editor-ai-review-all"/);
+  assert.match(html, /class="button button--primary" data-action="continue-editor-ai-review-all:all">Review all rows<\/button>/);
+
+  editorChapter.aiReviewAllModal.reviewedCount = 5;
+  const allReviewed = renderEditorAiReviewAllModal({ editorChapter });
+  assert.match(allReviewed, /data-action="continue-editor-ai-review-all:unreviewed" disabled/);
+  assert.match(allReviewed, /data-action="continue-editor-ai-review-all:all" data-modal-default data-modal-initial-focus/);
 });
 
 test("AI Review All reviewing modal shows preparing state while startup runs", () => {
