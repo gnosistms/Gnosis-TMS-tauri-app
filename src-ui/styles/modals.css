@@ -1969,6 +1969,15 @@
   width: min(560px, 100%);
 }
 
+.ai-review-preflight__actions {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ai-review-preflight__scope-actions {
+  flex-wrap: nowrap;
+}
+
 .ai-translate-all-modal {
   gap: 16px;
 }

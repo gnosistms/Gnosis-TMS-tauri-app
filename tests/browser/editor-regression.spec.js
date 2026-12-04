@@ -6346,6 +6346,44 @@ test.describe("editor regressions", () => {
     }).toEqual([]);
   });
 
+  test("AI Review offers both row scopes on one row before the mode selector", async ({ page }) => {
+    await page.setViewportSize({ width: 1003, height: 720 });
+    await mountEditorFixture(page, { rowCount: 2 }, { mockTauri: true });
+    const openReview = page.locator('[data-action="open-editor-ai-review-all"]');
+    const configure = page.getByRole("dialog", { name: "AI Review target language" });
+
+    await openReview.click();
+    await expect(configure).toBeVisible();
+    await configure.getByRole("button", { name: "Cancel" }).click();
+
+    const reviewed = page.locator(
+      '[data-action="toggle-editor-reviewed"][data-row-id="fixture-row-0001"][data-language-code="vi"]',
+    );
+    await reviewed.click();
+    await expect(reviewed).toHaveAttribute("aria-pressed", "true");
+
+    const preflight = page.getByRole("dialog", { name: "Some translations are already reviewed" });
+    await openReview.click();
+    const reviewUnreviewed = preflight.getByRole("button", { name: "Review unreviewed rows" });
+    const reviewAll = preflight.getByRole("button", { name: "Review all rows" });
+    await expect(reviewUnreviewed).toBeFocused();
+    await expect(reviewAll).toBeVisible();
+    const [unreviewedBounds, allBounds] = await Promise.all([
+      reviewUnreviewed.boundingBox(),
+      reviewAll.boundingBox(),
+    ]);
+    expect(unreviewedBounds.y).toBeCloseTo(allBounds.y, 0);
+    expect(unreviewedBounds.x + unreviewedBounds.width).toBeLessThan(allBounds.x);
+    await reviewUnreviewed.press("Enter");
+    await expect(configure.getByText("Choose how AI should review unreviewed translations", { exact: false })).toBeVisible();
+    await configure.getByRole("button", { name: "Cancel" }).click();
+
+    await openReview.click();
+    await reviewAll.click();
+    await expect(configure.getByText("Choose how AI should review all translations", { exact: false })).toBeVisible();
+    await expect(reviewed).toHaveAttribute("aria-pressed", "true");
+  });
+
   test("unreview all closes at once and clears markers while its commit is still waiting", async ({ page }) => {
     await mountEditorFixture(page, { rowCount: 6 }, { mockTauri: true });
     const rowIds = ["fixture-row-0001", "fixture-row-0002"];

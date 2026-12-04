@@ -737,6 +737,7 @@ export function createEditorAiReviewAllModalState() {
     status: "idle",
     error: "",
     reviewMode: "grammar",
+    includeReviewed: false,
     languageCode: null,
     reviewedCount: 0,
     totalTranslationCount: 0,

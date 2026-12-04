@@ -448,8 +448,9 @@ export function createTranslateActions(render) {
       return true;
     }
 
-    if (action === "continue-editor-ai-review-all") {
-      continueEditorAiReviewAllPreflight(render);
+    const aiReviewAllScope = actionSuffix(action, "continue-editor-ai-review-all:");
+    if (aiReviewAllScope === "unreviewed" || aiReviewAllScope === "all") {
+      continueEditorAiReviewAllPreflight(render, aiReviewAllScope === "all");
       return true;
     }
 
