@@ -850,6 +850,27 @@ test("serializeEditorPreviewPlainText strips markup and numbers footnotes across
   ].join("\n\n"));
 });
 
+test("book clipboard formats restart footnotes for each chapter", () => {
+  const note = (bookItemId, rowId, text, body) => ({
+    kind: "text", bookItemId, rowId, text, footnotes: [{ marker: 1, text: body }],
+  });
+  const blocks = [
+    note("chapter-a", "row-1", "Alpha[1]", "First note"),
+    note("chapter-a", "row-2", "Beta[1]", "Second note"),
+    note("chapter-b", "row-1", "Gamma[1]", "Third note"),
+  ];
+  assert.equal(serializeEditorPreviewPlainText(blocks), [
+    "Alpha[1]", "Beta[2]", "[1] First note\n[2] Second note", "Gamma[1]", "[1] Third note",
+  ].join("\n\n"));
+
+  const html = serializeEditorPreviewHtml(blocks);
+  const references = [...html.matchAll(/href="#([^"]+)" role="doc-noteref" aria-label="Footnote \d+">(\d+)<\/a>/g)];
+  assert.deepEqual(references.map((reference) => reference[2]), ["1", "2", "1"]);
+  assert.equal(new Set(references.map((reference) => reference[1])).size, 3);
+  assert.match(html, /First note[\s\S]*Second note[\s\S]*<p>Gamma[\s\S]*Third note/);
+  for (const [, target] of references) assert.ok(html.includes(`<li id="${target}"`));
+});
+
 test("serializeEditorPreviewPlainText keeps escaped literal markers as text", () => {
   const blocks = buildEditorPreviewDocument([{
     rowId: "row-1",

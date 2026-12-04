@@ -457,7 +457,8 @@ function stableFootnoteId(block, noteNumber) {
 }
 
 function fallbackWordPressFootnoteUuid(block, noteNumber) {
-  const source = `${String(block?.rowId ?? "row")}:${String(block?.languageCode ?? "")}:${noteNumber}`;
+  const chapter = block?.bookItemId ? `${block.bookItemId}:` : "";
+  const source = `${chapter}${String(block?.rowId ?? "row")}:${String(block?.languageCode ?? "")}:${noteNumber}`;
   let hash = 0x811c9dc5;
   for (let index = 0; index < source.length; index += 1) {
     hash ^= source.charCodeAt(index);
@@ -1135,17 +1136,43 @@ function serializeEditorPreviewBlocks(blocks, options = {}) {
   const bodyHtml = joinPreviewQuoteParagraphs(entries)
     .map((entry) => (entry.quote ? serializePreviewQuoteBlock(entry.quote) : entry))
     .join("\n\n");
-  const footnotesHtml = footnoteState.items.length > 0 ? "<!-- wp:footnotes /-->" : "";
+  let footnotesHtml = "";
+  if (options.htmlFootnotes) {
+    footnotesHtml = serializeHtmlFootnotes(footnoteState, options.footnoteHeadingLevel);
+  } else if (footnoteState.items.length > 0) {
+    footnotesHtml = "<!-- wp:footnotes /-->";
+  }
   return { bodyHtml, footnotesHtml, footnoteState };
 }
 
-export function serializeEditorPreviewHtml(blocks) {
-  const { bodyHtml, footnoteState } = serializeEditorPreviewBlocks(blocks, { htmlFootnotes: true, localFormatting: true });
-  const footnotesHtml = serializeHtmlFootnotes(footnoteState);
-  return ["<meta charset='utf-8'>", bodyHtml, footnotesHtml].filter(Boolean).join("\n\n");
+function previewBookItems(blocks) {
+  const items = [];
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    const last = items.at(-1);
+    if (last && last[0]?.bookItemId === block?.bookItemId) {
+      last.push(block);
+    } else {
+      items.push([block]);
+    }
+  }
+  return items;
 }
 
-function serializeHtmlFootnotes(footnoteState) {
+function serializeLinkedBookItems(blocks, options) {
+  return previewBookItems(blocks).flatMap((item) => {
+    const { bodyHtml, footnotesHtml } = serializeEditorPreviewBlocks(item, {
+      ...options, htmlFootnotes: true,
+    });
+    return [bodyHtml, footnotesHtml];
+  }).filter(Boolean).join("\n\n");
+}
+
+export function serializeEditorPreviewHtml(blocks) {
+  return ["<meta charset='utf-8'>", serializeLinkedBookItems(blocks, { localFormatting: true })]
+    .filter(Boolean).join("\n\n");
+}
+
+function serializeHtmlFootnotes(footnoteState, headingLevel = 2) {
   if (footnoteState.items.length === 0) {
     return "";
   }
@@ -1161,12 +1188,12 @@ function serializeHtmlFootnotes(footnoteState) {
     }).join(" ");
     return `<li id="${escapeHtml(item.id)}" tabindex="-1">${footnoteParagraphsHtml(`${renderSanitizedInlineMarkupHtml(unescapeLiteralFootnoteMarkers(item.text))} ${backlinks}`, "p")}</li>`;
   }).join("\n");
-  // A static Custom HTML block also survives WordPress paste without depending
-  // on footnote post metadata, which cannot be carried on the clipboard.
+  // A linked list carries its own numbering through clipboard paste and lets
+  // each chapter in a WordPress post have its own sequence.
   return [
     "<!-- wp:html -->",
     `<section class="footnotes" role="doc-endnotes" aria-labelledby="${escapeHtml(headingId)}">`,
-    `<h2 id="${escapeHtml(headingId)}">Footnotes</h2>`,
+    `<h${headingLevel} id="${escapeHtml(headingId)}">Footnotes</h${headingLevel}>`,
     `<ol>\n${items}\n</ol>`,
     "</section>",
     "<!-- /wp:html -->",
@@ -1212,8 +1239,18 @@ export function serializeEditorPreviewWordPress(blocks, { wholeBook = false } = 
   const allBlocks = Array.isArray(blocks) ? blocks : [];
   const titleEntry = wordPressLeadingTitleBlock(allBlocks);
   const bodyBlocks = titleEntry ? allBlocks.slice(1) : allBlocks;
+  if (wholeBook) {
+    return {
+      content: serializeLinkedBookItems(bodyBlocks, {
+        wordPressHeadingLevel: (level) => Math.min(6, level + 1),
+        footnoteHeadingLevel: 3,
+      }),
+      footnotes: [],
+      title: titleEntry?.title ?? null,
+    };
+  }
   const { bodyHtml, footnotesHtml, footnoteState } = serializeEditorPreviewBlocks(bodyBlocks, {
-    wordPressHeadingLevel: (level) => wholeBook ? Math.min(6, level + 1) : Math.max(2, level),
+    wordPressHeadingLevel: (level) => Math.max(2, level),
   });
 
   return {
@@ -1389,7 +1426,7 @@ export function applyMediaLinkPolicy(blocks, { links = true } = {}) {
   return result;
 }
 
-export function serializeEditorPreviewPlainText(blocks, options = {}) {
+function serializePlainTextBookItem(blocks, options) {
   const showFootnoteLinkUrls = options.showFootnoteLinkUrls === true;
   const omitCustomHtml = options.omitCustomHtml === true;
   const footnoteItems = [];
@@ -1439,4 +1476,11 @@ export function serializeEditorPreviewPlainText(blocks, options = {}) {
   }
 
   return sections.join("\n\n");
+}
+
+export function serializeEditorPreviewPlainText(blocks, options = {}) {
+  return previewBookItems(blocks)
+    .map((item) => serializePlainTextBookItem(item, options))
+    .filter(Boolean)
+    .join("\n\n");
 }

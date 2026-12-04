@@ -1605,7 +1605,6 @@ fn render_typst_chapter(
     book_chapter: bool,
 ) -> Result<String, String> {
     let mut anchored_footnotes: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
-    let mut anchored_numbers = HashSet::new();
     for block in &document.blocks {
         check_cancelled(cancelled)?;
         if let ExportBlock::Footnote {
@@ -1619,7 +1618,6 @@ fn render_typst_chapter(
                 *marker,
                 pdf_note_body(text, *number, options.footnote_links, shortlinks)?,
             ));
-            anchored_numbers.insert(*number);
         }
     }
     let leading_title = leading_heading_title(document);
@@ -1767,7 +1765,12 @@ fn render_typst_chapter(
             ),
             // The print policy turned media into link paragraphs.
             ExportBlock::Media { .. } => {}
-            ExportBlock::Footnote { number, text, .. } if !anchored_numbers.contains(number) => {
+            ExportBlock::Footnote {
+                number,
+                anchor_block: None,
+                text,
+                ..
+            } => {
                 source.push_str(&format!(
                     "#footnote[{}]\n",
                     pdf_note_body(text, *number, options.footnote_links, shortlinks)?
@@ -2007,7 +2010,8 @@ fn render_typst_book(
             ));
         }
         if item.kind == "chapter" {
-            source.push_str("#metadata(none) <gnosis-chapter-start>\n");
+            source
+                .push_str("#counter(footnote).update(0)\n#metadata(none) <gnosis-chapter-start>\n");
             source.push_str(&render_typst_chapter(
                 &part.document,
                 image_paths,
@@ -2345,7 +2349,7 @@ fn report_font_coverage_gap(
 /// a short quote is centred.
 fn render_typst_text_block(style: &str, inline: &str, dropcap: bool, cover: bool) -> String {
     if style == "chapter_heading" {
-        return format!("#pagebreak(weak: true)\n= {inline}\n\n");
+        return format!("#pagebreak(weak: true)\n#counter(footnote).update(0)\n= {inline}\n\n");
     }
     match export_text_style(Some(style)).as_str() {
         "heading1" => format!("= {inline}\n\n"),
@@ -5190,7 +5194,7 @@ mod tests {
         assert_eq!(dropcap_block_index(&document.blocks, &[0], false), None);
         assert_eq!(
             render_typst_text_block("chapter_heading", "Chapter One", false, false),
-            "#pagebreak(weak: true)\n= Chapter One\n\n"
+            "#pagebreak(weak: true)\n#counter(footnote).update(0)\n= Chapter One\n\n"
         );
         assert!(document_characters(&document).contains(&'B'));
     }

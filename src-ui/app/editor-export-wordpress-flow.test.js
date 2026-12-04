@@ -977,7 +977,11 @@ test("project WordPress export combines saved chapter snapshots without changing
           ...(args.input.chapterId === "chapter-1" ? [{ rowId: "title", textStyle: "heading1", fields: { vi: "First chapter" } }] : []),
           { rowId: "section", textStyle: "heading2", fields: { vi: "Section" } },
           { rowId: "subsection", textStyle: "heading3", fields: { vi: "Subsection" } },
-          { rowId: args.input.chapterId, fields: { vi: `Saved ${args.input.chapterId}` } },
+          {
+            rowId: "body",
+            fields: { vi: `Saved ${args.input.chapterId}[1]${args.input.chapterId === "chapter-1" ? " and another note[2]" : ""}` },
+            footnotes: { vi: args.input.chapterId === "chapter-1" ? "[1] Alpha\n[2] Beta" : "[1] Gamma" },
+          },
         ],
       };
     },
@@ -991,6 +995,16 @@ test("project WordPress export combines saved chapter snapshots without changing
     ["2", "2. Chapter 2"], ["3", "Section"], ["4", "Subsection"],
   ]);
   assert.ok(calls[2].input.content.includes('<!-- wp:heading {"level":4} -->\n<h4 class="wp-block-heading">'));
+  const content = calls[2].input.content;
+  const references = [...content.matchAll(/id="([^"]+)" href="#([^"]+)" role="doc-noteref" aria-label="Footnote \d+">(\d+)<\/a>/g)];
+  assert.deepEqual(references.map((reference) => reference[3]), ["1", "2", "1"]);
+  assert.equal(new Set(references.map((reference) => reference[2])).size, 3);
+  for (const [, reference, target] of references) {
+    assert.ok(content.includes(`<li id="${target}"`));
+    assert.ok(content.includes(`href="#${reference}" role="doc-backlink"`));
+  }
+  assert.match(content, /Alpha[\s\S]*Beta[\s\S]*Saved chapter-2[\s\S]*Gamma/);
+  assert.deepEqual(calls[2].input.footnotes, []);
   assert.equal(state.editorChapter.chapterId, "chapter-1");
   assert.equal(state.editorChapter.rows[0].fields.vi, "Text one[1]");
 });

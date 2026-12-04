@@ -11,7 +11,10 @@
   kind: "gnosis-qr", prose: prose, refs: refs, link-only: link-only, full-prose: full-prose,
 ))
 #let cell-label(id) = label("gnosis-qr-entry-" + str(id))
-#let id-of(note) = counter(footnote).at(note.location()).first()
+// Packing uses the footnote's position across the book. Its printed number
+// is local to the chapter and can repeat.
+#let id-of(note) = query(selector(footnote).before(note.location(), inclusive: true)).len()
+#let number-of(note) = numbering(note.numbering, ..counter(footnote).at(note.location()))
 
 #let reading(data, id, number, location, direction) = {
   let has-qr = data.func() == metadata and type(data.value) == dictionary and data.value.at("kind", default: none) == "gnosis-qr"
@@ -240,8 +243,9 @@
 #let entry-rule(entry, rows, entry-gap, max-number) = context {
   let note = entry.note
   let id = id-of(note)
+  if id == 0 { return entry }
   let direction = text.dir
-  let read(note, id) = reading(note.body, id, numbering(note.numbering, id), note.location(), direction)
+  let read(note, id) = reading(note.body, id, number-of(note), note.location(), direction)
   let n = read(note, id)
   let cell = if rows != none { rows.at(str(id), default: none) }
   if cell != none and cell.row != id { return v(-entry-gap) }
@@ -275,7 +279,7 @@
   let id = id-of(note)
   if str(id) in rows {
     let target = query(cell-label(id)).at(0, default: none)
-    if target != none { return super(link(target.location(), text(fill: text.fill, numbering(note.numbering, id)))) }
+    if target != none { return super(link(target.location(), text(fill: text.fill, number-of(note)))) }
   }
   note
 }

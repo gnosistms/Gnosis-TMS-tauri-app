@@ -156,11 +156,20 @@ fn adaptive_qr_rows_fit_every_paper_size_and_split_at_chapter_boundaries() {
         assert!(candidates
             .iter()
             .all(|row| row["saved"].as_u64().unwrap() > 0));
-        let pages: Vec<usize> = serde_json::from_slice(&evaluate(
+        let references: Vec<(usize, usize)> = serde_json::from_slice(&evaluate(
             &workspace,
-            "query(footnote).map(n => n.location().page())",
+            "query(footnote).map(n => (n.location().page(), counter(footnote).at(n.location()).first()))",
         ))
         .unwrap();
+        assert_eq!(
+            references
+                .iter()
+                .map(|&(_, number)| number)
+                .collect::<Vec<_>>(),
+            (1..=13).chain(1..=2).collect::<Vec<_>>(),
+            "{paper}"
+        );
+        let pages: Vec<_> = references.iter().map(|&(page, _)| page).collect();
         for candidate in &candidates {
             let first = candidate["first"].as_u64().unwrap() as usize - 1;
             let count = candidate["count"].as_u64().unwrap() as usize;
