@@ -123,9 +123,9 @@ pub(super) fn prepare(
                     let body = pdf_note_body(text, *number, options.footnote_links, shortlinks)?;
                     let entry = if body.starts_with("#gnosis-qr-note(") {
                         uses_qr = true;
-                        format!("#qr-excerpt({number}, [{body}])")
+                        format!("#qr-excerpt({number}, [{body}], gnosis-max-footnote-number)")
                     } else {
-                        format!("#grid(columns: (12pt, 1fr), column-gutter: 3pt, align: (end + top, start + top), [#text({})], [{body}])", typst_string(&format!("{number}.")))
+                        format!("#context gnosis-footnote-line(gnosis-footnote-gutter(gnosis-max-footnote-number), gnosis-footnote-marker(str({number})), [{body}])")
                     };
                     excerpts.push((
                         format!("Footnote {number}"),
@@ -431,7 +431,7 @@ mod tests {
         assert!(source.contains("== #text(\"A heading"));
         assert!(source.contains("#text(size: 0.75em)["));
         assert!(source.contains("#super[#text(\"17\")]"));
-        assert!(source.contains("#text(\"17.\")"));
+        assert!(source.contains("gnosis-footnote-marker(str(17))"));
         assert!(source.contains("margin: (x: 0.85in, y: 12pt)"));
     }
 

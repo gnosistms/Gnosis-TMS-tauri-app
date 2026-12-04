@@ -21,6 +21,7 @@ use url::Url;
 
 pub(super) fn write_templates(workspace: &std::path::Path) -> Result<(), String> {
     for (name, template) in [
+        ("footnote-layout.typ", include_str!("footnote_layout.typ")),
         ("qr-footnotes.typ", include_str!("qr_footnotes.typ")),
         ("qr-wrap.typ", include_str!("qr_wrap.typ")),
     ] {

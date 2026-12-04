@@ -562,6 +562,126 @@ fn printed_qr_labels_identify_the_owning_note_and_link() {
 }
 
 #[test]
+fn plain_solo_and_grouped_footnotes_share_the_same_text_edge() {
+    if std::env::var_os("GNOSIS_TYPST_BIN").is_none()
+        || std::env::var_os("GNOSIS_TYPST_SMOKE_FONT_DIR").is_none()
+    {
+        return;
+    }
+    let workspace = pdf_workspace().unwrap();
+    let _cleanup = WorkspaceCleanup(workspace.clone());
+    let session = begin_pdf_image_cache(&test_image_cache_scope("qr-note-gutter"));
+    let mut blocks = Vec::new();
+    for number in 1..99 {
+        let anchor_block = blocks.len();
+        blocks.push(text_block("paragraph", "An earlier citation.[1]"));
+        blocks.push(ExportBlock::Footnote {
+            number,
+            marker: 1,
+            anchor_block: Some(anchor_block),
+            text: "An earlier note.".into(),
+        });
+    }
+    let anchor_block = blocks.len();
+    blocks.push(text_block("paragraph", "Final citations.[1][2][3][4]"));
+    let notes = [
+        "PlainStart.",
+        r#"SoloStart discusses the <a href="https://example.org/source">source</a> in the transcript."#,
+        r#"GroupedStart. <a href="https://example.org/interview">Listen to the interview.</a>"#,
+        "NeighborStart.",
+    ];
+    blocks.extend(
+        notes
+            .iter()
+            .enumerate()
+            .map(|(i, text)| ExportBlock::Footnote {
+                number: 99 + i,
+                marker: 1 + i,
+                anchor_block: Some(anchor_block),
+                text: (*text).into(),
+            }),
+    );
+    let document = ExportDocument {
+        title: "Source notes".into(),
+        language_code: "vi".into(),
+        blocks,
+        book_parts: Vec::new(),
+    };
+    let final_chapter = ExportDocument {
+        title: "New chapter".into(),
+        blocks: vec![
+            text_block("paragraph", "Another citation.[1]"),
+            ExportBlock::Footnote {
+                number: 1,
+                marker: 1,
+                anchor_block: Some(0),
+                text: "NewChapterStart.".into(),
+            },
+        ],
+        ..document.clone()
+    };
+    let book = ExportDocument {
+        book_parts: [document.clone(), final_chapter]
+            .into_iter()
+            .map(|chapter| BookPart {
+                item: BookItemInput {
+                    kind: "chapter".into(),
+                    title: chapter.title.clone(),
+                    ..Default::default()
+                },
+                document: chapter,
+            })
+            .collect(),
+        ..document
+    };
+    let options = PdfWorkspacePreparationOptions {
+        footnote_links: PdfFootnoteLinks::Qr,
+        paper_size: "a5",
+        image_cache_session: &session,
+        layout: TypstLayout::Export,
+    };
+    prepare_typst_workspace(
+        None,
+        "",
+        &workspace,
+        &book,
+        &options,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let path = workspace.join("chapter.typ");
+    let source = fs::read_to_string(&path).unwrap();
+    let probe = r#"#show regex("PlainStart|SoloStart|GroupedStart|NeighborStart|NewChapterStart"): it => [#metadata(it.text)<note-left>#it]
+"#;
+    fs::write(
+        &path,
+        source.replacen("#gnosis-title(", &format!("{probe}#gnosis-title("), 1),
+    )
+    .unwrap();
+    for rows in [
+        "{}",
+        r#"{"101":{"row":101,"count":2},"102":{"row":101,"count":2}}"#,
+    ] {
+        fs::write(workspace.join("qr-rows.json"), rows).unwrap();
+        let offsets: Vec<(String, f64)> = serde_json::from_slice(&evaluate(
+            &workspace,
+            r#"query(<note-left>).map(item => {
+                let pos = item.location().position()
+                let margin = if calc.odd(pos.page) { 22mm } else { 19mm }
+                (item.value, (pos.x - margin) / 1pt)
+            })"#,
+        ))
+        .unwrap();
+        assert_eq!(offsets.len(), 5, "{rows}: {offsets:?}");
+        assert!(offsets[0].1 > 15.0, "{offsets:?}");
+        assert!(
+            offsets.iter().all(|(_, x)| (x - offsets[0].1).abs() < 0.01),
+            "{rows}: {offsets:?}"
+        );
+    }
+}
+
+#[test]
 fn wrapped_qr_uses_the_ink_margin_and_the_native_paragraph_spacing() {
     if std::env::var_os("GNOSIS_TYPST_BIN").is_none()
         || std::env::var_os("GNOSIS_TYPST_SMOKE_FONT_DIR").is_none()

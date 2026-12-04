@@ -9,7 +9,7 @@ use std::{fs, future::Future};
 const PLAN_FILE: &str = "qr-rows.json";
 pub(super) const IMPORT: &str = r#"#import "qr-footnotes.typ": gnosis-qr-note, entry-rule, callout-rule
 #set footnote.entry(gap: gnosis-footnote-gap)
-#show footnote.entry: it => entry-rule(it, gnosis-qr-rows, gnosis-footnote-gap)
+#show footnote.entry: it => entry-rule(it, gnosis-qr-rows, gnosis-footnote-gap, gnosis-max-footnote-number)
 #show footnote: it => callout-rule(it, gnosis-qr-rows)
 "#;
 const MEASURE: &str = "query(<gnosis-qr-measure>).map(m => m.value).flatten()";
