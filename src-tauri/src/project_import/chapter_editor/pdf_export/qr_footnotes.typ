@@ -1,3 +1,4 @@
+#import "footnote-layout.typ": gnosis-footnote-gutter, gnosis-footnote-line, gnosis-footnote-marker, gnosis-footnote-marker-gap
 #import "qr-wrap.typ": flow-around, reading-copy
 
 #let module = 25.4mm * 5 / 600
@@ -10,7 +11,10 @@
   kind: "gnosis-qr", prose: prose, refs: refs, link-only: link-only, full-prose: full-prose,
 ))
 #let cell-label(id) = label("gnosis-qr-entry-" + str(id))
-#let id-of(note) = counter(footnote).at(note.location()).first()
+// Packing uses the footnote's position across the book. Its printed number
+// is local to the chapter and can repeat.
+#let id-of(note) = query(selector(footnote).before(note.location(), inclusive: true)).len()
+#let number-of(note) = numbering(note.numbering, ..counter(footnote).at(note.location()))
 
 #let reading(data, id, number, location, direction) = {
   let has-qr = data.func() == metadata and type(data.value) == dictionary and data.value.at("kind", default: none) == "gnosis-qr"
@@ -115,18 +119,18 @@
   if marked {
     [#metadata(n.id)<gnosis-qr-cell>#metadata(n.id)#cell-label(n.id)]
   }
-  let number = n.number + [.]
+  let number = gnosis-footnote-marker(n.number)
   if n.location == none { number } else { link(n.location, number) }
 }
-#let gutter(n) = calc.max(12pt, measure(n.number + [.]).width)
-#let note-line(n, width, body) = grid(columns: (gutter(n), width - gutter(n) - 3pt), column-gutter: 3pt,
-  align: (right + top, left + top), marker(n, true), body)
+#let note-line(n, gutter, prose-width, body, marked: false) = {
+  gnosis-footnote-line(gutter, marker(n, marked), body, prose-width: prose-width)
+}
 
 #let common-caption(refs) = if refs.len() > 1 and refs.all(r => r.detached and r.words == refs.first().words) {
   refs.first()
 }
 
-#let group-layout(notes, width, direction, spacing) = {
+#let group-layout(notes, width, direction, spacing, gutter) = {
   let refs = notes.map(n => n.refs).flatten()
   let common = common-caption(refs)
   if refs.len() > 1 and common == none {
@@ -137,10 +141,11 @@
     if refs.len() == 1 and r.detached { r.key + " · " + r.words } else { r.key }))
   let narrow = bank-for(tiles, width * .42, common)
   let wide = if narrow.rows.len() > 1 { bank-for(tiles, width, common) } else { narrow }
-  let normal(n, width) = note-line(n, width,
-    reading-copy(n.prose, width - gutter(n) - 3pt, direction, n.link-only))
+  let prose-width = width - gutter - gnosis-footnote-marker-gap
+  let normal(n, width) = note-line(n, gutter, width,
+    reading-copy(n.prose, width, direction, n.link-only), marked: true)
   let natural = grid(columns: (width,), row-gutter: spacing, align: left + top,
-    ..notes.map(n => normal(n, width)))
+    ..notes.map(n => normal(n, prose-width)))
   let below = grid(columns: (width,), align: right + top, row-gutter: row-gap, natural, wide.body)
   let below-height = measure(below, width: width).height
   let below-layout() = (body: below, height: below-height, excess: below-height - measure(natural, width: width).height)
@@ -151,12 +156,13 @@
   let lines = ()
   for n in notes {
     let remaining = bank-height - y
-    let line = if remaining <= 0pt { normal(n, width) } else {
-      let short = normal(n, width - occupied)
+    let line = if remaining <= 0pt { normal(n, prose-width) } else {
+      let short = normal(n, prose-width - occupied)
       if measure(short).height <= remaining { short } else {
         // The bank can end halfway through the last note beside it.
-        let prose-width = width - gutter(n) - 3pt
-        note-line(n, width, flow-around(n.prose, block(height: remaining), occupied, prose-width, direction, n.link-only))
+        note-line(n, gutter, prose-width,
+          flow-around(n.prose, block(height: remaining), occupied, prose-width, direction, n.link-only),
+          marked: true)
       }
     }
     lines.push(line)
@@ -171,12 +177,9 @@
   ], height: height, excess: height - (y - spacing))
 }
 
-#let solo-layout(n, width, direction) = {
-  // Plain entries use the native 12 pt marker column when printed individually.
-  let gutter = if n.refs.len() == 0 { 12pt } else { gutter(n) }
-  let measure-width = width - gutter - 3pt
-  let line(body) = grid(columns: (gutter, measure-width), column-gutter: 3pt,
-    align: (right + top, left + top), marker(n, false), body)
+#let solo-layout(n, width, direction, gutter) = {
+  let measure-width = width - gutter - gnosis-footnote-marker-gap
+  let line(body) = note-line(n, gutter, measure-width, body)
   let full-copy = reading-copy(n.prose, measure-width, direction, n.link-only)
   if n.refs.len() == 0 { return (body: line(full-copy), excess: 0pt) }
   let tiles = n.refs.map(r => tile(r, measure-width,
@@ -197,7 +200,7 @@
 
 // Compare complete layouts for each run of neighboring codes on this page.
 // Include an unlinked neighbor only while the QR bank still reaches its text.
-#let fit-options(n, own, size, direction, gap, read) = {
+#let fit-options(n, own, size, direction, gap, gutter, read) = {
   let width = size.width
   let all-notes = query(footnote)
   let page = n.location.page()
@@ -214,10 +217,10 @@
     // Even a group with no prose must fit its number column and native gaps.
     minimum-height += gap + measure(marker(next, false)).height
     if minimum-height > size.height { break }
-    let individual = solo-layout(next, width, direction)
+    let individual = solo-layout(next, width, direction, gutter)
     separate += gap + measure(individual.body, width: width).height
     notes.push(next)
-    let group = group-layout(notes, width, direction, gap)
+    let group = group-layout(notes, width, direction, gap, gutter)
     overhang = group.excess
     let saved = int(calc.round((separate - group.height) / 1pt * 100))
     if saved > 0 and group.height <= size.height {
@@ -228,19 +231,21 @@
 }
 
 // Font review excerpts have an original number but no body callout.
-#let qr-excerpt(number, data) = context {
+#let qr-excerpt(number, data, max-number) = context {
   let direction = text.dir
   let n = reading(data, number, str(number), none, direction)
   set text(dir: ltr)
   set par(first-line-indent: (amount: 1.5em, all: false), spacing: par.leading)
-  layout(size => solo-layout(n, size.width, direction).body)
+  let gutter = gnosis-footnote-gutter(max-number)
+  layout(size => solo-layout(n, size.width, direction, gutter).body)
 }
 
-#let entry-rule(entry, rows, entry-gap) = context {
+#let entry-rule(entry, rows, entry-gap, max-number) = context {
   let note = entry.note
   let id = id-of(note)
+  if id == 0 { return entry }
   let direction = text.dir
-  let read(note, id) = reading(note.body, id, numbering(note.numbering, id), note.location(), direction)
+  let read(note, id) = reading(note.body, id, number-of(note), note.location(), direction)
   let n = read(note, id)
   let cell = if rows != none { rows.at(str(id), default: none) }
   if cell != none and cell.row != id { return v(-entry-gap) }
@@ -257,12 +262,13 @@
   if not grouped and n.refs.len() == 0 { return entry }
   set text(dir: ltr, costs: (widow: 0%))
   set par(first-line-indent: (amount: 1.5em, all: false), spacing: par.leading)
+  let gutter = gnosis-footnote-gutter(max-number)
   layout(size => if not grouped {
-    let own = solo-layout(n, size.width, direction)
-    if rows == none { fit-options(n, own, size, direction, entry-gap, read) }
+    let own = solo-layout(n, size.width, direction, gutter)
+    if rows == none { fit-options(n, own, size, direction, entry-gap, gutter, read) }
     own.body
   } else {
-    let group = group-layout(members, size.width, direction, entry-gap)
+    let group = group-layout(members, size.width, direction, entry-gap, gutter)
     if group.height > size.height { [#metadata(id)<gnosis-qr-tall>] }
     block(width: size.width, breakable: false, above: 0pt, below: 0pt, group.body)
   })
@@ -273,7 +279,7 @@
   let id = id-of(note)
   if str(id) in rows {
     let target = query(cell-label(id)).at(0, default: none)
-    if target != none { return super(link(target.location(), text(fill: text.fill, numbering(note.numbering, id)))) }
+    if target != none { return super(link(target.location(), text(fill: text.fill, number-of(note)))) }
   }
   note
 }

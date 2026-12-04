@@ -1605,7 +1605,6 @@ fn render_typst_chapter(
     book_chapter: bool,
 ) -> Result<String, String> {
     let mut anchored_footnotes: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
-    let mut anchored_numbers = HashSet::new();
     for block in &document.blocks {
         check_cancelled(cancelled)?;
         if let ExportBlock::Footnote {
@@ -1619,7 +1618,6 @@ fn render_typst_chapter(
                 *marker,
                 pdf_note_body(text, *number, options.footnote_links, shortlinks)?,
             ));
-            anchored_numbers.insert(*number);
         }
     }
     let leading_title = leading_heading_title(document);
@@ -1767,7 +1765,12 @@ fn render_typst_chapter(
             ),
             // The print policy turned media into link paragraphs.
             ExportBlock::Media { .. } => {}
-            ExportBlock::Footnote { number, text, .. } if !anchored_numbers.contains(number) => {
+            ExportBlock::Footnote {
+                number,
+                anchor_block: None,
+                text,
+                ..
+            } => {
                 source.push_str(&format!(
                     "#footnote[{}]\n",
                     pdf_note_body(text, *number, options.footnote_links, shortlinks)?
@@ -2007,7 +2010,8 @@ fn render_typst_book(
             ));
         }
         if item.kind == "chapter" {
-            source.push_str("#metadata(none) <gnosis-chapter-start>\n");
+            source
+                .push_str("#counter(footnote).update(0)\n#metadata(none) <gnosis-chapter-start>\n");
             source.push_str(&render_typst_chapter(
                 &part.document,
                 image_paths,
@@ -2345,7 +2349,7 @@ fn report_font_coverage_gap(
 /// a short quote is centred.
 fn render_typst_text_block(style: &str, inline: &str, dropcap: bool, cover: bool) -> String {
     if style == "chapter_heading" {
-        return format!("#pagebreak(weak: true)\n= {inline}\n\n");
+        return format!("#pagebreak(weak: true)\n#counter(footnote).update(0)\n= {inline}\n\n");
     }
     match export_text_style(Some(style)).as_str() {
         "heading1" => format!("= {inline}\n\n"),
@@ -3097,6 +3101,21 @@ fn typst_preamble(document: &ExportDocument, paper_size: &str) -> String {
         .map(|family| typst_string(family))
         .collect::<Vec<_>>()
         .join(", ");
+    let max_note_number = document
+        .blocks
+        .iter()
+        .chain(
+            document
+                .book_parts
+                .iter()
+                .flat_map(|part| &part.document.blocks),
+        )
+        .filter_map(|block| match block {
+            ExportBlock::Footnote { number, .. } => Some(*number),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
     let latin = latin_body(&document.language_code);
     // Crimson Pro carries five stray Greek glyphs (Δ Σ Ω μ π), so per-glyph fallback
     // would split a Greek word across typefaces mid-run. Force whole Greek runs to
@@ -3194,7 +3213,7 @@ fn typst_preamble(document: &ExportDocument, paper_size: &str) -> String {
         ""
     };
     format!(
-        "#set page(paper: \"{paper_size}\", margin: {margins}, numbering: \"1\")\n#set text(font: ({family_list}), size: {size_pt}pt, lang: {}, dir: {direction})\n{word_spacing}#set par(justify: true, leading: {leading_em}em, spacing: {leading_em}em)\n{GNOSIS_FOOTNOTE_RULE}{greek_rule}{hebrew_rule}{heading_rule}{dropcap_rule}{title_rule}#show link: set text(fill: rgb(\"245c8a\"))\n{GNOSIS_IMAGE_RULE}#let gnosis-quote-indent = {quote_indent}\n{GNOSIS_QUOTE_RULE}\n",
+        "#set page(paper: \"{paper_size}\", margin: {margins}, numbering: \"1\")\n#set text(font: ({family_list}), size: {size_pt}pt, lang: {}, dir: {direction})\n{word_spacing}#set par(justify: true, leading: {leading_em}em, spacing: {leading_em}em)\n#let gnosis-max-footnote-number = {max_note_number}\n{GNOSIS_FOOTNOTE_RULE}{greek_rule}{hebrew_rule}{heading_rule}{dropcap_rule}{title_rule}#show link: set text(fill: rgb(\"245c8a\"))\n{GNOSIS_IMAGE_RULE}#let gnosis-quote-indent = {quote_indent}\n{GNOSIS_QUOTE_RULE}\n",
         typst_string(&document.language_code),
         quote_indent = paragraph_indent(&document.language_code),
     )
@@ -3226,17 +3245,16 @@ const HEBREW_RUN_RULE: &str =
 /// lines on each page, so Typst moved its referencing line to the next page instead,
 /// leaving a gap above the footnotes and a widow in the body text. Orphan prevention
 /// stays: a footnote never starts with a lone line at the foot of a page.
-const GNOSIS_FOOTNOTE_RULE: &str = r#"#set footnote.entry(indent: 0em, gap: 0.73em)
+const GNOSIS_FOOTNOTE_RULE: &str = concat!(
+    include_str!("pdf_export/footnote_layout.typ"),
+    r#"#set footnote.entry(indent: 0em, gap: 0.73em)
 #show footnote.entry: it => {
-  let marker-width = 12pt
-  let marker-gap = 3pt
+  let gutter = gnosis-footnote-gutter(gnosis-max-footnote-number)
   let nums = counter(footnote).at(it.note.location())
   let number = numbering(it.note.numbering, ..nums)
-  let marker = link(it.note.location(), number + [.])
-  grid(
-    columns: (marker-width, 1fr),
-    column-gutter: marker-gap,
-    align: (end + top, start + top),
+  let marker = link(it.note.location(), gnosis-footnote-marker(number))
+  gnosis-footnote-line(
+    gutter,
     marker,
     context block[
       #set text(costs: (widow: 0%))
@@ -3245,7 +3263,8 @@ const GNOSIS_FOOTNOTE_RULE: &str = r#"#set footnote.entry(indent: 0em, gap: 0.73
     ],
   )
 }
-"#;
+"#
+);
 
 /// Scales an image to the full text width, but never taller than the space its own
 /// caption leaves on the page. The caption content is passed in purely so it can be
@@ -5175,7 +5194,7 @@ mod tests {
         assert_eq!(dropcap_block_index(&document.blocks, &[0], false), None);
         assert_eq!(
             render_typst_text_block("chapter_heading", "Chapter One", false, false),
-            "#pagebreak(weak: true)\n= Chapter One\n\n"
+            "#pagebreak(weak: true)\n#counter(footnote).update(0)\n= Chapter One\n\n"
         );
         assert!(document_characters(&document).contains(&'B'));
     }
@@ -5217,11 +5236,11 @@ mod tests {
         // page are rebuilt with a baseline number and a stable text column.
         // A third of a footnote line separates consecutive notes.
         assert!(preamble.contains("#set footnote.entry(indent: 0em, gap: 0.73em)"));
-        assert!(preamble.contains("let marker-width = 12pt"));
-        assert!(preamble.contains("let marker-gap = 3pt"));
-        assert!(preamble.contains("number + [.]"));
-        assert!(preamble.contains("columns: (marker-width, 1fr)"));
-        assert!(preamble.contains("column-gutter: marker-gap"));
+        assert!(preamble.contains("gnosis-footnote-gutter(gnosis-max-footnote-number)"));
+        assert!(preamble.contains("let gnosis-footnote-marker-gap = 3pt"));
+        assert!(preamble.contains("text(number-width: \"tabular\", number + [.])"));
+        assert!(preamble.contains("columns: (gutter, prose-width)"));
+        assert!(preamble.contains("column-gutter: gnosis-footnote-marker-gap"));
         assert!(preamble.contains("align: (end + top, start + top)"));
         assert!(preamble
             .contains("first-line-indent: (amount: 1.5em, all: false), spacing: par.leading"));

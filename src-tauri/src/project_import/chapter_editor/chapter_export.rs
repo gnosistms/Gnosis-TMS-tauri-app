@@ -721,36 +721,34 @@ fn combine_export_documents(
     documents: Vec<ExportDocument>,
 ) -> ExportDocument {
     let mut blocks = Vec::new();
-    let mut footnotes = 0;
     let language_code = documents
         .first()
         .map(|document| document.language_code.clone())
         .unwrap_or_else(|| language_code.to_string());
     for mut document in documents {
-        renumber_book_footnote_markers(&mut document.blocks, footnotes);
-        if !matches!(document.blocks.first(), Some(ExportBlock::Text { text_style, text }) if export_text_style(Some(text_style)) == "heading1" && inline_visible_text(text) == document.title)
-        {
-            blocks.push(ExportBlock::Text {
+        match document.blocks.first_mut() {
+            Some(ExportBlock::Text { text_style, text })
+                if export_text_style(Some(text_style)) == "heading1"
+                    && inline_visible_text(text) == document.title =>
+            {
+                // The first authored heading can supply the legacy PDF's title.
+                if !blocks.is_empty() {
+                    *text_style = "chapter_heading".into();
+                }
+            }
+            _ => blocks.push(ExportBlock::Text {
                 text_style: "chapter_heading".into(),
                 text: document.title,
-            });
+            }),
         }
+        rebase_chapter_footnote_markers(&mut document.blocks);
         let offset = blocks.len();
-        let mut count = 0;
         for mut block in document.blocks {
-            if let ExportBlock::Footnote {
-                number,
-                anchor_block,
-                ..
-            } = &mut block
-            {
-                count += 1;
-                *number += footnotes;
+            if let ExportBlock::Footnote { anchor_block, .. } = &mut block {
                 *anchor_block = anchor_block.map(|index| index + offset);
             }
             blocks.push(block);
         }
-        footnotes += count;
     }
     ExportDocument {
         book_parts: Vec::new(),
@@ -760,9 +758,8 @@ fn combine_export_documents(
     }
 }
 
-// Markers are local to their source row, while book footnote numbers are
-// global. Rebase the matching visible markers as well as the footnote records.
-fn renumber_book_footnote_markers(blocks: &mut [ExportBlock], offset: usize) {
+// Use the chapter's printed number in formats that retain bracketed markers.
+fn rebase_chapter_footnote_markers(blocks: &mut [ExportBlock]) {
     let mut replacements: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
     for block in blocks.iter_mut() {
         if let ExportBlock::Footnote {
@@ -775,20 +772,25 @@ fn renumber_book_footnote_markers(blocks: &mut [ExportBlock], offset: usize) {
             replacements
                 .entry(*anchor)
                 .or_default()
-                .insert(*marker, *number + offset);
-            *marker = *number + offset;
+                .insert(*marker, *number);
+            *marker = *number;
         }
     }
     for (anchor, markers) in replacements {
         if let Some(ExportBlock::Text { text, text_style }) = blocks.get_mut(anchor) {
             if export_text_style(Some(text_style)) != "custom_html" {
-                *text = remap_visible_footnote_markers(text, &markers);
+                *text = replace_visible_footnote_markers(text, |marker| {
+                    markers.get(&marker).map(|number| format!("[{number}]"))
+                });
             }
         }
     }
 }
 
-fn remap_visible_footnote_markers(text: &str, markers: &BTreeMap<usize, usize>) -> String {
+fn replace_visible_footnote_markers(
+    text: &str,
+    mut replace: impl FnMut(usize) -> Option<String>,
+) -> String {
     let bytes = text.as_bytes();
     let mut result = String::new();
     let mut last = 0;
@@ -812,13 +814,13 @@ fn remap_visible_footnote_markers(text: &str, markers: &BTreeMap<usize, usize>) 
                 end += 1;
             }
             if slashes.is_multiple_of(2) && end < bytes.len() && bytes[end] == b']' {
-                if let Some(number) = text[index + 1..end]
+                if let Some(replacement) = text[index + 1..end]
                     .parse::<usize>()
                     .ok()
-                    .and_then(|marker| markers.get(&marker))
+                    .and_then(&mut replace)
                 {
                     result.push_str(&text[last..index]);
-                    result.push_str(&format!("[{number}]"));
+                    result.push_str(&replacement);
                     index = end;
                     last = end + 1;
                 }
@@ -2249,13 +2251,45 @@ fn render_md_document(document: &ExportDocument) -> String {
     let mut fragments: Vec<String> = Vec::new();
     let mut footnote_definitions: Vec<String> = Vec::new();
     let mut last_text_fragment: Option<usize> = None;
+    let book = !document.book_parts.is_empty()
+        || document.blocks.iter().any(|block| {
+            matches!(block, ExportBlock::Text { text_style, .. } if text_style == "chapter_heading")
+        });
+    let mut chapter_markers = BTreeMap::<usize, BTreeSet<usize>>::new();
+    let mut text_fragments = BTreeMap::new();
+    if book {
+        for block in &document.blocks {
+            if let ExportBlock::Footnote {
+                marker,
+                anchor_block: Some(anchor),
+                ..
+            } = block
+            {
+                chapter_markers.entry(*anchor).or_default().insert(*marker);
+            }
+        }
+    }
 
-    for block in &document.blocks {
+    for (block_index, block) in document.blocks.iter().enumerate() {
         match block {
             ExportBlock::Text { text_style, text } => {
+                if text_style == "chapter_heading" {
+                    fragments.append(&mut footnote_definitions);
+                    last_text_fragment = None;
+                }
+                let without_markers;
+                let text = if let Some(markers) = chapter_markers.get(&block_index) {
+                    without_markers = replace_visible_footnote_markers(text, |marker| {
+                        markers.contains(&marker).then(String::new)
+                    });
+                    &without_markers
+                } else {
+                    text
+                };
                 if let Some(kind) = list_kind(text_style) {
                     let list = md_list(kind, text);
                     if !list.is_empty() {
+                        text_fragments.insert(block_index, fragments.len());
                         fragments.push(list);
                         last_text_fragment = Some(fragments.len() - 1);
                     }
@@ -2289,6 +2323,7 @@ fn render_md_document(document: &ExportDocument) -> String {
                     // breaks with a backslash hard break.
                     _ => inline.replace('\n', "\\\n"),
                 };
+                text_fragments.insert(block_index, fragments.len());
                 fragments.push(rendered);
                 last_text_fragment = Some(fragments.len() - 1);
             }
@@ -2328,23 +2363,47 @@ fn render_md_document(document: &ExportDocument) -> String {
             }
             // The print policy turned media into link paragraphs.
             ExportBlock::Media { .. } => {}
-            ExportBlock::Footnote { number, text, .. } => {
-                // Continuation lines of a footnote definition are indented four
-                // spaces; a line break is a trailing backslash, as in row text.
+            ExportBlock::Footnote {
+                number,
+                anchor_block,
+                text,
+                ..
+            } => {
+                let indent = if book { "" } else { "    " };
+                let line_break = format!("\\\n{indent}");
+                let paragraph_break = format!("\n\n{indent}");
                 let inline = footnote_paragraphs(text)
                     .iter()
-                    .map(|paragraph| md_inline_text(paragraph).replace('\n', "\\\n    "))
+                    .map(|paragraph| md_inline_text(paragraph).replace('\n', &line_break))
                     .collect::<Vec<_>>()
-                    .join("\n\n    ");
+                    .join(&paragraph_break);
                 if inline.trim().is_empty() {
                     continue;
                 }
-                // The stored footnote is attached to a row, not to an inline position,
-                // so the reference goes at the end of that row's text paragraph.
-                if let Some(index) = last_text_fragment {
-                    let _ = write!(fragments[index], "[^{number}]");
+                if book {
+                    // Markdown footnote extensions assign numbers across the file.
+                    // Link each chapter-local label to a unique target instead.
+                    let target = format!("gnosis-note-{block_index}");
+                    let fragment = anchor_block
+                        .and_then(|anchor| text_fragments.get(&anchor).copied())
+                        .or(last_text_fragment);
+                    if let Some(index) = fragment {
+                        let text = &mut fragments[index];
+                        if !text.ends_with(char::is_whitespace) {
+                            text.push(' ');
+                        }
+                        let _ = write!(text, r"[\[{number}\]](#{target})");
+                    }
+                    footnote_definitions.push(format!(
+                        "<a id=\"{target}\"></a>\n\n\\[{number}\\] {}",
+                        inline.trim()
+                    ));
+                } else {
+                    if let Some(index) = last_text_fragment {
+                        let _ = write!(fragments[index], "[^{number}]");
+                    }
+                    footnote_definitions.push(format!("[^{number}]: {}", inline.trim()));
                 }
-                footnote_definitions.push(format!("[^{number}]: {}", inline.trim()));
             }
         }
     }
@@ -2722,7 +2781,10 @@ fn render_docx_document(
     let mut bookmark_index = document.book_parts.len();
     // The kind of each list row, in order; list n is Word numbering instance n + 1.
     let mut list_kinds = Vec::<ListKind>::new();
-    let numbered_sections = numbered_book_documents(&document.book_parts);
+    let mut numbered_sections = numbered_book_documents(&document.book_parts);
+    for section in &mut numbered_sections {
+        rebase_chapter_footnote_markers(&mut section.blocks);
+    }
 
     let sections: Vec<(Option<&BookPart>, &ExportDocument)> = if document.book_parts.is_empty() {
         vec![(None, document)]
@@ -4036,11 +4098,11 @@ mod tests {
                     },
                     ExportBlock::Text {
                         text_style: "paragraph".into(),
-                        text: "Body [1]".into(),
+                        text: "Body [7]".into(),
                     },
                     ExportBlock::Footnote {
                         number: 1,
-                        marker: 1,
+                        marker: 7,
                         anchor_block: Some(1),
                         text: "Preserved note".into(),
                     },
@@ -4096,6 +4158,7 @@ mod tests {
             assert!(html.contains("<h1>1. First</h1>"));
             assert!(html.contains("<h1>Interlude</h1>"));
             assert!(html.contains("<h1>2. Last</h1>"));
+            assert!(html.contains("<h1>Interlude</h1>\n<p>Body [1]</p>"));
             assert!(render_txt_document(&book).contains("2. LAST"));
             assert!(render_md_document(&book).contains("# 2. Last"));
             assert!(render_rtf_document(&book, false).contains("2. Last"));
@@ -4118,6 +4181,8 @@ mod tests {
             assert!(!xml.contains(" PAGEREF BookItem5 "));
             assert_eq!(xml.contains(" PAGEREF BookItem2Block3 "), include_sections);
             assert!(xml.contains("w:name=\"BookItem2Block3\""));
+            assert!(xml.contains(">Body [1]</w:t>"));
+            assert!(!xml.contains("Body [7]"));
             assert!(xml.contains("Preserved note"));
         }
     }
@@ -4475,12 +4540,16 @@ mod tests {
     }
 
     #[test]
-    fn project_book_export_preserves_order_and_rebases_footnotes_across_formats() {
+    fn project_book_export_preserves_order_and_restarts_footnotes_per_chapter() {
         let chapter = |title: &str, text: &str| ExportDocument {
             book_parts: Vec::new(),
             title: title.into(),
             language_code: "en".into(),
             blocks: vec![
+                ExportBlock::Text {
+                    text_style: "heading1".into(),
+                    text: title.into(),
+                },
                 ExportBlock::Text {
                     text_style: "paragraph".into(),
                     text: text.into(),
@@ -4488,7 +4557,7 @@ mod tests {
                 ExportBlock::Footnote {
                     number: 1,
                     marker: 1,
-                    anchor_block: Some(0),
+                    anchor_block: Some(1),
                     text: format!("Note {title}"),
                 },
             ],
@@ -4513,7 +4582,7 @@ mod tests {
         assert!(matches!(
             book.blocks[5],
             ExportBlock::Footnote {
-                number: 2,
+                number: 1,
                 anchor_block: Some(4),
                 ..
             }
@@ -4522,18 +4591,21 @@ mod tests {
         assert!(
             html.find("<h1>Chapter 2</h1>").unwrap() < html.find("<h1>Chapter 10</h1>").unwrap()
         );
-        assert!(html.contains("[2] Note Chapter 10"));
-        assert!(html.contains("Tenth [2]"));
+        assert!(html.contains("<p>Tenth [1]</p>\n<p class=\"footnote\"><em>[1] Note Chapter 10"));
         assert_eq!(
-            remap_visible_footnote_markers(
+            replace_visible_footnote_markers(
                 r#"字 \[1] <a href="https://example.com/[1]">note [1]</a>"#,
-                &BTreeMap::from([(1, 2)])
+                |marker| (marker == 1).then(|| "[2]".to_string()),
             ),
             r#"字 \[1] <a href="https://example.com/[1]">note [2]</a>"#
         );
         let md = render_md_document(&book);
-        assert!(md.contains("# Chapter 2"));
-        assert!(md.contains("# Chapter 10"));
+        assert!(md.contains(r"Second [\[1\]](#gnosis-note-2)"), "{md}");
+        assert!(md.contains(r"Tenth [\[1\]](#gnosis-note-5)"), "{md}");
+        assert!(md.contains("id=\"gnosis-note-2\"></a>\n\n\\[1\\] Note Chapter 2\n\n# Chapter 10"));
+        assert!(md.contains("id=\"gnosis-note-5\"></a>\n\n\\[1\\] Note Chapter 10"));
+        assert!(render_txt_document(&book).ends_with("Tenth [1]\n\n[1] Note Chapter 10\n"));
+        assert!(render_rtf_document(&book, false).contains("[1] Note Chapter 10"));
         let bytes = render_docx_document(&book, false).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut xml = String::new();
@@ -4543,6 +4615,7 @@ mod tests {
             .unwrap();
         assert_eq!(xml.matches("w:val=\"Heading1\"").count(), 2);
         assert!(xml.find("Second").unwrap() < xml.find("Tenth").unwrap());
+        assert!(xml.contains("[1] Note Chapter 10"));
     }
 
     #[test]
@@ -5575,7 +5648,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_chapters_number_audio_footnotes_through() {
+    fn combined_chapters_restart_numbering_for_text_and_audio_footnotes() {
         let first = build_for_format(
             &[row_with_media(
                 "row-1",
@@ -5606,15 +5679,15 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             notes.iter().map(|note| note.0).collect::<Vec<_>>(),
-            [1, 2, 3]
+            [1, 1, 2]
         );
         assert_eq!(
             notes.iter().map(|note| note.1).collect::<Vec<_>>(),
-            [1, 2, 3]
+            [1, 1, 2]
         );
         assert!(matches!(
             &combined.blocks[notes[2].2],
-            ExportBlock::Text { text, .. } if text == "Two [2]"
+            ExportBlock::Text { text, .. } if text == "Two [1]"
         ));
     }
 

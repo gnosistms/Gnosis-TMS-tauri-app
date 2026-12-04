@@ -313,7 +313,19 @@ fn epub_book_preserves_order_numbering_metadata_and_live_contents() {
         ],
     );
     contents.item.include_section_headings = true;
-    let mut unnumbered = part("chapter", "Afterword", vec![paragraph("paragraph", "End")]);
+    let mut unnumbered = part(
+        "chapter",
+        "Afterword",
+        vec![
+            paragraph("paragraph", "End[1]"),
+            ExportBlock::Footnote {
+                number: 1,
+                marker: 1,
+                anchor_block: Some(0),
+                text: "Afterword note".into(),
+            },
+        ],
+    );
     unnumbered.item.numbered = Some(false);
     doc.book_parts = vec![
         title,
@@ -325,6 +337,19 @@ fn epub_book_preserves_order_numbering_metadata_and_live_contents() {
                 paragraph("heading1", "Chapter One"),
                 paragraph("heading2", "Section"),
                 paragraph("heading3", "Subsection"),
+                paragraph("paragraph", "Start[1] and continue[2]"),
+                ExportBlock::Footnote {
+                    number: 1,
+                    marker: 1,
+                    anchor_block: Some(3),
+                    text: "First note".into(),
+                },
+                ExportBlock::Footnote {
+                    number: 2,
+                    marker: 2,
+                    anchor_block: Some(3),
+                    text: "Second note".into(),
+                },
             ],
         ),
         unnumbered,
@@ -348,8 +373,15 @@ fn epub_book_preserves_order_numbering_metadata_and_live_contents() {
     let styles = file(&files, "EPUB/styles.css");
     assert!(styles.contains(".chapter>h2{font-size:2em;"));
     assert!(styles.contains(".chapter>h3{font-size:1.5em;"));
-    assert!(!file(&files, "EPUB/section-4.xhtml").contains("2. Afterword"));
-    assert!(file(&files, "EPUB/section-4.xhtml").contains(">Afterword</h1>"));
+    assert!(chapter.contains("href=\"#note-4\">[1]</a>"));
+    assert!(chapter.contains("href=\"#note-5\">[2]</a>"));
+    let afterword = file(&files, "EPUB/section-4.xhtml");
+    assert!(!afterword.contains("2. Afterword"));
+    assert!(afterword.contains(">Afterword</h1>"));
+    assert!(afterword.contains("href=\"#note-2\">[1]</a>"));
+    assert!(
+        afterword.contains("href=\"#ref-2\" aria-label=\"Back to text\">[1]</a> Afterword note")
+    );
     assert!(file(&files, "EPUB/nav.xhtml").contains("epub:type=\"toc\""));
 }
 
