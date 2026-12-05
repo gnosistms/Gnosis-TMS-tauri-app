@@ -672,6 +672,10 @@ pub struct AiAssistantTurnResponse {
     #[serde(default)]
     pub draft_translation_text: Option<String>,
     #[serde(default)]
+    pub draft_translation_footnotes: Vec<AiReviewFootnote>,
+    #[serde(default)]
+    pub draft_translation_image_caption: Option<String>,
+    #[serde(default)]
     pub prompt_text: String,
     #[serde(default)]
     pub raw_response: String,

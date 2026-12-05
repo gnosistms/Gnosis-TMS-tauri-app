@@ -809,9 +809,10 @@ test("review sidebar disables review mode buttons while offline", () => {
   assert.match(html, /AI actions are unavailable offline/);
   assert.match(html, /data-action="review-editor-text-now:grammar"[^>]*disabled/);
   assert.match(html, /data-action="review-editor-text-now:meaning"[^>]*disabled/);
+  assert.match(html, /data-action="review-editor-text-now:fluency"[^>]*disabled/);
 });
 
-test("review sidebar renders grammar and translation review actions with tooltips", () => {
+test("review sidebar renders full, grammar, and fluency actions with tooltips", () => {
   const html = renderTranslateSidebar(
     activeEditorChapter({
       sidebarTab: "review",
@@ -835,11 +836,18 @@ test("review sidebar renders grammar and translation review actions with tooltip
   assert.match(html, /Check to see if the translation is correct in addition to checking spelling and grammar\./);
   assert.match(html, /data-action="review-editor-text-now:grammar"/);
   assert.match(html, /data-ai-review-mode="grammar"/);
-  assert.match(html, />Spelling and grammar only<\/span>/);
+  assert.match(html, />Grammar<\/span>/);
   assert.match(html, /Check only for spelling and grammar errors\./);
+  assert.match(html, />Fluency<\/span>/);
+  assert.match(html, /data-ai-review-mode="fluency"/);
+  assert.match(html, /Suggest more natural wording where the translation could read more smoothly, while expressing the same idea in the target language\./);
   assert.ok(
     html.indexOf('data-action="review-editor-text-now:meaning"')
       < html.indexOf('data-action="review-editor-text-now:grammar"'),
+  );
+  assert.ok(
+    html.indexOf('data-action="review-editor-text-now:grammar"')
+      < html.indexOf('data-action="review-editor-text-now:fluency"'),
   );
 });
 
@@ -1459,46 +1467,44 @@ test("review sidebar shows the loading spinner on the active full review button"
     createAiActionConfigurationState(),
   );
 
-  assert.match(html, /Full review\.\.\./);
+  assert.match(html, /class="history-item__review-mode-label">Full review<\/span>/);
   assert.match(html, /button--loading/);
   assert.match(html, /data-action="noop"/);
   assert.match(html, /data-loading-spinner-key="review-editor-text-now:meaning"/);
   assert.match(html, /data-ai-review-mode="meaning"/);
   assert.match(html, /aria-busy="true"/);
-  assert.match(html, />Spelling and grammar only<\/span>/);
+  assert.match(html, />Grammar<\/span>/);
 });
 
-test("review sidebar gives grammar review its own stable loading key", () => {
-  const html = renderTranslateSidebar(
-    activeEditorChapter({
-      sidebarTab: "review",
-      aiReview: {
-        rowId: "row-1",
-        languageCode: "vi",
-        status: "loading",
-        sourceText: "Xin chao",
-        reviewMode: "grammar",
-      },
-    }),
-    [{
-      id: "row-1",
-      sections: [
-        { code: "es", text: "Hola" },
-        { code: "vi", text: "Xin chao" },
-      ],
-    }],
-    languages,
-    "es",
-    "vi",
-    createAiActionConfigurationState(),
-  );
-
-  assert.match(html, /Spelling and grammar only\.\.\./);
-  assert.match(html, /data-loading-spinner-key="review-editor-text-now:grammar"/);
-  assert.match(html, /data-ai-review-mode="grammar"/);
-  assert.match(html, /aria-busy="true"/);
-  assert.match(html, />Full review<\/span>/);
-});
+for (const [mode, label] of [["grammar", "Grammar"], ["fluency", "Fluency"]]) {
+  test(`review sidebar gives ${mode} review its own stable loading key`, () => {
+    const html = renderTranslateSidebar(
+      activeEditorChapter({
+        sidebarTab: "review",
+        aiReview: {
+          rowId: "row-1",
+          languageCode: "vi",
+          status: "loading",
+          sourceText: "Xin chao",
+          reviewMode: mode,
+        },
+      }),
+      [{
+        id: "row-1",
+        sections: [{ code: "es", text: "Hola" }, { code: "vi", text: "Xin chao" }],
+      }],
+      languages,
+      "es",
+      "vi",
+      createAiActionConfigurationState(),
+    );
+    const keys = [...html.matchAll(/data-loading-spinner-key="review-editor-text-now:([^"]+)"/g)];
+    assert.deepEqual(keys.map((match) => match[1]), [mode]);
+    assert.ok(html.includes(`class="history-item__review-mode-label">${label}</span>`));
+    assert.match(html, /aria-busy="true"/);
+    assert.match(html, />Full review<\/span>/);
+  });
+}
 
 test("review sidebar keeps existing AI review suggestions locally applicable offline", () => {
   const html = renderTranslateSidebar(
@@ -1589,7 +1595,7 @@ test("review sidebar keeps full review available after clean grammar-only review
   assert.match(html, /data-action="review-editor-text-now:meaning"/);
   assert.match(html, />Full review<\/span>/);
   assert.match(html, /data-action="review-editor-text-now:grammar"/);
-  assert.match(html, />Spelling and grammar only<\/span>/);
+  assert.match(html, />Grammar<\/span>/);
 });
 
 test("review sidebar keeps both modes available after a clean full review", () => {

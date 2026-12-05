@@ -1,5 +1,6 @@
 import {
   currentEditorAiReviewForSelection,
+  editorAiReviewFootnoteSuggestions,
   applyEditorAiReviewFailed,
   applyEditorAiReviewLoaded,
   applyEditorAiReviewLoading,
@@ -22,6 +23,7 @@ import {
 } from "./editor-footnotes.js";
 import { selectedProjectsTeam, selectedProjectsTeamInstallationId } from "./project-context.js";
 import {
+  EDITOR_AI_REVIEW_MODE_FLUENCY,
   buildEditorAiReviewRequest,
   editorReviewLanguageByCode,
   normalizeEditorAiReviewMode,
@@ -98,11 +100,16 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
     return;
   }
 
+  const mode = normalizeEditorAiReviewMode(reviewMode);
+  if (mode === EDITOR_AI_REVIEW_MODE_FLUENCY && context.languageCode === context.sourceLanguageCode) {
+    showNoticeBadge("Select a target language to improve fluency.", render);
+    return;
+  }
   const reviewRequest = {
     rowId: context.rowId,
     languageCode: context.languageCode,
     requestKey: createAiReviewRequestKey(context.chapterId, context.rowId, context.languageCode),
-    reviewMode: normalizeEditorAiReviewMode(reviewMode),
+    reviewMode: mode,
     sourceText: context.text,
     sourceFootnote: context.footnote,
     sourceImageCaption: context.imageCaption,
@@ -163,15 +170,17 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
         targetText: context.text,
       })
       : [];
-    const qaHintsByRowId = await loadEditorAiReviewQaHints({
-      targetLanguageCode: context.languageCode,
-      rows: [{
-        rowId: context.rowId,
-        text: context.text,
-        footnote: context.footnote,
-        imageCaption: context.imageCaption,
-      }],
-    });
+    const qaHintsByRowId = mode === EDITOR_AI_REVIEW_MODE_FLUENCY
+      ? new Map()
+      : await loadEditorAiReviewQaHints({
+        targetLanguageCode: context.languageCode,
+        rows: [{
+          rowId: context.rowId,
+          text: context.text,
+          footnote: context.footnote,
+          imageCaption: context.imageCaption,
+        }],
+      });
     if (!isCurrent()) return;
     const payload = await invoke("run_ai_review", {
       request: withSelectedInstallation({
@@ -192,9 +201,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
     if (!isCurrent()) return;
 
     const suggestedText = String(payload?.suggestedText ?? "");
-    const suggestedFootnotes = Array.isArray(payload?.suggestedFootnotes)
-      ? payload.suggestedFootnotes
-      : [];
+    const suggestedFootnotes = editorAiReviewFootnoteSuggestions(payload, mode);
     const mergedFootnotes = mergeEditorFootnoteCorrections(
       context.row?.footnotes?.[context.languageCode],
       suggestedFootnotes,

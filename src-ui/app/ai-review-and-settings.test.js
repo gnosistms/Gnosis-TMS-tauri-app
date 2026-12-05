@@ -3020,6 +3020,33 @@ test("applyEditorAssistantDraft does not wait for durable row persistence", asyn
   assert.equal(thread.items.at(-1)?.type, "apply-result");
 });
 
+test("Assistant Apply rejects a draft for a removed footnote before editing the row", async () => {
+  installTranslateFixture({
+    fields: { es: "Source body", vi: "Target body[2]" },
+    footnotes: { vi: [{ marker: 2, text: "Current footnote" }] },
+  });
+  state.editorChapter.assistant.threadsByKey["row-1::es::vi"] = {
+    rowId: "row-1",
+    sourceLanguageCode: "es",
+    targetLanguageCode: "vi",
+    items: [{
+      id: "draft-1",
+      type: "draft-translation",
+      draftTranslationText: "Revised body[2]",
+      draftTranslationFootnotes: [{ marker: 7, text: "Draft of the removed footnote" }],
+    }],
+  };
+  const updates = [];
+  await applyEditorAssistantDraft(() => {}, "draft-1", {
+    updateEditorRowFieldValue: (...args) => updates.push(args),
+    persistEditorRowOnBlur: (...args) => updates.push(args),
+  });
+  const draft = latestAssistantDraft();
+  assert.deepEqual(updates, []);
+  assert.equal(draft?.applyStatus, "error");
+  assert.match(draft?.applyError, /footnote markers must match the current row/);
+});
+
 test("runEditorAiAssistant sends loaded target-language history with the assistant request", async () => {
   installTranslateFixture({
     fields: {

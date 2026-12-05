@@ -43,8 +43,16 @@ function normalizePersistedObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
+export function normalizeEditorAssistantDraftFootnotes(value) {
+  return (Array.isArray(value) ? value : [])
+    .filter((entry) => Number.isSafeInteger(entry?.marker) && entry.marker > 0
+      && typeof entry.text === "string" && entry.text.trim())
+    .map(({ marker, text }) => ({ marker, text: text.trim() }));
+}
+
 export function normalizeEditorAssistantItem(item) {
   const normalizedType = EDITOR_ASSISTANT_ITEM_TYPES.has(item?.type) ? item.type : "assistant-message";
+  const draftTranslationFootnotes = normalizeEditorAssistantDraftFootnotes(item?.draftTranslationFootnotes);
   return {
     id:
       typeof item?.id === "string" && item.id.trim()
@@ -68,6 +76,7 @@ export function normalizeEditorAssistantItem(item) {
     promptText: typeof item?.promptText === "string" ? item.promptText : "",
     draftTranslationText: typeof item?.draftTranslationText === "string" ? item.draftTranslationText : "",
     draftTranslationFootnote: typeof item?.draftTranslationFootnote === "string" ? item.draftTranslationFootnote : "",
+    ...(draftTranslationFootnotes.length ? { draftTranslationFootnotes } : {}),
     draftTranslationImageCaption: typeof item?.draftTranslationImageCaption === "string" ? item.draftTranslationImageCaption : "",
     draftDiffHidden: item?.draftDiffHidden === true,
     applyStatus:

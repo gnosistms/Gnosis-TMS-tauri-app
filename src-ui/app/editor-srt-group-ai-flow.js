@@ -4,15 +4,15 @@ import { srtGroupingEnabled, srtGroupForRow, combineSrtRows } from "./editor-srt
 import { beginSrtGroupEdit, updateSrtGroupDraft, pendingSrtGroupEdits } from "./editor-srt-group-edit-flow.js";
 import { composeSrtGroupText, normalizeSrtGroupText } from "./editor-srt-group-text.js";
 import { ensureEditorAiTranslateProviderReady } from "./editor-ai-translate-flow.js";
-import { buildEditorAiReviewBatchRequest } from "./editor-ai-review-request.js";
+import { buildEditorAiReviewBatchRequest, EDITOR_AI_REVIEW_MODE_FLUENCY } from "./editor-ai-review-request.js";
 import { buildEditorAiTranslationGlossaryHints, buildEditorDerivedGlossaryModel } from "./editor-glossary-highlighting.js";
 import { resolveEditorDerivedGlossaryUsage } from "./editor-derived-glossary-flow.js";
 import { applyStoredSelectedTeamAiActionPreferences, ensureSharedAiActionConfigurationLoaded, resolveAiReviewProviderAndModel, openAiReviewMissingKeyModal } from "./ai-settings-flow.js";
 import { ensureSelectedTeamAiProviderReady } from "./team-ai-flow.js";
 import { selectedProjectsTeamInstallationId } from "./project-context.js";
 import { editorFootnotesPlainText } from "./editor-utils.js";
-import { editorFootnoteMarkerSequencesEqual, mergeEditorFootnoteCorrections, normalizeEditorFootnotes, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
-import { applyEditorAiReviewLoading, applyEditorAiReviewLoaded, applyEditorAiReviewFailed, currentEditorAiReviewForSelection, setEditorAiReview, finishEditorAiReviewApply } from "./editor-ai-review-state.js";
+import { editorFootnoteMarkerSequencesEqual, mergeEditorFootnoteCorrections, normalizeEditorFootnotes } from "./editor-footnotes.js";
+import { applyEditorAiReviewLoading, applyEditorAiReviewLoaded, applyEditorAiReviewFailed, currentEditorAiReviewForSelection, editorAiReviewFootnoteSuggestions, setEditorAiReview, finishEditorAiReviewApply } from "./editor-ai-review-state.js";
 import { logEditorAssistantTranslationDraft } from "./editor-ai-assistant-flow.js";
 import { loadEditorAiReviewQaHints } from "./editor-ai-qa.js";
 import { buildBatchSourceContext } from "./editor-ai-context-window.js";
@@ -110,7 +110,8 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
         return true;
       }
     }
-    const hints = kind === "grammar" ? [] : await groupHints(chapter, combined, source, target, provider);
+    const fluency = kind === EDITOR_AI_REVIEW_MODE_FLUENCY;
+    const hints = kind === "grammar" || fluency ? [] : await groupHints(chapter, combined, source, target, provider);
     const results = [];
     let promptText = "";
     // Bound requests, but validate the entire captured sentence before applying.
@@ -132,8 +133,10 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
             targetImageCaption: row.imageCaptions?.[target.code] ?? "" })),
         };
       } else {
-        const qaHintsByRowId = await loadEditorAiReviewQaHints({ targetLanguageCode: target.code,
-          rows: rows.map((row) => ({ rowId: row.rowId, text: row.fields[target.code] ?? "", footnote: editorFootnotesPlainText(row.footnotes?.[target.code]), imageCaption: row.imageCaptions?.[target.code] ?? "" })) });
+        const qaHintsByRowId = fluency ? new Map() : await loadEditorAiReviewQaHints({
+          targetLanguageCode: target.code,
+          rows: rows.map((row) => ({ rowId: row.rowId, text: row.fields[target.code] ?? "", footnote: editorFootnotesPlainText(row.footnotes?.[target.code]), imageCaption: row.imageCaptions?.[target.code] ?? "" })),
+        });
         request = buildEditorAiReviewBatchRequest({ chapterState: chapter, rows, sourceLanguageCode: source.code,
           targetLanguageCode: target.code, ...provider, reviewMode: kind,
           qaHintsByRowId, installationId: selectedProjectsTeamInstallationId() });
@@ -174,10 +177,15 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
       const groupResults = results.map((result, index) => {
         const member = members[index];
         const notes = normalizeEditorFootnotes(member.footnotes?.[target.code]);
+        const currentText = member.fields[target.code] ?? "";
+        // A clean verdict omits the body. Fluency also omits it for attachment-only edits.
+        const suggestedText = result.reviewed || (fluency && !result.suggestedText.trim())
+          ? currentText : result.suggestedText;
         return {
           ...result,
-          replaceText: result.suggestedText !== (member.fields[target.code] ?? ""),
-          suggestedFootnotes: (result.suggestedFootnotes ?? []).filter((correction) =>
+          suggestedText,
+          replaceText: suggestedText !== currentText,
+          suggestedFootnotes: editorAiReviewFootnoteSuggestions(result, kind).filter((correction) =>
             notes.find((note) => note.marker === correction.marker)?.text !== correction.text),
           suggestedImageCaption: result.suggestedImageCaption === member.imageCaptions?.[target.code]
             ? "" : result.suggestedImageCaption,
@@ -185,7 +193,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
       });
       const hasCorrections = groupResults.some((result) =>
         result.replaceText || result.suggestedFootnotes?.length || result.suggestedImageCaption);
-      const suggested = composeSrtGroupText(results.map((result) => result.suggestedText), edit.markers);
+      const suggested = composeSrtGroupText(groupResults.map((result) => result.suggestedText), edit.markers);
       state.editorChapter = applyEditorAiReviewLoaded(state.editorChapter, {
         ...reviewRequest, suggestedText: suggested, promptText, reviewed: results.every((result) => result.reviewed),
         group: { ...group, captured, results: groupResults, hasCorrections },
@@ -238,7 +246,9 @@ export async function applySrtGroupReview(render, operations) {
   try {
     updateSrtGroupDraft(first, code, composeSrtGroupText(nextParts, edit.markers), { forceSave: true });
     for (const [index, result] of results.entries()) {
-      if (result.suggestedFootnotes?.length) operations.updateEditorRowFieldValue(members[index].rowId, code, serializeEditorFootnotesForLegacy(corrections[index].footnotes), "footnote");
+      for (const { marker, text } of result.suggestedFootnotes ?? []) {
+        operations.updateEditorRowFieldValue(members[index].rowId, code, text, "footnote", { marker });
+      }
       if (result.suggestedImageCaption) operations.updateEditorRowFieldValue(members[index].rowId, code, result.suggestedImageCaption, "image-caption");
     }
     saved = await operations.flushDirtyEditorRows(render);

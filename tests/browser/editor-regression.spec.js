@@ -2363,6 +2363,88 @@ test.describe("editor regressions", () => {
     await expect(appliedEditorField).toHaveValue("Ban dich da duoc ap dung.");
   });
 
+  test("assistant rewrites an existing caption and a numbered footnote through Apply", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const body = "Nội dung[2][7].";
+    const originalCaption = "Bức ảnh cũ.";
+    const footnotes = [{ marker: 2, text: "Ghi chú thứ nhất." }, { marker: 7, text: "Ghi chú cũ." }];
+    const revisedCaption = "Bức ảnh buổi sáng.";
+    const revisedFootnote = "Ghi chú về buổi sáng.";
+    await page.addInitScript(({ caption, note }) => {
+      globalThis.__gnosisMockTauriHandlers = {
+        load_ai_provider_secret: () => "mock-key",
+        run_ai_assistant_turn({ request }) {
+          return request.userMessage.includes("[7]")
+            ? { assistantText: "", draftTranslationFootnotes: [{ marker: 7, text: note }] }
+            : { assistantText: "", draftTranslationImageCaption: caption };
+        },
+      };
+    }, { caption: revisedCaption, note: revisedFootnote });
+    await mountEditorFixture(page, {
+      rowCount: 1,
+      languages: [
+        { code: "es", name: "Spanish", role: "source" },
+        { code: "vi", name: "Vietnamese", role: "target" },
+        { code: "en", name: "English" },
+      ],
+      glossarySourceLanguageCode: "en",
+      glossaryTargetLanguageCode: "vi",
+      fieldsByRowId: { [rowId]: { es: "", vi: body } },
+      imagesByRowId: { [rowId]: { vi: { kind: "url", url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'/%3E" } } },
+      aiActionConfig: {
+        detailedConfiguration: false,
+        unified: { providerId: "openai", modelId: "gpt-5.4" },
+      },
+    }, { mockTauri: true });
+    await page.evaluate(async ({ caption, notes }) => {
+      const { state } = await import("/app/state.js");
+      const [row] = state.editorChapter.rows;
+      const imageCaptions = { ...row.imageCaptions, vi: caption };
+      const footnotes = { ...row.footnotes, vi: notes };
+      state.editorChapter.rows = [{ ...row, footnotes, imageCaptions, persistedFootnotes: footnotes, persistedImageCaptions: imageCaptions }];
+    }, { caption: originalCaption, notes: footnotes });
+
+    await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+    const composer = page.locator("[data-editor-assistant-draft]");
+    const panel = page.locator(`[data-editor-language-panel][data-row-id="${rowId}"][data-language-code="vi"]`);
+    const caption = panel.locator("[data-editor-image-caption-button]");
+    const note = panel.locator('[data-editor-footnote-display][data-footnote-marker="7"] [data-editor-display-text]');
+
+    await composer.fill("Please rewrite the image caption.");
+    await composer.press("Enter");
+    const captionDraft = page.locator(".assistant-item").filter({ has: page.getByText("Image caption", { exact: true }) });
+    await expect(captionDraft.locator(".history-diff__insert")).toBeVisible();
+    await captionDraft.getByRole("button", { name: "Hide diff" }).click();
+    await expect(captionDraft.locator(".assistant-item__draft")).toHaveText(revisedCaption);
+    await captionDraft.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(caption).toHaveText(revisedCaption);
+    await expect(captionDraft.getByRole("button", { name: "Applied", exact: true })).toBeDisabled();
+
+    await composer.fill("Rewrite footnote [7] to sound more natural.");
+    await composer.press("Enter");
+    const footnoteDraft = page.locator(".assistant-item").filter({ has: page.getByText("Footnote [7]", { exact: true }) });
+    await expect(footnoteDraft.locator(".history-diff__insert")).toBeVisible();
+    await footnoteDraft.getByRole("button", { name: "Hide diff" }).click();
+    await expect(footnoteDraft.locator(".assistant-item__draft")).toHaveText(revisedFootnote);
+    await footnoteDraft.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(note).toHaveText(revisedFootnote);
+    await expect(footnoteDraft.getByRole("button", { name: "Applied", exact: true })).toBeDisabled();
+
+    const readCalls = async (command) => (await readMockTauriState(page)).invocations.filter((entry) => entry.command === command);
+    const [captionRequest, footnoteRequest] = (await readCalls("run_ai_assistant_turn")).map((entry) => entry.payload.request);
+    expect(captionRequest.row.targetImageCaption).toBe(originalCaption);
+    expect(footnoteRequest.kind).toBe("translate_refinement");
+    expect(footnoteRequest.row.targetFootnotes).toEqual(footnotes);
+    expect(footnoteRequest.transcript).toContainEqual({ role: "assistant", text: `Draft image caption:\n${revisedCaption}` });
+    expect(await readCalls("prepare_editor_ai_translated_glossary")).toHaveLength(0);
+    const readDraftSaves = async () => (await readCalls("update_gtms_editor_row_fields"))
+      .map((entry) => entry.payload.input).filter((input) => input.operation === "ai-assistant-apply");
+    await expect.poll(readDraftSaves).toMatchObject([
+      { rowId, fields: { vi: body }, footnotes: { vi: "[2] Ghi chú thứ nhất.\n\n[7] Ghi chú cũ." }, imageCaptions: { vi: revisedCaption } },
+      { rowId, fields: { vi: body }, footnotes: { vi: `[2] Ghi chú thứ nhất.\n\n[7] ${revisedFootnote}` }, imageCaptions: { vi: revisedCaption } },
+    ]);
+  });
+
   test("translate action shows a spinner while translation is running", async ({ page }) => {
     await mountEditorFixture(page, {
       rowCount: 6,
@@ -6545,6 +6627,9 @@ test.describe("editor regressions", () => {
     await expect(dialog).toContainText(
       "This same image was also used in Appendix and Epilogue. Are you sure you want to use it again here?",
     );
+    await expect(dialog).toContainText(
+      "If you insert the image again, you can keep duplicates in WordPress exports and exclude them under Redundancy checks when exporting the project to PDF.",
+    );
     await expect(dialog.getByRole("button", { name: "Insert image" })).toBeFocused();
     expect(await commandWasInvoked("save_gtms_editor_language_image_url")).toBe(false);
 
@@ -7951,6 +8036,78 @@ test("connected row remains selected when soft deletion joins an expanded sectio
   await expect.poll(() => page.evaluate(() => window.__gnosisDebug.readEditorState().activeRowId)).toBeNull();
 });
 
+test("Fluency keeps review modes on one line and shows Apply above them", async ({ page }) => {
+  const rowId = "fixture-row-0001";
+  const original = "She gave a nod of her head.";
+  const revision = "She nodded.";
+  await page.setViewportSize({ width: 1003, height: 720 });
+  await page.addInitScript((revision) => {
+    const reviewReady = new Promise((resolve) => { globalThis.__resolveFluencyReview = resolve; });
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      async run_ai_review({ request }) {
+        const reviewed = request.latestTranslation === revision;
+        if (!reviewed) await reviewReady;
+        return { reviewed, suggestedText: reviewed ? "" : revision, suggestedFootnotes: [], suggestedImageCaption: "" };
+      },
+    };
+  }, revision);
+  await mountEditorFixture(page, {
+    rowCount: 1, chapterStatus: "ready",
+    languages: [{ code: "es", name: "Spanish", role: "source" }, { code: "en", name: "English", role: "target" }],
+    fieldsByRowId: { [rowId]: { es: "Asintió.", en: original } },
+  }, { mockTauri: true });
+  await activateMainEditorField(page, rowId, "es");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  const review = page.locator('[data-editor-review-section="ai-review"]');
+  const modes = review.getByRole("group", { name: "Review modes" });
+  const fluency = modes.getByRole("button", { name: "Fluency", exact: true });
+  const apply = review.getByRole("button", { name: "Apply", exact: true });
+  const calls = async (command) => (await readMockTauriState(page)).invocations.filter((entry) => entry.command === command);
+  const modeColumns = async () => {
+    const buttons = await modes.getByRole("button").evaluateAll((elements) => elements.map((button) => {
+      const { left, right } = button.getBoundingClientRect();
+      return { row: button.offsetTop, left, right };
+    }));
+    const bounds = await modes.boundingBox();
+    expect(buttons).toHaveLength(3);
+    expect(new Set(buttons.map(({ row }) => row)).size).toBe(1);
+    expect(buttons.at(-1).right).toBeLessThanOrEqual(bounds.x + bounds.width);
+    return buttons.map(({ left, right }) => [left, right]);
+  };
+
+  await fluency.click();
+  await expect(page.getByText("Select a target language to improve fluency.", { exact: true })).toBeVisible();
+  expect(await calls("run_ai_review")).toHaveLength(0);
+  await activateMainEditorField(page, rowId, "en");
+  await page.evaluate(() => document.fonts.ready);
+  await expect(modes.getByRole("button")).toHaveText(["Full review", "Grammar", "Fluency"]);
+  const idleColumns = await modeColumns();
+  await fluency.click();
+  await expect(fluency).toHaveAttribute("aria-busy", "true");
+  expect(await modeColumns()).toEqual(idleColumns);
+  await page.evaluate(() => globalThis.__resolveFluencyReview());
+  await expect(apply).toBeEnabled();
+  const [applyBounds, modeBounds] = await Promise.all([apply.boundingBox(), modes.boundingBox()]);
+  expect(applyBounds.y + applyBounds.height).toBeLessThan(modeBounds.y);
+  expect(await modeColumns()).toEqual(idleColumns);
+  await expect(fluency).toBeInViewport({ ratio: 1 });
+  await expect(review.locator(".history-diff__insert").first()).toBeVisible();
+  const [call] = await calls("run_ai_review");
+  expect(call.payload.request).toMatchObject({
+    reviewMode: "fluency", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
+  });
+  expect(await calls("update_gtms_editor_row_fields")).toHaveLength(0);
+  await apply.click();
+  await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::en`]?.[0]?.plainText).toBe(revision);
+  await expect(apply).toHaveCount(0);
+
+  await fluency.click();
+  await expect(review.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
+  await expect(apply).toHaveCount(0);
+  expect(await calls("update_gtms_editor_row_fields")).toHaveLength(1);
+});
+
 test("AI review remains visible after editing, replacing the review, and reopening the file", async ({ page }) => {
   await page.addInitScript(() => {
     globalThis.__gnosisMockTauriHandlers = {
@@ -7971,7 +8128,7 @@ test("AI review remains visible after editing, replacing the review, and reopeni
   await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
   const review = page.locator('[data-editor-review-section="ai-review"]');
   const full = review.getByRole("button", { name: "Full review", exact: true });
-  const grammar = review.getByRole("button", { name: "Spelling and grammar only", exact: true });
+  const grammar = review.getByRole("button", { name: "Grammar", exact: true });
   await full.click();
   await expect(review.locator(".history-item__content")).toContainText("Full");
   await expect(full).toBeEnabled();

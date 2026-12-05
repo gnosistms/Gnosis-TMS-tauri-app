@@ -19,6 +19,7 @@ import { srtLinguisticRow } from "./editor-srt-grouping.js";
 // See plans/ai-review-clarity-flags-plan.md.
 export const EDITOR_AI_REVIEW_MODE_CLARITY = "clarity";
 export const EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS = "meaning-comments";
+export const EDITOR_AI_REVIEW_MODE_FLUENCY = "fluency";
 
 export function isEditorAiReviewMeaningMode(mode) {
   return mode === "meaning" || mode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
@@ -28,9 +29,14 @@ export function isEditorAiReviewCommentMode(mode) {
   return mode === EDITOR_AI_REVIEW_MODE_CLARITY || mode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
 }
 
+export function normalizeEditorRowAiReviewMode(value) {
+  const mode = String(value ?? "").trim();
+  return mode === "meaning" || mode === EDITOR_AI_REVIEW_MODE_FLUENCY ? mode : "grammar";
+}
+
 export function normalizeEditorAiReviewMode(value) {
   const mode = String(value ?? "").trim();
-  return isEditorAiReviewMeaningMode(mode) || mode === EDITOR_AI_REVIEW_MODE_CLARITY ? mode : "grammar";
+  return isEditorAiReviewCommentMode(mode) ? mode : normalizeEditorRowAiReviewMode(mode);
 }
 
 export function readEditorReviewRowFieldText(row, languageCode) {
@@ -247,6 +253,7 @@ export function buildEditorAiReviewRequest({
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
   const clarity = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
   const meaning = isEditorAiReviewMeaningMode(normalizedReviewMode);
+  const includeSourceSections = meaning || normalizedReviewMode === EDITOR_AI_REVIEW_MODE_FLUENCY;
   const rowId = rowIdentity(row);
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
   const targetLanguage = editorReviewLanguageByCode(chapterState, targetLanguageCode);
@@ -262,10 +269,10 @@ export function buildEditorAiReviewRequest({
     text: target.latestTranslation,
     ...target,
     sourceText: clarity ? "" : readEditorReviewRowFieldText(row, sourceLanguageCode),
-    sourceFootnotes: meaning
+    sourceFootnotes: includeSourceSections
       ? readEditorReviewRowFootnotes(row, sourceLanguageCode)
       : [],
-    sourceImageCaption: meaning
+    sourceImageCaption: includeSourceSections
       ? readEditorReviewRowImageCaption(row, sourceLanguageCode)
       : "",
     sourceLanguageCode,
@@ -312,6 +319,7 @@ export function buildEditorAiReviewBatchRequest({
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
   const meaning = isEditorAiReviewMeaningMode(normalizedReviewMode);
   const clarity = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
+  const includeSourceSections = meaning || normalizedReviewMode === EDITOR_AI_REVIEW_MODE_FLUENCY;
   const rowList = Array.isArray(rows) ? rows : [];
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
   const targetLanguage = editorReviewLanguageByCode(chapterState, targetLanguageCode);
@@ -324,9 +332,9 @@ export function buildEditorAiReviewBatchRequest({
     return {
       rowId,
       ...target,
-      sourceText: meaning ? readEditorReviewRowFieldText(row, sourceLanguageCode) : "",
-      sourceFootnotes: meaning ? readEditorReviewRowFootnotes(row, sourceLanguageCode) : [],
-      sourceImageCaption: meaning ? readEditorReviewRowImageCaption(row, sourceLanguageCode) : "",
+      sourceText: includeSourceSections ? readEditorReviewRowFieldText(row, sourceLanguageCode) : "",
+      sourceFootnotes: includeSourceSections ? readEditorReviewRowFootnotes(row, sourceLanguageCode) : [],
+      sourceImageCaption: includeSourceSections ? readEditorReviewRowImageCaption(row, sourceLanguageCode) : "",
       alternateLanguageTexts: includeBodyContext
         ? buildEditorAiReviewAlternateLanguageTexts(chapterState, row, sourceLanguageCode, targetLanguageCode)
         : [],

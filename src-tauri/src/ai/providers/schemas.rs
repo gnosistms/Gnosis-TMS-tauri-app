@@ -82,16 +82,37 @@ pub(crate) fn output_schema(output_format: &AiPromptOutputFormat) -> Option<Outp
             json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["responseKind", "assistantText", "draftTranslationText"],
+                "required": [
+                    "responseKind", "assistantText", "draftTranslationText",
+                    "draftTranslationFootnotes", "draftTranslationImageCaption"
+                ],
                 "properties": {
                     "responseKind": {
                         "type": "string",
-                        "enum": ["translation_draft", "commentary", "mixed", "error"]
+                        "enum": ["translation_draft", "commentary", "mixed", "clarification", "error"]
                     },
                     "assistantText": {
                         "type": "string"
                     },
                     "draftTranslationText": {
+                        "anyOf": [
+                            { "type": "string" },
+                            { "type": "null" }
+                        ]
+                    },
+                    "draftTranslationFootnotes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["marker", "text"],
+                            "properties": {
+                                "marker": { "type": "integer", "minimum": 1 },
+                                "text": { "type": "string" }
+                            }
+                        }
+                    },
+                    "draftTranslationImageCaption": {
                         "anyOf": [
                             { "type": "string" },
                             { "type": "null" }
