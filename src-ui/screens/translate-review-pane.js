@@ -19,6 +19,29 @@ import {
   renderHistoryNote,
 } from "./translate-history-shared.js";
 
+const reviewModes = {
+  meaning: {
+    label: "Full review",
+    tooltip: "Check to see if the translation is correct in addition to checking spelling and grammar.",
+    tooltipAlign: "start",
+    cleanStatus: "Looks good!",
+    cleanMessage: "Your translation looks good!",
+  },
+  grammar: {
+    label: "Grammar",
+    tooltip: "Check only for spelling and grammar errors.",
+    cleanStatus: "Grammar okay",
+    cleanMessage: "Spelling and grammar look good!",
+  },
+  fluency: {
+    label: "Fluency",
+    tooltip: "Suggest more natural wording where the translation could read more smoothly, while expressing the same idea in the target language.",
+    tooltipAlign: "end",
+    cleanStatus: "Reads naturally",
+    cleanMessage: "The translation reads naturally.",
+  },
+};
+
 function renderAiReviewPromptDetails(aiReview) {
   const promptText = typeof aiReview?.promptText === "string" ? aiReview.promptText.trim() : "";
   if (!promptText) {
@@ -38,21 +61,21 @@ function renderAiReviewPromptDetails(aiReview) {
   `;
 }
 
-function renderAiReviewModeButton({ label, action, reviewMode, tooltip, isLoading = false, disabled = false }) {
-  const tooltipMarkup = tooltipAttributes(tooltip, { align: "start" });
+function renderAiReviewModeButton({ label, action, reviewMode, tooltip, tooltipAlign, isLoading = false, disabled = false }) {
+  const tooltipMarkup = tooltipAttributes(tooltip, { align: tooltipAlign });
   const reviewModeAttribute = reviewMode ? ` data-ai-review-mode="${escapeHtml(reviewMode)}"` : "";
   if (isLoading) {
     return `
-      <button class="button button--primary button--loading" data-action="noop"${loadingSpinnerKeyAttribute(action)}${reviewModeAttribute} disabled aria-busy="true"${tooltipMarkup}>
+      <button class="button button--primary button--compact button--loading" data-action="noop"${loadingSpinnerKeyAttribute(action)}${reviewModeAttribute} disabled aria-busy="true"${tooltipMarkup}>
         <span class="button__spinner" aria-hidden="true"></span>
-        <span>${escapeHtml(label)}...</span>
+        <span class="history-item__review-mode-label">${escapeHtml(label)}</span>
       </button>
     `;
   }
 
   return `
     <button
-      class="button button--primary${disabled ? " is-disabled" : ""}"
+      class="button button--primary button--compact${disabled ? " is-disabled" : ""}"
       data-action="${escapeHtml(action)}"
       ${reviewModeAttribute}
       ${disabled ? 'disabled aria-disabled="true"' : ""}
@@ -188,8 +211,8 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       || pendingSrtGroupEdits(editorChapter, { rowIds: groupReview.memberRowIds }).length > 0;
     aiReview.showSuggestion = groupReview.hasCorrections;
     aiReview.showLooksGoodMessage = !aiReview.isStale && !groupReview.hasCorrections;
-    aiReview.fullReviewPassed = aiReview.showLooksGoodMessage && aiReview.reviewMode === "meaning";
   }
+  const currentMode = reviewModes[aiReview.reviewMode];
   const aiReviewMeta = offlineMode === true
     ? "Offline"
     : aiReview.status === "loading"
@@ -197,9 +220,7 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
     : aiReview.status === "applying"
       ? "Applying..."
       : aiReview.showLooksGoodMessage
-        ? aiReview.fullReviewPassed
-          ? "Looks good!"
-          : "Grammar okay"
+        ? currentMode.cleanStatus
       : aiReview.showSuggestion
         ? "Suggestion"
         : aiReview.status === "error"
@@ -226,24 +247,17 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
     })
     : "";
   const reviewDisabled = readOnly || offlineMode || aiReview.status === "loading" || aiReview.status === "applying";
-  const reviewModeButtons = `
-    ${renderAiReviewModeButton({
-      label: "Full review",
-      action: "review-editor-text-now:meaning",
-      reviewMode: "meaning",
-      tooltip: "Check to see if the translation is correct in addition to checking spelling and grammar.",
-      isLoading: aiReview.status === "loading" && aiReview.reviewMode === "meaning",
+  const reviewModeButtons = Object.entries(reviewModes).map(([mode, { label, tooltip, tooltipAlign }]) =>
+    renderAiReviewModeButton({
+      label,
+      action: `review-editor-text-now:${mode}`,
+      reviewMode: mode,
+      tooltip,
+      tooltipAlign,
+      isLoading: aiReview.status === "loading" && aiReview.reviewMode === mode,
       disabled: reviewDisabled,
-    })}
-    ${renderAiReviewModeButton({
-      label: "Spelling and grammar only",
-      action: "review-editor-text-now:grammar",
-      reviewMode: "grammar",
-      tooltip: "Check only for spelling and grammar errors.",
-      isLoading: aiReview.status === "loading" && aiReview.reviewMode !== "meaning",
-      disabled: reviewDisabled,
-    })}
-  `;
+    })
+  ).join("");
   const applyButton = secondaryButton(
     aiReview.status === "applying" ? "Applying..." : "Apply",
     "apply-editor-ai-review",
@@ -310,13 +324,11 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
               ${groupReview ? renderSrtReviewSuggestions(groupReview, activeRow, activeLanguage) : renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, showStaleReview && !aiReview.showSuggestion, paragraphs)}
               <p class="history-item__meta">Compared with the current text in the editor.</p>
             ` : aiReview.showLooksGoodMessage ? `
-              <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${escapeHtml(aiReview.fullReviewPassed ? "Your translation looks good!" : "Spelling and grammar look good!")}</p>
+              <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${escapeHtml(currentMode.cleanMessage)}</p>
             ` : ""}
-            <div class="history-item__footer">
-              <div class="history-item__actions history-item__actions--review">
-                ${aiReview.showSuggestion ? applyButton : ""}
-                ${reviewModeButtons}
-              </div>
+            ${aiReview.showSuggestion ? `<div class="history-item__actions">${applyButton}</div>` : ""}
+            <div class="history-item__actions history-item__actions--review" role="group" aria-label="Review modes">
+              ${reviewModeButtons}
             </div>
             ${renderAiReviewPromptDetails(aiReview)}
           </article>

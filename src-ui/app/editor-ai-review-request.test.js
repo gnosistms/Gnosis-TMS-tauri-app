@@ -280,11 +280,36 @@ test("AI Review clarity requests list the glossary terms underlined in the rows"
   assert.equal("glossaryTerms" in buildEditorAiReviewBatchRequest(request({ rows: state.rows, reviewMode: "grammar" })), false);
 });
 
-test("normalizeEditorAiReviewMode keeps the four AI Review modes", () => {
+test("normalizeEditorAiReviewMode keeps each supported AI Review mode", () => {
   assert.equal(normalizeEditorAiReviewMode(" meaning-comments "), "meaning-comments");
+  assert.equal(normalizeEditorAiReviewMode(" fluency "), "fluency");
   assert.equal(normalizeEditorAiReviewMode("clarity"), "clarity");
   assert.equal(normalizeEditorAiReviewMode(" meaning "), "meaning");
   assert.equal(normalizeEditorAiReviewMode("other"), "grammar");
+});
+
+test("fluency requests pair existing target passages with the matching source sections", () => {
+  const chapter = chapterState();
+  const row = chapter.rows[1];
+  row.footnotes = { es: [{ marker: 2, text: "Fuente" }], vi: [{ marker: 7, text: "Bản dịch" }] };
+  row.imageCaptions = { es: "Foto", vi: "Ảnh" };
+  const options = {
+    chapterState: chapter, sourceLanguageCode: "es", targetLanguageCode: "vi", reviewMode: "fluency",
+  };
+  const single = buildEditorAiReviewRequest({ ...options, row });
+  const grouped = buildEditorAiReviewBatchRequest({ ...options, rows: [row] });
+  for (const request of [single, grouped]) {
+    assert.equal(request.reviewMode, "fluency");
+    assert.equal(request.targetLanguage, "Vietnamese");
+  }
+  for (const passage of [single, grouped.rows[0]]) {
+    assert.equal(passage.sourceText, row.fields.es);
+    assert.equal(passage.latestTranslation, row.fields.vi);
+    assert.deepEqual(passage.sourceFootnotes, row.footnotes.es);
+    assert.deepEqual(passage.footnotes, row.footnotes.vi);
+    assert.equal(passage.sourceImageCaption, row.imageCaptions.es);
+    assert.equal(passage.imageCaption, row.imageCaptions.vi);
+  }
 });
 
 test("editorAiReviewContentFingerprint changes with the text, footnotes, and caption only", () => {

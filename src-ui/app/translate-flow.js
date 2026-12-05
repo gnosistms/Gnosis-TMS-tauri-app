@@ -59,6 +59,7 @@ import {
   applyEditorAiReview as applyEditorAiReviewFlow,
   runEditorAiReview as runEditorAiReviewFlow,
 } from "./editor-ai-review-flow.js";
+import { normalizeEditorRowAiReviewMode } from "./editor-ai-review-request.js";
 import {
   cancelEditorAiReviewAllModal as cancelEditorAiReviewAllModalFlow,
   confirmEditorAiReviewAll as confirmEditorAiReviewAllFlow,
@@ -538,7 +539,7 @@ export function toggleEditorReviewSectionExpanded(sectionKey) {
 }
 
 export async function runEditorAiReview(render, reviewMode) {
-  if (await runSrtGroupAi(render, reviewMode === "meaning" ? "meaning" : "grammar", null, {
+  if (await runSrtGroupAi(render, normalizeEditorRowAiReviewMode(reviewMode), null, {
     flushDirtyEditorRows, updateEditorRowFieldValue,
   })) return;
   await runEditorAiReviewFlow(render, reviewMode);

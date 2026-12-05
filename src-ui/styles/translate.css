@@ -2800,8 +2800,30 @@
 }
 
 .history-item__actions--review {
-  flex-shrink: 1;
   flex-wrap: wrap;
+  gap: 8px;
+}
+
+.history-item__actions--review > .button {
+  padding-inline: 10px;
+}
+
+/* The label keeps the button's width while the spinner is visible. */
+.history-item__actions--review > .button--loading {
+  display: inline-grid;
+  place-items: center;
+}
+
+.history-item__actions--review > .button--loading > span {
+  grid-area: 1 / 1;
+}
+
+.history-item__review-mode-label {
+  opacity: 0;
+}
+
+[data-editor-review-section="ai-review"] .history-item__actions [data-tooltip]::before {
+  max-width: 16rem;
 }
 
 .editor-image-preview-overlay {

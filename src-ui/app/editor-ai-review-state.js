@@ -1,4 +1,5 @@
 import { mergeEditorFootnoteCorrections, normalizeEditorFootnotes, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
+import { EDITOR_AI_REVIEW_MODE_FLUENCY, normalizeEditorRowAiReviewMode } from "./editor-ai-review-request.js";
 import { readPersistentValue, removePersistentValue, writePersistentValue } from "./persistent-store.js";
 import { scopedTeamStorageKey, teamCacheKey } from "./team-cache.js";
 import { createEditorAiReviewState } from "./state.js";
@@ -10,6 +11,13 @@ function comparableText(value) {
 // Providers may echo unchanged fields alongside a correction to another field.
 function correctedText(suggested, source) {
   return suggested.trim() && comparableText(suggested) !== comparableText(source) ? suggested : "";
+}
+
+export function editorAiReviewFootnoteSuggestions(response, mode) {
+  const notes = Array.isArray(response?.suggestedFootnotes) ? response.suggestedFootnotes : [];
+  return mode === EDITOR_AI_REVIEW_MODE_FLUENCY
+    ? notes.filter((note) => typeof note?.text === "string" && note.text.trim())
+    : notes;
 }
 
 function normalizeEditorAiReviewState(aiReview) {
@@ -32,7 +40,7 @@ function normalizeEditorAiReviewState(aiReview) {
       : [],
     suggestedImageCaption: typeof aiReview?.suggestedImageCaption === "string" ? aiReview.suggestedImageCaption : "",
     promptText: typeof aiReview?.promptText === "string" ? aiReview.promptText : "",
-    reviewMode: aiReview?.reviewMode === "meaning" ? "meaning" : "grammar",
+    reviewMode: normalizeEditorRowAiReviewMode(aiReview?.reviewMode),
     reviewed: typeof aiReview?.reviewed === "boolean" ? aiReview.reviewed : null,
   };
 }

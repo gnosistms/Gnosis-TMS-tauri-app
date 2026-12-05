@@ -585,6 +585,53 @@ test("a new footnote belongs to the fragment containing the cursor", async ({ pa
   })).toBe("target1");
 });
 
+test("Improve fluency applies grouped edits to the suggested cue, numbered footnote, and caption", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(async () => {
+    const { state } = await import("/app/state.js");
+    const row = state.editorChapter.rows[1];
+    row.fields.vi = row.persistedFields.vi = "target2[2][7]";
+    row.footnotes.vi = row.persistedFootnotes.vi = "[2] Keep this note.\n\n[7] The old wording.";
+    row.imageCaptions.vi = row.persistedImageCaptions.vi = "A view of a river.";
+    window.__srtStored[1].fields.vi = row.fields.vi;
+    window.__srtStored[1].footnotes.vi = row.footnotes.vi;
+    window.__srtStored[1].imageCaptions.vi = row.imageCaptions.vi;
+    await window.__gnosisDebug.patchFixtureRow(row.rowId, {});
+    window.__srtAiResults = state.editorChapter.rows.slice(0, 3).map((cue, index) => ({
+      rowId: cue.rowId, reviewed: index === 2,
+      suggestedText: index === 0 ? "Revised first cue" : "",
+      suggestedFootnotes: index === 1 ? [{ marker: 2, text: "" }, { marker: 7, text: "A clearer note." }] : [],
+      suggestedImageCaption: index === 1 ? "The river." : "",
+    }));
+  });
+  await page.getByRole("button", { name: "Group fragments", exact: true }).click();
+  await target(page).click();
+  const fluency = page.getByRole("button", { name: "Fluency", exact: true });
+  const apply = page.locator('[data-action="apply-editor-ai-review"]');
+  await fluency.click();
+  await expect(apply).toBeVisible();
+  const request = await page.evaluate(() => window.__srtCalls.find((call) => call.command === "run_ai_review_batch").args.request);
+  expect(request).toMatchObject({
+    reviewMode: "fluency", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
+    sentenceTargetText: "target1 target2[2][7] target3",
+  });
+  expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
+  await apply.click();
+  await expect.poll(() => storedTargets(page)).toEqual(["Revised first cue", "target2[2][7]", "target3"]);
+  expect(await page.evaluate(() => window.__srtStored[1].footnotes.vi)).toBe("[2] Keep this note.\n\n[7] A clearer note.");
+  expect(await page.evaluate(() => window.__srtStored[1].imageCaptions.vi)).toBe("The river.");
+
+  await page.evaluate(() => {
+    window.__srtAiResults = window.__srtStored.slice(0, 3).map(({ rowId }) => ({
+      rowId, reviewed: true, suggestedText: "", suggestedFootnotes: [], suggestedImageCaption: "",
+    }));
+  });
+  await fluency.click();
+  await expect(page.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
+  await expect(apply).toHaveCount(0);
+  expect(await page.evaluate(() => window.__srtCalls.filter((call) => call.command.startsWith("update_gtms")).length)).toBe(1);
+});
+
 test("a grouped review saves footnote-only corrections in the same guarded batch", async ({ page }) => {
   await mount(page);
   await page.evaluate(async () => {

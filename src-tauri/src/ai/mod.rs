@@ -32,6 +32,7 @@ use crate::ai_secret_storage::load_ai_provider_secret;
 use crate::project_import::unescaped_footnote_marker_sequence;
 
 const MEANING_COMMENT_REVIEW_MODE: &str = "meaning-comments";
+const FLUENCY_REVIEW_MODE: &str = "fluency";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +61,7 @@ fn normalize_review_mode(request: &AiReviewRequest) -> Option<&str> {
     match request.review_mode.as_deref().unwrap_or("").trim() {
         "grammar" => Some("grammar"),
         "meaning" => Some("meaning"),
+        FLUENCY_REVIEW_MODE => Some(FLUENCY_REVIEW_MODE),
         MEANING_COMMENT_REVIEW_MODE => Some(MEANING_COMMENT_REVIEW_MODE),
         clarity_review::CLARITY_REVIEW_MODE => Some(clarity_review::CLARITY_REVIEW_MODE),
         _ => None,
@@ -154,6 +156,31 @@ fn review_footnote_marker_guidance() -> &'static str {
     "Footnote markers are immutable identifiers owned by the application. Never add, remove, duplicate, renumber, or reorder bracketed footnote markers in suggestedText. Return only changed existing footnote bodies in suggestedFootnotes as {marker,text} objects; never invent a marker."
 }
 
+fn fluency_review_prompt(
+    language: &str,
+    language_code: &str,
+    passages: &str,
+    contract: &str,
+) -> String {
+    let target = [language, language_code]
+        .into_iter()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or("the target language");
+    let instructions = format!(
+        "Edit the current translation for fluency in {target}. Look for awkward phrasing, stiff word order, and expressions that sound overly literal. Make a change only where it clearly helps the translation read more naturally.\n\n\
+         Use the source to verify that each revision expresses the same idea with the same nuance and emphasis. Preserve the author’s tone, level of formality, and established terminology. Keep formatting, links, and footnote markers intact.\n\n\
+         Return the complete revised text for each passage you edit. If no edit would clearly improve fluency, return an empty suggestion."
+    );
+    [
+        instructions.as_str(),
+        "Review only existing target text. Return a revised body in suggestedText, revised footnotes in suggestedFootnotes, and a revised caption in suggestedImageCaption. For each section you leave as written, return an empty string or an empty footnote list. Set reviewed to true when a row has no suggestions and false when it has any revision.",
+        review_footnote_marker_guidance(),
+        passages,
+        contract,
+    ].join("\n\n")
+}
+
 fn validate_review_suggestions(
     latest_translation: &str,
     footnotes: &[AiReviewFootnote],
@@ -200,25 +227,35 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
             .as_deref()
             .unwrap_or(&request.text)
             .trim();
+        let target_sections = format_review_target_sections(
+            latest_translation,
+            &request.footnotes,
+            &request.image_caption,
+        );
         let meaning_comments = review_mode == MEANING_COMMENT_REVIEW_MODE;
-        if review_mode == "meaning" || meaning_comments {
-            let glossary_info = format_translation_glossary_hints(&request.glossary_hints);
-            let glossary_info = if glossary_info.trim().is_empty() {
-                "No glossary terms found in the source text.".to_string()
-            } else {
-                glossary_info
-            };
+        if review_mode == "meaning" || meaning_comments || review_mode == FLUENCY_REVIEW_MODE {
             let source_text = request.source_text.as_deref().unwrap_or("").trim();
             let source_sections = format_review_source_sections(
                 source_text,
                 &request.source_footnotes,
                 &request.source_image_caption,
             );
-            let target_sections = format_review_target_sections(
-                latest_translation,
-                &request.footnotes,
-                &request.image_caption,
-            );
+            if review_mode == FLUENCY_REVIEW_MODE {
+                return fluency_review_prompt(
+                    &request.target_language,
+                    &request.language_code,
+                    &format!(
+                        "<review_item>\n{source_sections}\n\n{target_sections}\n</review_item>"
+                    ),
+                    review_response_contract(),
+                );
+            }
+            let glossary_info = format_translation_glossary_hints(&request.glossary_hints);
+            let glossary_info = if glossary_info.trim().is_empty() {
+                "No glossary terms found in the source text.".to_string()
+            } else {
+                glossary_info
+            };
             let row = AiAssistantRowContext {
                 row_id: String::new(),
                 source_language_code: request.source_language_code.clone(),
@@ -313,11 +350,6 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
             return sections.join("\n\n");
         }
 
-        let target_sections = format_review_target_sections(
-            latest_translation,
-            &request.footnotes,
-            &request.image_caption,
-        );
         let qa_info = format_review_qa_hints(&request.qa_hints);
         let mut sections = vec![
             review_response_contract().to_string(),
@@ -700,6 +732,17 @@ fn format_review_batch_row(
     let latest_translation = row.latest_translation.trim();
     let target_sections =
         format_review_target_sections(latest_translation, &row.footnotes, &row.image_caption);
+    if review_mode == FLUENCY_REVIEW_MODE {
+        let source_sections = format_review_source_sections(
+            row.source_text.trim(),
+            &row.source_footnotes,
+            &row.source_image_caption,
+        );
+        return format!(
+            "<row id=\"{}\">\n{source_sections}\n\n{target_sections}\n</row>",
+            row.row_id.trim()
+        );
+    }
     let qa_info = format_review_qa_hints(&row.qa_hints);
 
     if review_mode != "meaning" {
@@ -762,6 +805,35 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
     let review_mode = request.review_mode.as_deref().unwrap_or("").trim();
     if review_mode == clarity_review::CLARITY_REVIEW_MODE {
         return clarity_review::build_clarity_review_batch_prompt(request);
+    }
+    if review_mode == FLUENCY_REVIEW_MODE {
+        let mut sections = Vec::new();
+        if request.sentence_group {
+            sections.push("Read the consecutive subtitle cues as one sentence. Keep each passage with its original cue and timing. A sentence fragment can already be natural in context. Use an empty suggestedText for every cue whose wording you keep.".to_string());
+            push_tagged_prompt_section(
+                &mut sections,
+                "complete_sentence_source",
+                &request.sentence_source_text,
+            );
+            push_tagged_prompt_section(
+                &mut sections,
+                "complete_target_sentence",
+                &request.sentence_target_text,
+            );
+        }
+        let rows = request
+            .rows
+            .iter()
+            .map(|row| format_review_batch_row(row, review_mode, request))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        sections.push(format!("<rows_to_review>\n{rows}\n</rows_to_review>"));
+        return fluency_review_prompt(
+            &request.target_language,
+            &request.language_code,
+            &sections.join("\n\n"),
+            review_batch_response_contract(),
+        );
     }
     let meaning_comments = review_mode == MEANING_COMMENT_REVIEW_MODE;
 
@@ -991,6 +1063,34 @@ fn parse_review_batch_response(text: &str) -> Result<Vec<AiReviewBatchRowResult>
     Err("The AI review returned a malformed batch response.".to_string())
 }
 
+// The editor applies a sentence group as a unit. Keep a malformed cue from
+// being silently dropped or presented as a clean review of that sentence.
+fn validate_sentence_group_review(
+    rows: &[AiReviewBatchRowResult],
+    requested: &[AiReviewBatchRowInput],
+) -> Result<(), String> {
+    let mut pending: HashMap<_, _> = requested
+        .iter()
+        .map(|row| (row.row_id.trim(), row))
+        .collect();
+    let assignment_error = "AI did not return every subtitle exactly once. Run the review again.";
+    for row in rows {
+        let input = pending
+            .remove(row.row_id.as_str())
+            .ok_or(assignment_error)?;
+        validate_review_suggestions(
+            &input.latest_translation,
+            &input.footnotes,
+            &row.suggested_text,
+            &row.suggested_footnotes,
+        )?;
+    }
+    if !pending.is_empty() {
+        return Err(assignment_error.to_string());
+    }
+    Ok(())
+}
+
 // Validate the whole response before exposing any row to callers. A partial
 // response can attach a neighboring translation to an otherwise valid label;
 // salvaging those rows and retrying only missing labels preserves that shift.
@@ -1154,16 +1254,22 @@ pub(crate) fn run_ai_review_batch(
         });
     }
 
+    let rows = parse_review_batch_response(&response.text)?;
+    if request.sentence_group {
+        validate_sentence_group_review(&rows, &request.rows)?;
+        return Ok(AiReviewBatchResponse {
+            rows,
+            prompt_text: prompt,
+            unknown_row_ids: vec![],
+        });
+    }
     let allowed: HashSet<String> = request
         .rows
         .iter()
         .map(|row| row.row_id.trim().to_string())
         .collect();
-    let (rows, unknown_row_ids) = retain_known_unique_rows(
-        parse_review_batch_response(&response.text)?,
-        &allowed,
-        |row| row.row_id.trim().to_string(),
-    );
+    let (rows, unknown_row_ids) =
+        retain_known_unique_rows(rows, &allowed, |row| row.row_id.trim().to_string());
     let requested_by_id: HashMap<&str, &AiReviewBatchRowInput> = request
         .rows
         .iter()
@@ -4866,6 +4972,89 @@ mod tests {
             assert!(prompt.contains("footnotes only with the same source marker"));
             assert!(prompt.contains("propose a concrete replacement, addition, or deletion"));
             assert!(!prompt.contains("suggestedText"));
+        }
+    }
+
+    #[test]
+    fn fluency_sentence_review_rejects_ambiguous_cues_and_changed_footnote_markers() {
+        let mut first = review_batch_row("one");
+        first.latest_translation = "Original[7]".into();
+        let requested = [first, review_batch_row("two")];
+        let clean = r#"{"rowId":"one","reviewed":true,"suggestedText":""}"#;
+        let revised = r#"{"rowId":"two","reviewed":false,"suggestedText":"More natural."}"#;
+        let changed_marker = r#"{"rowId":"one","reviewed":false,"suggestedText":"Revised[3]"}"#;
+        let validate = |entries: &[&str]| {
+            let rows =
+                parse_review_batch_response(&format!(r#"{{"rows":[{}]}}"#, entries.join(",")))
+                    .unwrap();
+            super::validate_sentence_group_review(&rows, &requested)
+        };
+        assert!(validate(&[revised, clean]).is_ok());
+        assert!(validate(&[clean, revised, clean]).is_err());
+        assert!(validate(&[revised]).is_err());
+        assert!(validate(&[changed_marker, revised])
+            .unwrap_err()
+            .contains("footnote markers"));
+    }
+
+    #[test]
+    fn fluency_review_uses_the_current_translation_and_corresponding_source_passages() {
+        let mut row = review_batch_row("cue-1");
+        row.source_text = "The <em>river</em>[2].".into();
+        row.latest_translation = "Dòng <em>sông</em>[2].".into();
+        row.source_footnotes = vec![AiReviewFootnote {
+            marker: 2,
+            text: "Source note.".into(),
+        }];
+        row.footnotes = vec![AiReviewFootnote {
+            marker: 2,
+            text: "Target note.".into(),
+        }];
+        row.source_image_caption = "Source caption.".into();
+        row.image_caption = "Target caption.".into();
+
+        let mut single = review_request();
+        single.review_mode = Some("fluency".into());
+        single.target_language = "Vietnamese".into();
+        single.latest_translation = Some(row.latest_translation.clone());
+        single.source_text = Some(row.source_text.clone());
+        single.source_footnotes = row.source_footnotes.clone();
+        single.footnotes = row.footnotes.clone();
+        single.source_image_caption = row.source_image_caption.clone();
+        single.image_caption = row.image_caption.clone();
+        let single_prompt = build_review_prompt(&single);
+        assert!(single_prompt.contains(super::review_response_contract()));
+        assert!(!single_prompt.contains(&single.text));
+
+        let mut batch = review_batch_request("fluency", vec![row, review_batch_row("cue-2")]);
+        batch.sentence_group = true;
+        batch.sentence_source_text = "The complete source sentence.".into();
+        batch.sentence_target_text = "The complete target sentence.".into();
+        let batch_prompt = build_review_batch_prompt(&batch);
+        assert!(batch_prompt.contains(super::review_batch_response_contract()));
+        assert!(batch_prompt.contains("<complete_sentence_source>\nThe complete source sentence."));
+        assert!(batch_prompt.contains("<complete_target_sentence>\nThe complete target sentence."));
+        assert!(batch_prompt.contains("Keep each passage with its original cue and timing."));
+        assert!(batch_prompt.contains("<row id=\"cue-1\">\n<source_text>"));
+        assert!(batch_prompt.contains("<row id=\"cue-2\">\n<source_text>"));
+
+        for prompt in [single_prompt, batch_prompt] {
+            for expected in [
+                "Edit the current translation for fluency in Vietnamese.",
+                "Make a change only where it clearly helps the translation read more naturally.",
+                "same idea with the same nuance and emphasis",
+                "Preserve the author’s tone, level of formality, and established terminology.",
+                "Keep formatting, links, and footnote markers intact.",
+                "If no edit would clearly improve fluency, return an empty suggestion.",
+                "<source_text>\nThe <em>river</em>[2].",
+                "<latest_translation>\nDòng <em>sông</em>[2].",
+                r#"{"marker":2,"text":"Source note."}"#,
+                r#"{"marker":2,"text":"Target note."}"#,
+                "<source_image_caption>\nSource caption.",
+                "<latest_image_caption>\nTarget caption.",
+            ] {
+                assert!(prompt.contains(expected), "Missing {expected}");
+            }
         }
     }
 
