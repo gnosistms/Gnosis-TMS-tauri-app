@@ -170,20 +170,24 @@ fn validate_review_suggestions(
         );
     }
 
-    let known_markers: HashSet<usize> = footnotes.iter().map(|entry| entry.marker).collect();
-    let mut seen = HashSet::new();
-    for correction in suggested_footnotes {
-        if correction.marker == 0
-            || !known_markers.contains(&correction.marker)
-            || !seen.insert(correction.marker)
-        {
-            return Err(
-                "The AI review returned invalid footnote markers, so its suggestion was not applied."
-                    .to_string(),
-            );
-        }
+    if !footnote_drafts_match_existing_markers(footnotes, suggested_footnotes) {
+        return Err(
+            "The AI review returned invalid footnote markers, so its suggestion was not applied."
+                .to_string(),
+        );
     }
     Ok(())
+}
+
+fn footnote_drafts_match_existing_markers(
+    footnotes: &[AiReviewFootnote],
+    drafts: &[AiReviewFootnote],
+) -> bool {
+    let known_markers: HashSet<usize> = footnotes.iter().map(|entry| entry.marker).collect();
+    let mut seen = HashSet::new();
+    drafts.iter().all(|entry| {
+        entry.marker > 0 && known_markers.contains(&entry.marker) && seen.insert(entry.marker)
+    })
 }
 
 pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
@@ -1730,7 +1734,7 @@ fn build_assistant_prompt_parts(
     context.push(
         "You are an AI assistant inside a translation editor.\n\
 Use the supplied source context, target-language history, reference translations, glossary, and conversation history when relevant.\n\
-When asked to review spelling or grammar, review all current target-language sections: the body text, every target_footnotes entry, and target_image_caption. Current target sections override earlier conversation content; an empty section means no text is present. Preserve existing footnote marker identifiers. Explain footnote and image-caption corrections in assistantText, identifying the section and footnote marker. Keep draftTranslationText limited to the body text; never append footnotes or image captions to it.\n\
+When asked for a spelling or grammar review of the row, review all current target-language sections: the body text, every target_footnotes entry, and target_image_caption. Current target sections override earlier conversation content; an empty section means no text is present. Preserve existing footnote marker identifiers. A request focused on a particular section applies only to that section.\n\
 Be direct and useful. If the answer depends on ambiguity in the source text, say so."
             .to_string(),
     );
@@ -1768,20 +1772,19 @@ Be direct and useful. If the answer depends on ambiguity in the source text, say
 
     let mut turn = Vec::new();
     turn.push(reply_language_instruction(&request.reply_language_hint));
+    turn.push(
+        "Return only a JSON object with these fields.\n\
+{\"responseKind\":\"commentary\",\"assistantText\":\"...\",\"draftTranslationText\":null,\"draftTranslationFootnotes\":[],\"draftTranslationImageCaption\":null}\n\
+When asked to rewrite a section, return the complete revised text in the target language. Put any complete translation or revision you propose in the corresponding draft field. Use the current section as the starting point, or use the previous draft if the user asks to refine it.\n\
+Keep draftTranslationText limited to the body text. Preserve the bracketed footnote markers when revising the body.\n\
+For each footnote rewrite, put {\"marker\":<existing numeric marker>,\"text\":\"revised footnote body\"} in draftTranslationFootnotes. Copy the marker from target_footnotes and put only the footnote body in text. If the user refers to one footnote and its marker is ambiguous, ask which footnote they mean.\n\
+Put the complete revised caption in draftTranslationImageCaption. For a caption-only or footnote-only rewrite, leave draftTranslationText null. Leave every unrelated or unchanged field at null or [].\n\
+Use assistantText for a brief explanation without repeating draft text. Use responseKind translation_draft for a draft, mixed for a draft with discussion, clarification for a question about an ambiguous request, commentary for discussion, or error if you cannot help."
+            .to_string(),
+    );
     if draft_response {
         turn.push(
-            "Return JSON only with this shape:\n\
-{\"assistantText\":\"...\",\"draftTranslationText\":\"...\"}\n\
-assistantText should be a short explanation for the user.\n\
-draftTranslationText must contain only the revised translation text, with no labels or commentary.\n\
-Do not repeat draftTranslationText inside assistantText."
-                .to_string(),
-        );
-    } else {
-        turn.push(
-            "Return JSON only with this shape:\n\
-{\"assistantText\":\"...\",\"draftTranslationText\":null}\n\
-If your answer includes a complete proposed or revised target-language translation that the user could apply to the row, set draftTranslationText to only that translation text and do not repeat it inside assistantText. Otherwise set draftTranslationText to null."
+            "This is a refinement request. Return a draft for the requested sections or ask for clarification if the intended sections are ambiguous."
                 .to_string(),
         );
     }
@@ -1898,15 +1901,29 @@ fn parse_assistant_structured_response(
 
     for candidate in [trimmed, stripped].into_iter().chain(object_slice) {
         if let Ok(parsed) = serde_json::from_str::<AiAssistantStructuredResponse>(candidate) {
-            let has_draft_translation_text = parsed
-                .draft_translation_text
-                .as_ref()
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false);
-            if parsed.assistant_text.trim().is_empty() && !has_draft_translation_text {
+            let has_draft = [
+                &parsed.draft_translation_text,
+                &parsed.draft_translation_image_caption,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|text| !text.trim().is_empty())
+                || !parsed.draft_translation_footnotes.is_empty();
+            if parsed
+                .draft_translation_footnotes
+                .iter()
+                .any(|entry| entry.text.trim().is_empty())
+            {
                 continue;
             }
-            if kind == AiAssistantTurnKind::TranslateRefinement && !has_draft_translation_text {
+            if !has_draft
+                && (parsed.assistant_text.trim().is_empty()
+                    || (kind == AiAssistantTurnKind::TranslateRefinement
+                        && !matches!(
+                            parsed.response_kind,
+                            Some(AiAssistantResponseKind::Clarification)
+                        )))
+            {
                 continue;
             }
             return Ok(parsed);
@@ -1927,6 +1944,10 @@ struct AiAssistantStructuredResponse {
     assistant_text: String,
     #[serde(default)]
     draft_translation_text: Option<String>,
+    #[serde(default)]
+    draft_translation_footnotes: Vec<AiReviewFootnote>,
+    #[serde(default)]
+    draft_translation_image_caption: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1958,6 +1979,7 @@ enum AiAssistantResponseKind {
     TranslationDraft,
     Commentary,
     Mixed,
+    Clarification,
     Error,
 }
 
@@ -2811,12 +2833,20 @@ pub(crate) fn run_ai_translation(
     })
 }
 
-// An image row can have only a caption, and a row can have only a footnote;
-// either is enough source to discuss.
-fn assistant_row_has_source(row: &AiAssistantRowContext) -> bool {
-    !row.source_text.trim().is_empty()
-        || !row.source_footnote.trim().is_empty()
-        || !row.source_image_caption.trim().is_empty()
+fn assistant_row_has_content(row: &AiAssistantRowContext) -> bool {
+    [
+        &row.source_text,
+        &row.source_footnote,
+        &row.source_image_caption,
+        &row.target_text,
+        &row.target_image_caption,
+    ]
+    .into_iter()
+    .any(|text| !text.trim().is_empty())
+        || row
+            .target_footnotes
+            .iter()
+            .any(|entry| !entry.text.trim().is_empty())
 }
 
 pub(crate) fn run_ai_assistant_turn(
@@ -2832,7 +2862,7 @@ pub(crate) fn run_ai_assistant_turn(
             request.provider_id.display_name()
         ));
     }
-    if !assistant_row_has_source(&request.row) {
+    if !assistant_row_has_content(&request.row) {
         return Err("There is no source text to discuss yet.".to_string());
     }
 
@@ -2865,11 +2895,18 @@ pub(crate) fn run_ai_assistant_turn(
             }
             Err(error) => return Err(error),
         };
-    let _response_kind = structured_response.response_kind.as_ref();
+    if !footnote_drafts_match_existing_markers(
+        &request.row.target_footnotes,
+        &structured_response.draft_translation_footnotes,
+    ) {
+        return Err("The draft refers to an invalid footnote marker. Ask the Assistant to rewrite an existing footnote.".to_string());
+    }
 
     Ok(AiAssistantTurnResponse {
         assistant_text: structured_response.assistant_text,
         draft_translation_text: structured_response.draft_translation_text,
+        draft_translation_footnotes: structured_response.draft_translation_footnotes,
+        draft_translation_image_caption: structured_response.draft_translation_image_caption,
         prompt_text: prompt,
         raw_response: response.text,
     })
@@ -2891,7 +2928,7 @@ pub(crate) fn probe_ai_model(app: &AppHandle, request: AiModelProbeRequest) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        assistant_row_has_source, build_assistant_chat_prompt, build_assistant_prompt_parts,
+        assistant_row_has_content, build_assistant_chat_prompt, build_assistant_prompt_parts,
         build_glossary_alignment_prompt_request, build_review_batch_prompt, build_review_prompt,
         build_translation_batch_prompt, build_translation_prompt, find_matched_glossary_terms,
         find_matched_glossary_terms_in_texts, format_translation_glossary_hints,
@@ -3850,17 +3887,29 @@ mod tests {
     }
 
     #[test]
-    fn assistant_accepts_rows_whose_only_source_is_a_caption_or_footnote() {
+    fn assistant_accepts_rows_with_only_a_caption_or_footnote() {
         let mut request = assistant_request_for_prompt();
         request.row.source_text = "  ".to_string();
-        assert!(!assistant_row_has_source(&request.row));
+        request.row.target_text.clear();
+        assert!(!assistant_row_has_content(&request.row));
 
         request.row.source_image_caption = "Kim tu thap".to_string();
-        assert!(assistant_row_has_source(&request.row));
+        assert!(assistant_row_has_content(&request.row));
 
-        request.row.source_image_caption = String::new();
+        request.row.source_image_caption.clear();
         request.row.source_footnote = "Nota fuente".to_string();
-        assert!(assistant_row_has_source(&request.row));
+        assert!(assistant_row_has_content(&request.row));
+
+        request.row.source_footnote.clear();
+        request.row.target_image_caption = "A caption to revise".to_string();
+        assert!(assistant_row_has_content(&request.row));
+
+        request.row.target_image_caption.clear();
+        request.row.target_footnotes = vec![AiReviewFootnote {
+            marker: 7,
+            text: "A note to revise".to_string(),
+        }];
+        assert!(assistant_row_has_content(&request.row));
     }
 
     #[test]
@@ -4101,13 +4150,18 @@ mod tests {
     }
 
     #[test]
-    fn assistant_chat_prompt_allows_model_to_return_translation_draft() {
-        let prompt = build_assistant_chat_prompt(&assistant_request_for_prompt());
-
-        assert!(prompt.contains(
-            "set draftTranslationText to only that translation text and do not repeat it inside assistantText."
-        ));
-        assert!(prompt.contains("Otherwise set draftTranslationText to null."));
+    fn assistant_prompt_routes_drafts_to_the_requested_sections() {
+        let request = assistant_request_for_prompt();
+        for refinement in [false, true] {
+            let prompt = build_assistant_prompt_parts(&request, refinement).text();
+            assert!(prompt.contains("Put any complete translation or revision you propose in the corresponding draft field."));
+            assert!(prompt.contains("Copy the marker from target_footnotes"));
+            assert!(prompt
+                .contains("Put the complete revised caption in draftTranslationImageCaption."));
+            assert!(prompt.contains(
+                "For a caption-only or footnote-only rewrite, leave draftTranslationText null."
+            ));
+        }
     }
 
     #[test]
@@ -4146,6 +4200,52 @@ mod tests {
             response.draft_translation_text.as_deref(),
             Some("Trong những khoảnh khắc này, bạn sẽ quan sát những tư tưởng đến với tâm trí mình; hãy khảo sát chúng, nhưng không xua đuổi hay kết án chúng, và không đồng nhất bản thân với chúng, để chúng tự biến mất, như những con chim bay qua không gian, không để lại dấu vết.")
         );
+    }
+
+    #[test]
+    fn assistant_structured_response_accepts_caption_or_footnote_only_drafts() {
+        for kind in [
+            AiAssistantTurnKind::Chat,
+            AiAssistantTurnKind::TranslateRefinement,
+        ] {
+            let caption = parse_assistant_structured_response(
+                r#"{"responseKind":"translation_draft","assistantText":"","draftTranslationImageCaption":"A better caption"}"#,
+                kind,
+            ).unwrap();
+            assert_eq!(caption.draft_translation_text, None);
+            assert_eq!(
+                caption.draft_translation_image_caption.as_deref(),
+                Some("A better caption")
+            );
+            assert!(caption.draft_translation_footnotes.is_empty());
+
+            let footnote = parse_assistant_structured_response(
+                r#"{"responseKind":"translation_draft","assistantText":"","draftTranslationFootnotes":[{"marker":7,"text":"A better footnote"}]}"#,
+                kind,
+            ).unwrap();
+            assert_eq!(footnote.draft_translation_text, None);
+            assert_eq!(footnote.draft_translation_image_caption, None);
+            assert_eq!(
+                footnote.draft_translation_footnotes,
+                vec![AiReviewFootnote {
+                    marker: 7,
+                    text: "A better footnote".to_string()
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn assistant_translate_refinement_can_ask_which_footnote_to_rewrite() {
+        let response = parse_assistant_structured_response(
+            r#"{"responseKind":"clarification","assistantText":"Which footnote would you like me to rewrite?"}"#,
+            AiAssistantTurnKind::TranslateRefinement,
+        ).unwrap();
+        assert_eq!(
+            response.assistant_text,
+            "Which footnote would you like me to rewrite?"
+        );
+        assert!(response.draft_translation_footnotes.is_empty());
     }
 
     #[test]

@@ -1482,7 +1482,7 @@ export function toggleEditorLanguageCollapsed(languageCode) {
 }
 
 export async function persistEditorRowOnBlur(render, rowId, options = {}) {
-  await persistEditorRowOnBlurFlow(render, rowId, editorPersistenceOperations(), options);
+  return persistEditorRowOnBlurFlow(render, rowId, editorPersistenceOperations(), options);
 }
 
 export async function persistEditorRowsBatch(render, items, options = {}) {

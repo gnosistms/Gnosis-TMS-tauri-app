@@ -21,6 +21,7 @@ import {
   tooltipAttributes,
 } from "../lib/ui.js";
 import { normalizeEditorSidebarTab } from "../app/editor-comments.js";
+import { normalizeEditorFootnotes } from "../app/editor-footnotes.js";
 import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/editor-media-kind.js";
 import { languageBaseCodesMatch } from "../app/editor-language-utils.js";
 import { resolveEditorAiTranslateLanguages } from "../app/editor-ai-translate-target.js";
@@ -465,35 +466,43 @@ function renderAssistantPromptDetails(item) {
   `;
 }
 
-function assistantDraftCanShowDiff(item, currentTargetText) {
-  return Boolean(item?.draftTranslationText)
-    && typeof currentTargetText === "string"
-    && currentTargetText.trim().length > 0;
-}
-
-function renderAssistantDraftText(item, currentTargetText) {
-  const draftText = item?.draftTranslationText ?? "";
-  if (assistantDraftCanShowDiff(item, currentTargetText) && item?.draftDiffHidden !== true) {
-    return renderHistoryContent(
-      { plainText: draftText },
-      { plainText: currentTargetText },
-    );
-  }
-
-  return escapeHtml(draftText);
-}
-
-function renderAssistantDraftSection(label, value) {
+function renderAssistantDraftSection(label, value, currentText = "") {
   const text = typeof value === "string" ? value : "";
   if (!text.trim()) {
     return "";
   }
-  return `
+  const content = currentText.trim()
+    ? renderHistoryContent({ plainText: text }, { plainText: currentText })
+    : escapeHtml(text);
+  const draft = `<pre class="assistant-item__draft">${content}</pre>`;
+  return label ? `
     <div class="assistant-item__draft-section">
       <p class="assistant-item__meta">${escapeHtml(label)}</p>
-      <pre class="assistant-item__draft">${escapeHtml(text)}</pre>
+      ${draft}
     </div>
-  `;
+  ` : draft;
+}
+
+function assistantDraftSections(item, targetSection, captionLabel) {
+  const footnoteDrafts = item.draftTranslationFootnotes ?? [];
+  const currentFootnotes = footnoteDrafts.length
+    ? normalizeEditorFootnotes(targetSection?.footnotes ?? targetSection?.footnote)
+    : [];
+  return [
+    { label: "", text: item.draftTranslationText, currentText: targetSection?.text ?? "" },
+    { label: "Footnote", text: item.draftTranslationFootnote, currentText: targetSection?.footnote ?? "", fillOnly: true },
+    ...footnoteDrafts.map(({ marker, text }) => ({
+      label: `Footnote [${marker}]`,
+      text,
+      currentText: currentFootnotes.find((entry) => entry.marker === marker)?.text ?? "",
+    })),
+    {
+      label: captionLabel,
+      text: item.draftTranslationImageCaption,
+      currentText: targetSection?.imageCaption ?? "",
+      fillOnly: item.details.replaceExistingCaption !== true,
+    },
+  ].filter(({ text }) => text.trim());
 }
 
 function renderAssistantAppliedTranslationText(item) {
@@ -516,12 +525,7 @@ function normalizeAssistantDraftComparisonText(value) {
   return String(value ?? "").replace(/\r\n?/g, "\n");
 }
 
-function assistantDraftMatchesCurrentTarget(item, currentTargetText) {
-  return normalizeAssistantDraftComparisonText(item?.draftTranslationText)
-    === normalizeAssistantDraftComparisonText(currentTargetText);
-}
-
-function renderAssistantTranscriptItem(item, currentTargetText, captionLabel, readOnly) {
+function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOnly) {
   const itemType = item?.type ?? "assistant-message";
   const text = typeof item?.text === "string" ? item.text.trim() : "";
 
@@ -534,11 +538,14 @@ function renderAssistantTranscriptItem(item, currentTargetText, captionLabel, re
   }
 
   if (itemType === "draft-translation") {
-    const canToggleDiff = assistantDraftCanShowDiff(item, currentTargetText);
+    const sections = assistantDraftSections(item, targetSection, captionLabel);
+    const canToggleDiff = sections.some(({ currentText, fillOnly }) => !fillOnly && currentText.trim());
     const isDiffHidden = item.draftDiffHidden === true;
     const isApplying = item.applyStatus === "applying";
     const isAppliedToCurrentText =
-      item.applyStatus === "applied" && assistantDraftMatchesCurrentTarget(item, currentTargetText);
+      item.applyStatus === "applied" && sections.every(({ text, currentText, fillOnly }) =>
+        fillOnly ? Boolean(currentText.trim())
+          : normalizeAssistantDraftComparisonText(text) === normalizeAssistantDraftComparisonText(currentText));
     const diffToggleLabel = isDiffHidden ? "Show diff" : "Hide diff";
     const diffToggleTooltip = isDiffHidden
       ? "Show markings that indicate the differences between this draft and the translation on the left."
@@ -554,13 +561,8 @@ function renderAssistantTranscriptItem(item, currentTargetText, captionLabel, re
       <article class="assistant-item assistant-item--assistant">
         <p class="assistant-item__label">Draft Translation</p>
         ${text ? `<p class="assistant-item__text">${escapeHtml(text)}</p>` : ""}
-        ${
-          item?.draftTranslationText
-            ? `<pre class="assistant-item__draft">${renderAssistantDraftText(item, currentTargetText)}</pre>`
-            : ""
-        }
-        ${renderAssistantDraftSection("Footnote", item?.draftTranslationFootnote)}
-        ${renderAssistantDraftSection(captionLabel, item?.draftTranslationImageCaption)}
+        ${sections.map(({ label, text, currentText, fillOnly }) =>
+          renderAssistantDraftSection(label, text, isDiffHidden || fillOnly ? "" : currentText)).join("")}
         ${
           item.applyError
             ? renderInlineStateBox({
@@ -673,7 +675,6 @@ function renderAssistantTranscript(editorChapter, rows, languages, sourceCode, t
     ?? null;
   const targetSection =
     activeRow?.sections?.find((section) => section.code === targetLanguage?.code) ?? null;
-  const currentTargetText = typeof targetSection?.text === "string" ? targetSection.text : "";
   // "Image caption", "Audio caption" or "Video caption", for the row's media.
   const rowImage = targetSection?.image
     ?? activeRow?.sections?.find((section) => section.code === sourceLanguage?.code)?.image
@@ -709,7 +710,7 @@ function renderAssistantTranscript(editorChapter, rows, languages, sourceCode, t
           message: assistant.error,
         })
         : ""}
-      ${items.map((item) => renderAssistantTranscriptItem(item, currentTargetText, captionLabel, readOnly)).join("")}
+      ${items.map((item) => renderAssistantTranscriptItem(item, targetSection, captionLabel, readOnly)).join("")}
       ${statusText ? `<p class="assistant-transcript__status">${escapeHtml(statusText)}</p>` : ""}
     </div>
   `;

@@ -1081,7 +1081,9 @@ mod tests {
             Some(vec![
                 "responseKind",
                 "assistantText",
-                "draftTranslationText"
+                "draftTranslationText",
+                "draftTranslationFootnotes",
+                "draftTranslationImageCaption"
             ])
         );
         assert!(payload.get("previous_response_id").is_none());
