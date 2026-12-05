@@ -8056,6 +8056,10 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
     rowCount: 1, chapterStatus: "ready",
     languages: [{ code: "es", name: "Spanish", role: "source" }, { code: "en", name: "English", role: "target" }],
     fieldsByRowId: { [rowId]: { es: "Asintió.", en: original } },
+    glossaryTerms: [
+      { sourceTerms: ["Asintió"], targetTerms: ["nod", "nodded"], notesToTranslators: "Keep the gesture." },
+      { sourceTerms: ["saludó"], targetTerms: ["greeted"] },
+    ],
   }, { mockTauri: true });
   await activateMainEditorField(page, rowId, "es");
   await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
@@ -8096,6 +8100,10 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   const [call] = await calls("run_ai_review");
   expect(call.payload.request).toMatchObject({
     reviewMode: "fluency", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
+    glossaryHints: [{
+      sourceTerm: "Asintió", targetVariants: [{ text: "nod" }, { text: "nodded" }], globalNotes: ["Keep the gesture."],
+    }],
+    glossaryTerms: [{ sourceTerm: "Asintió", targetTerm: "nod" }],
   });
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(0);
   await apply.click();

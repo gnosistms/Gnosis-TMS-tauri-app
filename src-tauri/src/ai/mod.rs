@@ -20,7 +20,7 @@ use crate::ai::types::{
     AiAssistantTurnKind, AiAssistantTurnRequest, AiAssistantTurnResponse, AiModelProbeRequest,
     AiPromptBlock, AiPromptOutputFormat, AiPromptRequest, AiProviderId, AiProviderModel,
     AiReviewBatchRequest, AiReviewBatchResponse, AiReviewBatchRowInput, AiReviewBatchRowResult,
-    AiReviewFootnote, AiReviewQaHint, AiReviewRequest, AiReviewResponse,
+    AiReviewFootnote, AiReviewGlossaryTerm, AiReviewQaHint, AiReviewRequest, AiReviewResponse,
     AiTranslatedGlossaryBatchPreparationRequest, AiTranslatedGlossaryEntry,
     AiTranslatedGlossaryPreparationRequest, AiTranslatedGlossaryPreparationResponse,
     AiTranslatedGlossaryTermInput, AiTranslationBatchRequest, AiTranslationBatchResponse,
@@ -159,6 +159,8 @@ fn review_footnote_marker_guidance() -> &'static str {
 fn fluency_review_prompt(
     language: &str,
     language_code: &str,
+    glossary_hints: &[AiTranslationGlossaryHint],
+    glossary_terms: &[AiReviewGlossaryTerm],
     passages: &str,
     contract: &str,
 ) -> String {
@@ -172,13 +174,28 @@ fn fluency_review_prompt(
          Use the source to verify that each revision expresses the same idea with the same nuance and emphasis. Preserve the author’s tone, level of formality, and established terminology. Keep formatting, links, and footnote markers intact.\n\n\
          Return the complete revised text for each passage you edit. If no edit would clearly improve fluency, return an empty suggestion."
     );
-    [
-        instructions.as_str(),
-        "Review only existing target text. Return a revised body in suggestedText, revised footnotes in suggestedFootnotes, and a revised caption in suggestedImageCaption. For each section you leave as written, return an empty string or an empty footnote list. Set reviewed to true when a row has no suggestions and false when it has any revision.",
-        review_footnote_marker_guidance(),
-        passages,
-        contract,
-    ].join("\n\n")
+    let mut sections = vec![
+        instructions,
+        "Review only existing target text. Return a revised body in suggestedText, revised footnotes in suggestedFootnotes, and a revised caption in suggestedImageCaption. For each section you leave as written, return an empty string or an empty footnote list. Set reviewed to true when a row has no suggestions and false when it has any revision.".to_string(),
+        review_footnote_marker_guidance().to_string(),
+    ];
+    let glossary_info = format_translation_glossary_hints(glossary_hints);
+    if !glossary_info.is_empty() || !glossary_terms.is_empty() {
+        sections.push("Use the glossary entries and their notes as terminology guidance for the matching passages. Keep applicable approved terms and variants already used in the translation. When present, <glossary_terms> lists approved wording already in the current translation. Improve the wording around those terms where it helps fluency.".to_string());
+    }
+    if !glossary_info.is_empty() {
+        sections.push(format!(
+            "<glossary_info format=\"json\">\n{glossary_info}\n</glossary_info>"
+        ));
+    }
+    if !glossary_terms.is_empty() {
+        sections.push(format!(
+            "<glossary_terms format=\"json\">\n{}\n</glossary_terms>",
+            serde_json::to_string(glossary_terms).unwrap_or_default()
+        ));
+    }
+    sections.extend([passages.to_string(), contract.to_string()]);
+    sections.join("\n\n")
 }
 
 fn validate_review_suggestions(
@@ -244,6 +261,8 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
                 return fluency_review_prompt(
                     &request.target_language,
                     &request.language_code,
+                    &request.glossary_hints,
+                    &request.glossary_terms,
                     &format!(
                         "<review_item>\n{source_sections}\n\n{target_sections}\n</review_item>"
                     ),
@@ -831,6 +850,8 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
         return fluency_review_prompt(
             &request.target_language,
             &request.language_code,
+            &request.glossary_hints,
+            &request.glossary_terms,
             &sections.join("\n\n"),
             review_batch_response_contract(),
         );
@@ -5022,6 +5043,21 @@ mod tests {
         single.footnotes = row.footnotes.clone();
         single.source_image_caption = row.source_image_caption.clone();
         single.image_caption = row.image_caption.clone();
+        let no_glossary_prompt = build_review_prompt(&single);
+        assert!(!no_glossary_prompt.contains("<glossary_info"));
+        assert!(!no_glossary_prompt.contains("<glossary_terms"));
+
+        single.glossary_hints = serde_json::from_value(serde_json::json!([{
+            "sourceTerm": "river",
+            "targetVariants": [{"text": "sông"}, {"text": "con sông"}],
+            "globalNotes": ["Use the term for this waterway."]
+        }]))
+        .unwrap();
+        single.glossary_terms = serde_json::from_value(serde_json::json!([{
+            "sourceTerm": "river",
+            "targetTerm": "sông"
+        }]))
+        .unwrap();
         let single_prompt = build_review_prompt(&single);
         assert!(single_prompt.contains(super::review_response_contract()));
         assert!(!single_prompt.contains(&single.text));
@@ -5030,6 +5066,8 @@ mod tests {
         batch.sentence_group = true;
         batch.sentence_source_text = "The complete source sentence.".into();
         batch.sentence_target_text = "The complete target sentence.".into();
+        batch.glossary_hints = single.glossary_hints.clone();
+        batch.glossary_terms = single.glossary_terms.clone();
         let batch_prompt = build_review_batch_prompt(&batch);
         assert!(batch_prompt.contains(super::review_batch_response_contract()));
         assert!(batch_prompt.contains("<complete_sentence_source>\nThe complete source sentence."));
@@ -5046,6 +5084,12 @@ mod tests {
                 "Preserve the author’s tone, level of formality, and established terminology.",
                 "Keep formatting, links, and footnote markers intact.",
                 "If no edit would clearly improve fluency, return an empty suggestion.",
+                "Keep applicable approved terms and variants already used in the translation.",
+                "<glossary_info format=\"json\">",
+                "<glossary_terms format=\"json\">",
+                "con sông",
+                "Use the term for this waterway.",
+                r#""targetTerm":"sông""#,
                 "<source_text>\nThe <em>river</em>[2].",
                 "<latest_translation>\nDòng <em>sông</em>[2].",
                 r#"{"marker":2,"text":"Source note."}"#,

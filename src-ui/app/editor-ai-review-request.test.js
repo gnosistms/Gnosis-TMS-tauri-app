@@ -288,10 +288,27 @@ test("normalizeEditorAiReviewMode keeps each supported AI Review mode", () => {
   assert.equal(normalizeEditorAiReviewMode("other"), "grammar");
 });
 
-test("fluency requests pair existing target passages with the matching source sections", () => {
+test("fluency requests include glossary entries for the body, translated notes, and caption", () => {
   const chapter = chapterState();
+  chapter.glossary = {
+    matcherModel: buildEditorGlossaryModel({
+      glossaryId: "g1",
+      sourceLanguage: { code: "es", name: "Spanish" },
+      targetLanguage: { code: "vi", name: "Vietnamese" },
+      terms: [
+        { termId: "body", sourceTerms: ["Uno"], targetTerms: ["Một", "Mot"], notesToTranslators: "Use the number." },
+        { termId: "note", sourceTerms: ["Fuente principal"], targetTerms: ["Nguồn chính"] },
+        { termId: "caption", sourceTerms: ["Foto"], targetTerms: ["Ảnh"] },
+        { termId: "missing-note", sourceTerms: ["Solo"], targetTerms: ["Một mình"] },
+        { termId: "other-row", sourceTerms: ["Dos"], targetTerms: ["Hai"] },
+      ],
+    }),
+  };
   const row = chapter.rows[1];
-  row.footnotes = { es: [{ marker: 2, text: "Fuente" }], vi: [{ marker: 7, text: "Bản dịch" }] };
+  row.footnotes = {
+    es: [{ marker: 2, text: "Fuente <em>principal</em>" }, { marker: 7, text: "Solo" }],
+    vi: [{ marker: 2, text: "Nguồn chính" }],
+  };
   row.imageCaptions = { es: "Foto", vi: "Ảnh" };
   const options = {
     chapterState: chapter, sourceLanguageCode: "es", targetLanguageCode: "vi", reviewMode: "fluency",
@@ -301,6 +318,10 @@ test("fluency requests pair existing target passages with the matching source se
   for (const request of [single, grouped]) {
     assert.equal(request.reviewMode, "fluency");
     assert.equal(request.targetLanguage, "Vietnamese");
+    assert.deepEqual(request.glossaryHints.map(({ sourceTerm }) => sourceTerm), ["Uno", "Fuente principal", "Foto"]);
+    assert.deepEqual(request.glossaryHints[0].targetVariants, [{ text: "Một" }, { text: "Mot" }]);
+    assert.deepEqual(request.glossaryHints[0].globalNotes, ["Use the number."]);
+    assert.deepEqual(request.glossaryTerms, [{ sourceTerm: "Uno", targetTerm: "Mot" }]);
   }
   for (const passage of [single, grouped.rows[0]]) {
     assert.equal(passage.sourceText, row.fields.es);
@@ -310,6 +331,8 @@ test("fluency requests pair existing target passages with the matching source se
     assert.equal(passage.sourceImageCaption, row.imageCaptions.es);
     assert.equal(passage.imageCaption, row.imageCaptions.vi);
   }
+  const grammar = buildEditorAiReviewRequest({ ...options, row, reviewMode: "grammar" });
+  assert.deepEqual(grammar.glossaryHints, []);
 });
 
 test("editorAiReviewContentFingerprint changes with the text, footnotes, and caption only", () => {

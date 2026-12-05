@@ -1,6 +1,6 @@
 import { test, expect } from "./test.js";
 
-async function mount(page, count = 6, gapMs = 0) {
+async function mount(page, count = 6, gapMs = 0, fixtureOptions = {}) {
   await page.addInitScript(() => {
     localStorage.clear();
     window.__srtCalls = [];
@@ -53,7 +53,7 @@ async function mount(page, count = 6, gapMs = 0) {
   });
   await page.goto("/");
   await page.waitForFunction(() => window.__gnosisDebug?.mountEditorFixture);
-  await page.evaluate(async ([rowCount, gap]) => {
+  await page.evaluate(async ([rowCount, gap, options]) => {
     const fieldsByRowId = {};
     const srtTimingByRowId = {};
     for (let i = 1; i <= rowCount; i++) {
@@ -61,8 +61,8 @@ async function mount(page, count = 6, gapMs = 0) {
       fieldsByRowId[id] = { es: i % 3 === 0 ? "sentence." : "fragment", vi: `target${i}` };
       srtTimingByRowId[id] = { startMs: (i - 1) * (1000 + gap), endMs: (i - 1) * (1000 + gap) + 1000 };
     }
-    await window.__gnosisDebug.mountEditorFixture({ rowCount, srt: true, chapterStatus: "ready", fieldsByRowId, srtTimingByRowId });
-  }, [count, gapMs]);
+    await window.__gnosisDebug.mountEditorFixture({ ...options, rowCount, srt: true, chapterStatus: "ready", fieldsByRowId, srtTimingByRowId });
+  }, [count, gapMs, fixtureOptions]);
   const disclosure = page.locator(".modal-backdrop").getByRole("button", { name: "Save", exact: true });
   if (await disclosure.count()) await disclosure.click();
 }
@@ -586,7 +586,9 @@ test("a new footnote belongs to the fragment containing the cursor", async ({ pa
 });
 
 test("Improve fluency applies grouped edits to the suggested cue, numbered footnote, and caption", async ({ page }) => {
-  await mount(page);
+  await mount(page, 6, 0, {
+    glossaryTerms: [{ sourceTerms: ["fragment sentence"], targetTerms: ["target3"], notesToTranslators: "Keep the approved term." }],
+  });
   await page.evaluate(async () => {
     const { state } = await import("/app/state.js");
     const row = state.editorChapter.rows[1];
@@ -614,6 +616,8 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   expect(request).toMatchObject({
     reviewMode: "fluency", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
     sentenceTargetText: "target1 target2[2][7] target3",
+    glossaryHints: [{ sourceTerm: "fragment sentence", targetVariants: [{ text: "target3" }], globalNotes: ["Keep the approved term."] }],
+    glossaryTerms: [{ sourceTerm: "fragment sentence", targetTerm: "target3" }],
   });
   expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
   await apply.click();

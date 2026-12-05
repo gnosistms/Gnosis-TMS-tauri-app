@@ -111,7 +111,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
       }
     }
     const fluency = kind === EDITOR_AI_REVIEW_MODE_FLUENCY;
-    const hints = kind === "grammar" || fluency ? [] : await groupHints(chapter, combined, source, target, provider);
+    const hints = kind === "grammar" || fluency ? null : await groupHints(chapter, combined, source, target, provider);
     const results = [];
     let promptText = "";
     // Bound requests, but validate the entire captured sentence before applying.
@@ -137,10 +137,18 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
           targetLanguageCode: target.code,
           rows: rows.map((row) => ({ rowId: row.rowId, text: row.fields[target.code] ?? "", footnote: editorFootnotesPlainText(row.footnotes?.[target.code]), imageCaption: row.imageCaptions?.[target.code] ?? "" })),
         });
-        request = buildEditorAiReviewBatchRequest({ chapterState: chapter, rows, sourceLanguageCode: source.code,
-          targetLanguageCode: target.code, ...provider, reviewMode: kind,
-          qaHintsByRowId, installationId: selectedProjectsTeamInstallationId() });
-        request.glossaryHints = hints;
+        request = buildEditorAiReviewBatchRequest({
+          chapterState: chapter,
+          rows,
+          sourceLanguageCode: source.code,
+          targetLanguageCode: target.code,
+          ...provider,
+          reviewMode: kind,
+          qaHintsByRowId,
+          installationId: selectedProjectsTeamInstallationId(),
+          sentenceGroupRow: combined,
+        });
+        if (hints) request.glossaryHints = hints;
         request.subtitleCues = true;
         request.sentenceGroup = true;
         request.sentenceSourceText = combined.fields[source.code];
