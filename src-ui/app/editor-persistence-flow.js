@@ -1218,10 +1218,17 @@ export async function updateEditorRowTextStyle(render, rowId, nextTextStyle, ope
       renderStyleChange();
     },
     run: async (operation) => {
+      const { chapterId, rowId, previousTextStyle, nextTextStyle } = operation.value;
+      const currentRow = state.editorChapter?.chapterId === chapterId
+        ? findEditorRowById(rowId, state.editorChapter)
+        : null;
+      const savedStyle = normalizeEditorRowTextStyle(currentRow?.persistedTextStyle ?? previousTextStyle);
+      // Leaving Quote moves the attribution into the body, so this transition
+      // requires a settled draft. Other style saves can preserve ongoing typing.
       assertQueuedEditorRowsReady({
-        chapterId: operation.value.chapterId,
-        rowIds: [operation.value.rowId],
-        forbidPendingText: true,
+        chapterId,
+        rowIds: [rowId],
+        forbidPendingText: savedStyle === "quote" && nextTextStyle !== "quote",
         message: "Refresh or resolve the row before updating its style.",
       });
       return invokeQueuedEditorWriteCommand(
@@ -1954,7 +1961,7 @@ async function persistSrtGroupDrafts(render, operations, options = {}) {
     if (edit.composing) return false;
     if (typeof document !== "undefined") {
       const input = document.querySelector(`[data-editor-row-field][data-row-id="${CSS.escape(edit.firstRowId)}"][data-language-code="${CSS.escape(edit.languageCode)}"]`);
-      if (input?.dataset.srtComposing === "true") return false;
+      if (input?.dataset.editorComposing === "true") return false;
     }
   }
   const results = validateSrtGroupEdits(chapter, options);

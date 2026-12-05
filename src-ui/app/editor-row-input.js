@@ -42,7 +42,11 @@ export function applyEditorRowFieldInput({
   // was active. The edited field shows a plain textarea (no search/glossary highlight)
   // while focused, so the body re-render bought nothing visible; the filtered row set
   // and highlights are refreshed on blur instead.
-  syncEditorRowTextareaHeight(input);
-  syncEditorGlossaryHighlightRowDom(rowId);
-  syncEditorVirtualizationRowLayout(input);
+  // Leave the native text field's layout alone while the input method owns
+  // its marked text. The composition-end handler measures the completed draft.
+  if (input?.dataset?.editorComposing !== "true") {
+    syncEditorRowTextareaHeight(input);
+    syncEditorGlossaryHighlightRowDom(rowId);
+    syncEditorVirtualizationRowLayout(input);
+  }
 }

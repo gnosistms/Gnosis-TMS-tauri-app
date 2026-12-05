@@ -5751,6 +5751,46 @@ test.describe("editor regressions", () => {
     }).toEqual([]);
   });
 
+
+  test("changing H1 to P keeps the style while newer text is unsaved", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    await mountEditorFixture(page, { rowCount: 3 }, { mockTauri: true });
+    const style = (name) => page.locator(
+      `[data-editor-row-text-style-button][data-row-id="${rowId}"][data-language-code="vi"][data-text-style="${name}"]`,
+    );
+    await activateMainEditorField(page, rowId, "vi");
+    await style("heading1").click();
+    const savedStyle = async () => (await readMockTauriState(page)).textStyles["fixture-chapter"][rowId];
+    await expect.poll(savedStyle).toBe("heading1");
+
+    await page.evaluate(() => {
+      const pending = new Promise((resolve) => { globalThis.__finishHeadingTextSave = resolve; });
+      globalThis.__gnosisMockTauriHandlers = {
+        async update_gtms_editor_row_fields({ input }) {
+          globalThis.__headingTextSaveStarted = true;
+          await pending;
+          return { status: "saved", row: {
+            rowId: input.rowId, lifecycleState: "active", textStyle: "heading1",
+            fields: input.fields, footnotes: input.footnotes, imageCaptions: input.imageCaptions,
+            images: {}, fieldStates: {},
+          } };
+        },
+      };
+    });
+    let field = await activateMainEditorField(page, rowId, "vi");
+    await field.fill("The first edit");
+    await style("paragraph").click();
+    await page.waitForFunction(() => globalThis.__headingTextSaveStarted === true);
+    await expect(style("paragraph")).toHaveAttribute("aria-checked", "true");
+    field = await activateMainEditorField(page, rowId, "vi");
+    await field.fill("A newer draft");
+
+    await page.evaluate(() => globalThis.__finishHeadingTextSave());
+    await expect.poll(savedStyle).toBe("paragraph");
+    await expect(style("paragraph")).toHaveAttribute("aria-checked", "true");
+    await expect(field).toHaveValue("A newer draft");
+  });
+
   test("row text style changes appear in history and the review last update note", async ({ page }) => {
     await mountEditorFixture(page, { rowCount: 40 }, { mockTauri: true });
 
@@ -5892,12 +5932,12 @@ test.describe("editor regressions", () => {
     await expect.poll(async () => {
       return (await readEditorFieldMetrics(page, "fixture-row-0001", "vi"))?.fontSizePx ?? 0;
     }).toBeGreaterThan(paragraphMetrics.fontSizePx);
-    // Latin-script headings match the PDF export: regular-weight capitals at
-    // 14.5pt sections and 12pt subsections over an 11.5pt body.
+    // Latin-script headings use the export sizes and weight. The focused
+    // textarea displays the typed case for native input methods.
     const heading2Metrics = await readEditorFieldMetrics(page, "fixture-row-0001", "vi");
     expect(heading2Metrics.fontSizePx / paragraphMetrics.fontSizePx).toBeCloseTo(14.5 / 11.5, 2);
     expect(heading2Metrics.fontWeight).toBe("400");
-    expect(heading2Metrics.textTransform).toBe("uppercase");
+    expect(heading2Metrics.textTransform).toBe("none");
 
     await heading1Button.click();
     await expect.poll(async () => {
@@ -5906,7 +5946,7 @@ test.describe("editor regressions", () => {
     const heading1Metrics = await readEditorFieldMetrics(page, "fixture-row-0001", "vi");
     expect(heading1Metrics.fontSizePx / paragraphMetrics.fontSizePx).toBeCloseTo(14.5 / 11.5, 2);
     expect(heading1Metrics.fontWeight).toBe("400");
-    expect(heading1Metrics.textTransform).toBe("uppercase");
+    expect(heading1Metrics.textTransform).toBe("none");
 
     await clickLocatorCenter(page, quoteButton);
     await expect.poll(async () => {
@@ -5939,6 +5979,65 @@ test.describe("editor regressions", () => {
     expect(resetMetrics.fontStyle).toBe(paragraphMetrics.fontStyle);
     expect(resetMetrics.paddingLeftPx).toBeCloseTo(paragraphMetrics.paddingLeftPx, 3);
     expect(resetMetrics.fontSizePx).toBeCloseTo(paragraphMetrics.fontSizePx, 3);
+  });
+
+  test("Vietnamese Telex composition keeps the H1 field stable until the word is complete", async ({ page, browserName }) => {
+    const rowId = "fixture-row-0001";
+    await mountEditorFixture(page, { rowCount: 3 }, { mockTauri: true });
+    await activateMainEditorField(page, rowId, "vi");
+    await page.locator(
+      `[data-editor-row-text-style-button][data-row-id="${rowId}"][data-language-code="vi"][data-text-style="heading1"]`,
+    ).click();
+    await expect.poll(async () => (await readMockTauriState(page)).textStyles["fixture-chapter"][rowId]).toBe("heading1");
+
+    const field = await activateMainEditorField(page, rowId, "vi");
+    await field.fill("");
+    await expect(field).toHaveCSS("text-transform", "none");
+    await field.evaluate((input) => {
+      globalThis.__headingInput = input;
+      globalThis.__headingMeasurements = 0;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          globalThis.__headingMeasurements += [...record.addedNodes].filter((node) => node instanceof HTMLTextAreaElement).length;
+        }
+      });
+      observer.observe(input.parentElement, { childList: true });
+    });
+
+    const steps = ["c", "cu", "củ", "của"];
+    const session = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
+    if (session) {
+      for (const text of steps) {
+        await session.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      }
+    } else {
+      await field.evaluate((input, words) => {
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        for (const text of words) {
+          input.value = text;
+          input.dispatchEvent(new InputEvent("input", {
+            bubbles: true, isComposing: true, inputType: "insertCompositionText", data: text,
+          }));
+        }
+      }, steps);
+    }
+    await expect(field).toHaveAttribute("data-editor-composing", "true");
+    expect(await page.evaluate(() => globalThis.__headingMeasurements)).toBe(0);
+
+    if (session) await session.send("Input.insertText", { text: "của" });
+    else await field.evaluate((input) => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: input.value }));
+    });
+    await expect(field).toHaveValue("của");
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((input) => input === globalThis.__headingInput)).toBe(true);
+
+    await field.press(await editorSaveShortcut(page));
+    await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText)
+      .toBe("của");
+    await activateMainEditorField(page, "fixture-row-0002", "vi");
+    await expect(page.locator(`[data-editor-display-field][data-row-id="${rowId}"][data-language-code="vi"]`))
+      .toHaveCSS("text-transform", "uppercase");
   });
 
   test("custom HTML textarea keeps native undo after the style save settles", async ({ page }) => {

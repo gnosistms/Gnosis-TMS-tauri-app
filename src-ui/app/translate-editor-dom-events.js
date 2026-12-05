@@ -21,6 +21,7 @@ import {
   scheduleDirtyEditorRowScan,
   setActiveEditorField,
   submitEditorImageUrl,
+  syncEditorGlossaryHighlightRowDom,
   toggleEditorRowFieldMarker,
   jumpFromPreviewBlockToTranslateMode,
 } from "./translate-flow.js";
@@ -867,10 +868,22 @@ export function registerTranslateEditorDomEvents(app, render) {
     });
   }, true);
 
-  for (const type of ["compositionstart", "compositionend"]) {
+  app.addEventListener("compositionstart", (event) => {
+    const input = closestEventTarget(event.target, "[data-editor-row-field]");
+    if (input instanceof HTMLTextAreaElement) input.dataset.editorComposing = "true";
+  });
+
+  for (const type of ["compositionend", "focusout"]) {
     app.addEventListener(type, (event) => {
       const input = closestEventTarget(event.target, "[data-editor-row-field]");
-      if (input instanceof HTMLTextAreaElement) input.dataset.srtComposing = String(type === "compositionstart");
+      if (!(input instanceof HTMLTextAreaElement) || input.dataset.editorComposing !== "true") return;
+      delete input.dataset.editorComposing;
+      queueMicrotask(() => {
+        if (!input.isConnected || input.dataset.editorComposing === "true") return;
+        syncEditorRowTextareaHeight(input);
+        syncEditorGlossaryHighlightRowDom(input.dataset.rowId);
+        syncEditorVirtualizationRowLayout(input);
+      });
     });
   }
 

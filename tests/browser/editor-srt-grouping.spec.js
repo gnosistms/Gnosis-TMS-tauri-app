@@ -739,12 +739,12 @@ test("save defers separator repair during IME composition", async ({ page }) => 
   await page.getByRole("button", { name: "Group fragments", exact: true }).click();
   await target(page).click();
   await input(page).fill("sentence⟦1unfinished");
-  await input(page).evaluate((element) => { element.dataset.srtComposing = "true"; });
+  await input(page).evaluate((element) => { element.dataset.editorComposing = "true"; });
   await page.evaluate(() => window.__gnosisDebug.flushDirtyRows());
   await expect(markerModal(page)).toHaveCount(0);
   await expect(input(page)).toHaveValue("sentence⟦1unfinished");
   expect(await storedTargets(page)).toEqual(["target1", "target2", "target3"]);
-  await input(page).evaluate((element) => { delete element.dataset.srtComposing; });
+  await input(page).evaluate((element) => { delete element.dataset.editorComposing; });
   await page.evaluate(() => window.__gnosisDebug.flushDirtyRows());
   await expect(markerModal(page)).toContainText(repairedMessage);
 });

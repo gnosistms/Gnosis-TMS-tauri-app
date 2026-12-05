@@ -2141,6 +2141,11 @@
   text-transform: var(--heading-case);
 }
 
+/* The native text input uses the typed case during editing and composition. */
+.translation-language-panel__field-stack:is([data-row-text-style="heading1"], [data-row-text-style="heading2"], [data-row-text-style="heading3"]) .translation-language-panel__field:focus {
+  text-transform: none;
+}
+
 .translation-language-panel__field-stack:not(.translation-language-panel__field-stack--footnote)[data-row-text-style="quote"],
 .translation-language-panel__field-stack:not(.translation-language-panel__field-stack--footnote)[data-row-text-style="indented"] {
   --translation-field-padding-left: 32px;

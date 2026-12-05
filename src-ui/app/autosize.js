@@ -94,7 +94,7 @@ export function syncGlossaryVariantTextareaHeights(root = document) {
 }
 
 export function syncEditorRowTextareaHeight(textarea) {
-  if (!(textarea instanceof HTMLTextAreaElement)) {
+  if (!(textarea instanceof HTMLTextAreaElement) || textarea.dataset?.editorComposing === "true") {
     return;
   }
 
