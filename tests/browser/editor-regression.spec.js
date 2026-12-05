@@ -6627,6 +6627,9 @@ test.describe("editor regressions", () => {
     await expect(dialog).toContainText(
       "This same image was also used in Appendix and Epilogue. Are you sure you want to use it again here?",
     );
+    await expect(dialog).toContainText(
+      "If you insert the image again, you can keep duplicates in WordPress exports and exclude them under Redundancy checks when exporting the project to PDF.",
+    );
     await expect(dialog.getByRole("button", { name: "Insert image" })).toBeFocused();
     expect(await commandWasInvoked("save_gtms_editor_language_image_url")).toBe(false);
 

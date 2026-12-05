@@ -26,6 +26,12 @@ export function renderEditorImageReuseModal(state) {
           <p class="modal__supporting">
             This same ${escapeHtml(thing)} was also used in ${escapeHtml(chapterTitleList(modal.chapterTitles))}. Are you sure you want to use it again here?
           </p>
+          ${thing === "image" ? `
+            <p class="modal__supporting">
+              If you insert the image again, you can keep duplicates in WordPress exports and
+              exclude them under Redundancy checks when exporting the project to PDF.
+            </p>
+          ` : ""}
           <label class="field__checkbox">
             <input
               type="checkbox"
