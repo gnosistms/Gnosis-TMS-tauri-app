@@ -1566,7 +1566,10 @@ async function openPlatformEditorFixture(page, platform) {
     }
   });
   await page.goto(`/?platform=${platform}&fixture=editor&rows=200`);
+  await page.waitForFunction(() => typeof window.__gnosisDebug?.waitForBootstrap === "function");
+  await page.evaluate(() => window.__gnosisDebug.waitForBootstrap());
   await expect(page.locator("[data-editor-search-input]")).toBeVisible();
+  await dismissTelemetryDisclosureModal(page);
 }
 
 test.describe("editor regressions", () => {
