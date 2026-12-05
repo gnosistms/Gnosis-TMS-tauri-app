@@ -2717,6 +2717,31 @@
   border-radius: 2px;
 }
 
+.history-diff__apply {
+  display: inline;
+  max-inline-size: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  vertical-align: baseline;
+  white-space: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.history-diff__apply:hover,
+.history-diff__apply:focus-visible {
+  background: rgba(var(--reviewed-accent-rgb), 0.13);
+}
+
+.history-diff__apply[data-tooltip]::before {
+  max-width: 13rem;
+}
+
 .translation-language-panel__image-preview--change-insert,
 .translation-language-panel__image-preview--change-insert:hover,
 .translation-language-panel__image-preview--change-insert:focus-visible {
@@ -2797,6 +2822,11 @@
   display: flex;
   gap: 10px;
   flex-shrink: 0;
+}
+
+.history-item__actions--review-output {
+  align-items: center;
+  justify-content: space-between;
 }
 
 .history-item__actions--review {

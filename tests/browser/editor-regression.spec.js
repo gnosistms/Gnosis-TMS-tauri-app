@@ -8092,11 +8092,25 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   expect(await modeColumns()).toEqual(idleColumns);
   await page.evaluate(() => globalThis.__resolveFluencyReview());
   await expect(apply).toBeEnabled();
-  const [applyBounds, modeBounds] = await Promise.all([apply.boundingBox(), modes.boundingBox()]);
+  const hideDiff = review.getByRole("button", { name: "Hide diff", exact: true });
+  const showDiff = review.getByRole("button", { name: "Show diff", exact: true });
+  await expect(hideDiff).toBeVisible();
+  const [applyBounds, hideBounds, modeBounds] = await Promise.all([apply.boundingBox(), hideDiff.boundingBox(), modes.boundingBox()]);
   expect(applyBounds.y + applyBounds.height).toBeLessThan(modeBounds.y);
+  expect(hideBounds.y + hideBounds.height).toBeLessThan(modeBounds.y);
+  expect(hideBounds.x + hideBounds.width).toBeLessThan(applyBounds.x);
   expect(await modeColumns()).toEqual(idleColumns);
   await expect(fluency).toBeInViewport({ ratio: 1 });
   await expect(review.locator(".history-diff__insert").first()).toBeVisible();
+  await hideDiff.press("Enter");
+  await expect(showDiff).toBeFocused();
+  await expect(review.locator(".history-item__content")).toHaveText(revision);
+  await expect(review.locator(".history-diff__insert, .history-diff__delete, [data-ai-review-diff-part]")).toHaveCount(0);
+  await expect(apply).toBeEnabled();
+  expect(await modeColumns()).toEqual(idleColumns);
+  await showDiff.press("Enter");
+  await expect(hideDiff).toBeFocused();
+  await expect(review.locator("[data-ai-review-diff-part]").first()).toBeVisible();
   const [call] = await calls("run_ai_review");
   expect(call.payload.request).toMatchObject({
     reviewMode: "fluency", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
@@ -8113,8 +8127,59 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await fluency.click();
   await expect(review.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
   await expect(apply).toHaveCount(0);
+  await expect(hideDiff.or(showDiff)).toHaveCount(0);
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(1);
 });
+
+for (const [label, mode] of [["Full review", "meaning"], ["Grammar", "grammar"], ["Fluency", "fluency"]]) {
+  test(`${label} applies paired review edits from either color`, async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";
+    const revision = "She noticed a cyan book on the desk. Later, a huge bird flew to the doorway.";
+    await page.addInitScript((suggestedText) => {
+      globalThis.__gnosisMockTauriHandlers = {
+        load_ai_provider_secret: () => "mock-key",
+        run_ai_review: () => ({ suggestedText }),
+      };
+    }, revision);
+    await mountEditorFixture(page, {
+      rowCount: 1, chapterStatus: "ready",
+      fieldsByRowId: { [rowId]: { es: "Vio un libro. Luego, llegó un pájaro.", vi: original } },
+    }, { mockTauri: true });
+    await activateMainEditorField(page, rowId, "vi");
+    await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+    const review = page.locator('[data-editor-review-section="ai-review"]');
+    await review.getByRole("button", { name: label, exact: true }).click();
+    const parts = review.locator("[data-ai-review-diff-part]");
+    const saveText = async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText;
+    await expect(parts).toHaveCount(3);
+    const first = parts.filter({ hasText: "cyan" });
+    const insertion = first.locator(".history-diff__insert");
+    await expect(first.locator(".history-diff__delete")).toHaveText("red");
+    await insertion.hover();
+    const tooltip = "Click to apply this part of the changes.";
+    await expect(first).toHaveAttribute("data-tooltip", tooltip);
+    await expect.poll(() => first.evaluate((button) => getComputedStyle(button, "::before").content))
+      .toBe(JSON.stringify(tooltip));
+    await insertion.click();
+    await expect.poll(saveText).toBe(original.replace("red book", "cyan book"));
+    await expect(parts).toHaveCount(2);
+
+    const deletion = parts.filter({ hasText: "small" }).locator(".history-diff__delete");
+    await deletion.click();
+    await expect.poll(saveText).toBe(original.replace("red book", "cyan book").replace("small bird", "huge bird"));
+    await expect(parts).toHaveCount(1);
+
+    const apply = review.getByRole("button", { name: "Apply", exact: true });
+    if (mode === "grammar") await parts.press("Enter");
+    else await apply.click();
+    await expect.poll(saveText).toBe(revision);
+    await expect(parts).toHaveCount(0);
+    await expect(apply).toHaveCount(0);
+    const modelCalls = (await readMockTauriState(page)).invocations.filter(({ command }) => command === "run_ai_review");
+    expect(modelCalls.map(({ payload }) => payload.request.reviewMode)).toEqual([mode]);
+  });
+}
 
 test("AI review remains visible after editing, replacing the review, and reopening the file", async ({ page }) => {
   await page.addInitScript(() => {
@@ -8153,6 +8218,9 @@ test("AI review remains visible after editing, replacing the review, and reopeni
     await expect(input).toBeFocused();
   }
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
+  await review.getByRole("button", { name: "Hide diff", exact: true }).click();
+  await expect(input).toBeFocused();
+  await expect(review.locator(".history-item__content")).toHaveText("Reviewed translation");
   await activateMainEditorField(page, "fixture-row-0002", "vi");
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
   await full.click();
@@ -8184,7 +8252,8 @@ test("AI review remains visible after editing, replacing the review, and reopeni
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
   await openFromGlossary("fixture-chapter");
   await activateMainEditorField(page, rowId, "vi");
-  await expect(review.locator(".history-item__content")).toContainText("Reviewed translation");
+  await expect(review.getByRole("button", { name: "Show diff", exact: true })).toBeVisible();
+  await expect(review.locator(".history-item__content")).toHaveText("Reviewed translation");
   await review.getByRole("button", { name: "Apply", exact: true }).click();
   await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText).toBe("Reviewed translation");
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);

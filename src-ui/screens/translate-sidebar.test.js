@@ -1687,7 +1687,8 @@ test("review sidebar keeps suggestions visible against each successive edit", ()
       languages, "es", "vi", createAiActionConfigurationState(),
     );
     const reviewHtml = html.slice(html.indexOf('data-editor-review-section="ai-review"'));
-    assert.ok(reviewHtml.includes(`Xin chao<span class="history-diff__delete">${addition}</span>`));
+    assert.match(reviewHtml, /Xin chao<button[^>]*data-action="apply-editor-ai-review-part"/);
+    assert.ok(reviewHtml.includes(`<span class="history-diff__delete">${addition}</span></button>`));
     assert.match(reviewHtml, /Compared with the current text in the editor\./);
     assert.match(reviewHtml, /Check spelling and grammar on Xin chau/);
     assert.match(reviewHtml, /data-action="review-editor-text-now:meaning"/);
@@ -1716,7 +1717,8 @@ test("stale suggestion shows only the fields that Apply will change", () => {
     languages, "es", "vi", createAiActionConfigurationState(),
   );
   const reviewHtml = html.slice(html.indexOf('data-editor-review-section="ai-review"'));
-  assert.ok(reviewHtml.includes('Reviewed note<span class="history-diff__delete"> edited</span>'));
+  assert.match(reviewHtml, /Reviewed note<button[^>]*data-action="apply-editor-ai-review-part"/);
+  assert.ok(reviewHtml.includes('<span class="history-diff__delete"> edited</span></button>'));
   assert.doesNotMatch(reviewHtml, /Reviewed caption|Reviewed text/);
   assert.match(reviewHtml, />Footnote<\/p>/);
   assert.doesNotMatch(reviewHtml, />Image caption<\/p>/);

@@ -39,6 +39,7 @@ function normalizeEditorAiReviewState(aiReview) {
       }))
       : [],
     suggestedImageCaption: typeof aiReview?.suggestedImageCaption === "string" ? aiReview.suggestedImageCaption : "",
+    diffHidden: aiReview?.diffHidden === true,
     promptText: typeof aiReview?.promptText === "string" ? aiReview.promptText : "",
     reviewMode: normalizeEditorRowAiReviewMode(aiReview?.reviewMode),
     reviewed: typeof aiReview?.reviewed === "boolean" ? aiReview.reviewed : null,
@@ -94,17 +95,22 @@ export function applyEditorAiReviewFailed(chapter, request, error) {
 
 // Apply may finish after navigation or after a newer review. Only consume the
 // result that was actually applied, including its copy in the original file.
-export function finishEditorAiReviewApply(chapter, origin, review, saved, error = "") {
+export function finishEditorAiReviewApply(chapter, origin, review, saved, error = "", remaining = null) {
   const key = selectionKey(review.rowId, review.languageCode, review.group);
+  const result = remaining && normalizeEditorAiReviewState({ ...remaining, status: "ready", error: "" });
   if (saved && origin.aiReviewStorageKey) {
     const storageKey = `${origin.aiReviewStorageKey}:${key}`;
-    if (readPersistentValue(storageKey)?.requestKey === review.requestKey) removePersistentValue(storageKey);
+    if (readPersistentValue(storageKey)?.requestKey === review.requestKey) {
+      if (result) writePersistentValue(storageKey, result);
+      else removePersistentValue(storageKey);
+    }
   }
   if (chapter?.chapterId !== origin.chapterId || chapter.projectId !== origin.projectId
     || chapter.aiReviewStorageKey !== origin.aiReviewStorageKey) return chapter;
   const current = chapter.aiReviews?.[key];
   if (current?.status !== "applying" || current.requestKey !== review.requestKey) return chapter;
   if (!saved) return setEditorAiReview(chapter, { ...review, error });
+  if (result) return setEditorAiReview(chapter, result);
   const aiReviews = { ...chapter.aiReviews };
   delete aiReviews[key];
   return { ...chapter, aiReviews };

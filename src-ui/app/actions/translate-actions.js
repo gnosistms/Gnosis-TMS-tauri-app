@@ -135,6 +135,7 @@ import {
   toggleDeletedEditorRowGroup,
   toggleEditorInlineStyle,
   toggleEditorAssistantDraftDiff,
+  toggleEditorAiReviewDiff,
   toggleEditorRowFieldMarker,
   toggleEditorHistoryGroupExpanded,
   toggleEditorReviewSectionExpanded,
@@ -172,6 +173,7 @@ const SESSION_WRITE_TARGETS = new Map([
   ["run-editor-ai-translate", "selection"],
   ["run-editor-ai-assistant", "selection"],
   ["apply-editor-ai-review", "selection"],
+  ["apply-editor-ai-review-part", "selection"],
   ["apply-editor-assistant-draft", "selection"],
   ["toggle-editor-reviewed", "control"],
   ["toggle-editor-please-check", "control"],
@@ -556,6 +558,26 @@ export function createTranslateActions(render) {
 
     if (action === "apply-editor-ai-review") {
       await applyEditorAiReview(render);
+      return true;
+    }
+
+    if (action === "toggle-editor-ai-review-diff") {
+      const selector = '[data-action="toggle-editor-ai-review-diff"]';
+      const keepFocus = globalThis.document?.activeElement?.matches?.(selector);
+      toggleEditorAiReviewDiff(render);
+      if (keepFocus) document.querySelector(selector)?.focus({ preventScroll: true });
+      return true;
+    }
+
+    if (action === "apply-editor-ai-review-part") {
+      const button = event?.target?.closest?.("[data-ai-review-diff-part]");
+      const snapshot = button?.closest("[data-ai-review-diff]")?.dataset.aiReviewDiff;
+      if (snapshot) {
+        await applyEditorAiReview(render, {
+          ...JSON.parse(snapshot),
+          index: Number(button.dataset.aiReviewDiffPart),
+        });
+      }
       return true;
     }
 

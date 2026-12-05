@@ -620,6 +620,21 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
     glossaryTerms: [{ sourceTerm: "fragment sentence", targetTerm: "target3" }],
   });
   expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
+  const review = page.locator('[data-editor-review-section="ai-review"]');
+  const hideDiff = review.getByRole("button", { name: "Hide diff", exact: true });
+  const showDiff = review.getByRole("button", { name: "Show diff", exact: true });
+  await hideDiff.click();
+  await expect(review.locator("[data-srt-review-suggestion]")).toContainText("Revised first cue");
+  await expect(review.getByText("A clearer note.", { exact: true })).toBeVisible();
+  await expect(review.getByText("The river.", { exact: true })).toBeVisible();
+  await expect(review.locator(".history-diff__insert, .history-diff__delete, [data-ai-review-diff-part]")).toHaveCount(0);
+  await showDiff.click();
+  const note = review.locator("[data-ai-review-diff-part]").filter({ hasText: "clearer" });
+  await note.locator(".history-diff__insert").click();
+  await expect.poll(() => page.evaluate(() => window.__srtStored[1].footnotes.vi)).toBe("[2] Keep this note.\n\n[7] A clearer note.");
+  expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
+  expect(await page.evaluate(() => window.__srtStored[1].imageCaptions.vi)).toBe("A view of a river.");
+  await hideDiff.click();
   await apply.click();
   await expect.poll(() => storedTargets(page)).toEqual(["Revised first cue", "target2[2][7]", "target3"]);
   expect(await page.evaluate(() => window.__srtStored[1].footnotes.vi)).toBe("[2] Keep this note.\n\n[7] A clearer note.");
@@ -633,7 +648,7 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   await fluency.click();
   await expect(page.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
   await expect(apply).toHaveCount(0);
-  expect(await page.evaluate(() => window.__srtCalls.filter((call) => call.command.startsWith("update_gtms")).length)).toBe(1);
+  expect(await page.evaluate(() => window.__srtCalls.filter((call) => call.command.startsWith("update_gtms")).length)).toBe(2);
 });
 
 test("a grouped review saves footnote-only corrections in the same guarded batch", async ({ page }) => {

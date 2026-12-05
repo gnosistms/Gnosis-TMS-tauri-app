@@ -209,9 +209,10 @@ export function textAction(label, action, options = {}) {
   const tooltip = options.tooltip
     ? tooltipAttributes(options.tooltip, options.tooltipOptions)
     : "";
+  const ariaLabel = options.ariaLabel ? ` aria-label="${escapeHtml(options.ariaLabel)}"` : "";
   return `<button class="text-action${options.disabled ? " is-disabled" : ""}" data-action="${escapeHtml(
     action,
-  )}"${tooltip}${disabledActionAttributes(options)}>${escapeHtml(label)}</button>`;
+  )}"${ariaLabel}${tooltip}${disabledActionAttributes(options)}>${escapeHtml(label)}</button>`;
 }
 
 export function iconAction(label, action, iconMarkup, options = {}) {
