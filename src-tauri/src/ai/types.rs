@@ -94,7 +94,7 @@ pub struct AiReviewRequest {
     pub target_language: String,
     #[serde(default)]
     pub glossary_hints: Vec<AiTranslationGlossaryHint>,
-    /// Clarity review only: the glossary terms underlined in the row.
+    /// Glossary terms already used in the target text for clarity and fluency reviews.
     #[serde(default)]
     pub glossary_terms: Vec<AiReviewGlossaryTerm>,
     #[serde(default)]
@@ -131,9 +131,7 @@ pub struct AiReviewResponse {
     pub prompt_text: String,
 }
 
-/// A glossary term the editor underlines in the target text, with the source
-/// wording underlined for it. The clarity review is told that using one is not,
-/// on its own, a reason to flag a row.
+/// A glossary match linking a source term to the wording used in the target text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiReviewGlossaryTerm {
@@ -433,7 +431,7 @@ pub struct AiReviewBatchRequest {
     pub target_language: String,
     #[serde(default)]
     pub glossary_hints: Vec<AiTranslationGlossaryHint>,
-    /// Clarity review only: the glossary terms underlined in the rows.
+    /// Glossary terms already used in the target text for clarity and fluency reviews.
     #[serde(default)]
     pub glossary_terms: Vec<AiReviewGlossaryTerm>,
     #[serde(default)]

@@ -1,6 +1,6 @@
 import { test, expect } from "./test.js";
 
-async function mount(page, count = 6, gapMs = 0) {
+async function mount(page, count = 6, gapMs = 0, fixtureOptions = {}) {
   await page.addInitScript(() => {
     localStorage.clear();
     window.__srtCalls = [];
@@ -53,7 +53,7 @@ async function mount(page, count = 6, gapMs = 0) {
   });
   await page.goto("/");
   await page.waitForFunction(() => window.__gnosisDebug?.mountEditorFixture);
-  await page.evaluate(async ([rowCount, gap]) => {
+  await page.evaluate(async ([rowCount, gap, options]) => {
     const fieldsByRowId = {};
     const srtTimingByRowId = {};
     for (let i = 1; i <= rowCount; i++) {
@@ -61,8 +61,8 @@ async function mount(page, count = 6, gapMs = 0) {
       fieldsByRowId[id] = { es: i % 3 === 0 ? "sentence." : "fragment", vi: `target${i}` };
       srtTimingByRowId[id] = { startMs: (i - 1) * (1000 + gap), endMs: (i - 1) * (1000 + gap) + 1000 };
     }
-    await window.__gnosisDebug.mountEditorFixture({ rowCount, srt: true, chapterStatus: "ready", fieldsByRowId, srtTimingByRowId });
-  }, [count, gapMs]);
+    await window.__gnosisDebug.mountEditorFixture({ ...options, rowCount, srt: true, chapterStatus: "ready", fieldsByRowId, srtTimingByRowId });
+  }, [count, gapMs, fixtureOptions]);
   const disclosure = page.locator(".modal-backdrop").getByRole("button", { name: "Save", exact: true });
   if (await disclosure.count()) await disclosure.click();
 }
@@ -586,7 +586,9 @@ test("a new footnote belongs to the fragment containing the cursor", async ({ pa
 });
 
 test("Improve fluency applies grouped edits to the suggested cue, numbered footnote, and caption", async ({ page }) => {
-  await mount(page);
+  await mount(page, 6, 0, {
+    glossaryTerms: [{ sourceTerms: ["fragment sentence"], targetTerms: ["target3"], notesToTranslators: "Keep the approved term." }],
+  });
   await page.evaluate(async () => {
     const { state } = await import("/app/state.js");
     const row = state.editorChapter.rows[1];
@@ -614,8 +616,25 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   expect(request).toMatchObject({
     reviewMode: "fluency", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
     sentenceTargetText: "target1 target2[2][7] target3",
+    glossaryHints: [{ sourceTerm: "fragment sentence", targetVariants: [{ text: "target3" }], globalNotes: ["Keep the approved term."] }],
+    glossaryTerms: [{ sourceTerm: "fragment sentence", targetTerm: "target3" }],
   });
   expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
+  const review = page.locator('[data-editor-review-section="ai-review"]');
+  const hideDiff = review.getByRole("button", { name: "Hide diff", exact: true });
+  const showDiff = review.getByRole("button", { name: "Show diff", exact: true });
+  await hideDiff.click();
+  await expect(review.locator("[data-srt-review-suggestion]")).toContainText("Revised first cue");
+  await expect(review.getByText("A clearer note.", { exact: true })).toBeVisible();
+  await expect(review.getByText("The river.", { exact: true })).toBeVisible();
+  await expect(review.locator(".history-diff__insert, .history-diff__delete, [data-ai-review-diff-part]")).toHaveCount(0);
+  await showDiff.click();
+  const note = review.locator("[data-ai-review-diff-part]").filter({ hasText: "clearer" });
+  await note.locator(".history-diff__insert").click();
+  await expect.poll(() => page.evaluate(() => window.__srtStored[1].footnotes.vi)).toBe("[2] Keep this note.\n\n[7] A clearer note.");
+  expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
+  expect(await page.evaluate(() => window.__srtStored[1].imageCaptions.vi)).toBe("A view of a river.");
+  await hideDiff.click();
   await apply.click();
   await expect.poll(() => storedTargets(page)).toEqual(["Revised first cue", "target2[2][7]", "target3"]);
   expect(await page.evaluate(() => window.__srtStored[1].footnotes.vi)).toBe("[2] Keep this note.\n\n[7] A clearer note.");
@@ -629,7 +648,7 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   await fluency.click();
   await expect(page.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
   await expect(apply).toHaveCount(0);
-  expect(await page.evaluate(() => window.__srtCalls.filter((call) => call.command.startsWith("update_gtms")).length)).toBe(1);
+  expect(await page.evaluate(() => window.__srtCalls.filter((call) => call.command.startsWith("update_gtms")).length)).toBe(2);
 });
 
 test("a grouped review saves footnote-only corrections in the same guarded batch", async ({ page }) => {
@@ -720,12 +739,12 @@ test("save defers separator repair during IME composition", async ({ page }) => 
   await page.getByRole("button", { name: "Group fragments", exact: true }).click();
   await target(page).click();
   await input(page).fill("sentence⟦1unfinished");
-  await input(page).evaluate((element) => { element.dataset.srtComposing = "true"; });
+  await input(page).evaluate((element) => { element.dataset.editorComposing = "true"; });
   await page.evaluate(() => window.__gnosisDebug.flushDirtyRows());
   await expect(markerModal(page)).toHaveCount(0);
   await expect(input(page)).toHaveValue("sentence⟦1unfinished");
   expect(await storedTargets(page)).toEqual(["target1", "target2", "target3"]);
-  await input(page).evaluate((element) => { delete element.dataset.srtComposing; });
+  await input(page).evaluate((element) => { delete element.dataset.editorComposing; });
   await page.evaluate(() => window.__gnosisDebug.flushDirtyRows());
   await expect(markerModal(page)).toContainText(repairedMessage);
 });

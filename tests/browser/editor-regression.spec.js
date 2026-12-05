@@ -1566,7 +1566,10 @@ async function openPlatformEditorFixture(page, platform) {
     }
   });
   await page.goto(`/?platform=${platform}&fixture=editor&rows=200`);
+  await page.waitForFunction(() => typeof window.__gnosisDebug?.waitForBootstrap === "function");
+  await page.evaluate(() => window.__gnosisDebug.waitForBootstrap());
   await expect(page.locator("[data-editor-search-input]")).toBeVisible();
+  await dismissTelemetryDisclosureModal(page);
 }
 
 test.describe("editor regressions", () => {
@@ -5751,6 +5754,46 @@ test.describe("editor regressions", () => {
     }).toEqual([]);
   });
 
+
+  test("changing H1 to P keeps the style while newer text is unsaved", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    await mountEditorFixture(page, { rowCount: 3 }, { mockTauri: true });
+    const style = (name) => page.locator(
+      `[data-editor-row-text-style-button][data-row-id="${rowId}"][data-language-code="vi"][data-text-style="${name}"]`,
+    );
+    await activateMainEditorField(page, rowId, "vi");
+    await style("heading1").click();
+    const savedStyle = async () => (await readMockTauriState(page)).textStyles["fixture-chapter"][rowId];
+    await expect.poll(savedStyle).toBe("heading1");
+
+    await page.evaluate(() => {
+      const pending = new Promise((resolve) => { globalThis.__finishHeadingTextSave = resolve; });
+      globalThis.__gnosisMockTauriHandlers = {
+        async update_gtms_editor_row_fields({ input }) {
+          globalThis.__headingTextSaveStarted = true;
+          await pending;
+          return { status: "saved", row: {
+            rowId: input.rowId, lifecycleState: "active", textStyle: "heading1",
+            fields: input.fields, footnotes: input.footnotes, imageCaptions: input.imageCaptions,
+            images: {}, fieldStates: {},
+          } };
+        },
+      };
+    });
+    let field = await activateMainEditorField(page, rowId, "vi");
+    await field.fill("The first edit");
+    await style("paragraph").click();
+    await page.waitForFunction(() => globalThis.__headingTextSaveStarted === true);
+    await expect(style("paragraph")).toHaveAttribute("aria-checked", "true");
+    field = await activateMainEditorField(page, rowId, "vi");
+    await field.fill("A newer draft");
+
+    await page.evaluate(() => globalThis.__finishHeadingTextSave());
+    await expect.poll(savedStyle).toBe("paragraph");
+    await expect(style("paragraph")).toHaveAttribute("aria-checked", "true");
+    await expect(field).toHaveValue("A newer draft");
+  });
+
   test("row text style changes appear in history and the review last update note", async ({ page }) => {
     await mountEditorFixture(page, { rowCount: 40 }, { mockTauri: true });
 
@@ -5892,12 +5935,12 @@ test.describe("editor regressions", () => {
     await expect.poll(async () => {
       return (await readEditorFieldMetrics(page, "fixture-row-0001", "vi"))?.fontSizePx ?? 0;
     }).toBeGreaterThan(paragraphMetrics.fontSizePx);
-    // Latin-script headings match the PDF export: regular-weight capitals at
-    // 14.5pt sections and 12pt subsections over an 11.5pt body.
+    // Latin-script headings use the export sizes and weight. The focused
+    // textarea displays the typed case for native input methods.
     const heading2Metrics = await readEditorFieldMetrics(page, "fixture-row-0001", "vi");
     expect(heading2Metrics.fontSizePx / paragraphMetrics.fontSizePx).toBeCloseTo(14.5 / 11.5, 2);
     expect(heading2Metrics.fontWeight).toBe("400");
-    expect(heading2Metrics.textTransform).toBe("uppercase");
+    expect(heading2Metrics.textTransform).toBe("none");
 
     await heading1Button.click();
     await expect.poll(async () => {
@@ -5906,7 +5949,7 @@ test.describe("editor regressions", () => {
     const heading1Metrics = await readEditorFieldMetrics(page, "fixture-row-0001", "vi");
     expect(heading1Metrics.fontSizePx / paragraphMetrics.fontSizePx).toBeCloseTo(14.5 / 11.5, 2);
     expect(heading1Metrics.fontWeight).toBe("400");
-    expect(heading1Metrics.textTransform).toBe("uppercase");
+    expect(heading1Metrics.textTransform).toBe("none");
 
     await clickLocatorCenter(page, quoteButton);
     await expect.poll(async () => {
@@ -5939,6 +5982,65 @@ test.describe("editor regressions", () => {
     expect(resetMetrics.fontStyle).toBe(paragraphMetrics.fontStyle);
     expect(resetMetrics.paddingLeftPx).toBeCloseTo(paragraphMetrics.paddingLeftPx, 3);
     expect(resetMetrics.fontSizePx).toBeCloseTo(paragraphMetrics.fontSizePx, 3);
+  });
+
+  test("Vietnamese Telex composition keeps the H1 field stable until the word is complete", async ({ page, browserName }) => {
+    const rowId = "fixture-row-0001";
+    await mountEditorFixture(page, { rowCount: 3 }, { mockTauri: true });
+    await activateMainEditorField(page, rowId, "vi");
+    await page.locator(
+      `[data-editor-row-text-style-button][data-row-id="${rowId}"][data-language-code="vi"][data-text-style="heading1"]`,
+    ).click();
+    await expect.poll(async () => (await readMockTauriState(page)).textStyles["fixture-chapter"][rowId]).toBe("heading1");
+
+    const field = await activateMainEditorField(page, rowId, "vi");
+    await field.fill("");
+    await expect(field).toHaveCSS("text-transform", "none");
+    await field.evaluate((input) => {
+      globalThis.__headingInput = input;
+      globalThis.__headingMeasurements = 0;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          globalThis.__headingMeasurements += [...record.addedNodes].filter((node) => node instanceof HTMLTextAreaElement).length;
+        }
+      });
+      observer.observe(input.parentElement, { childList: true });
+    });
+
+    const steps = ["c", "cu", "củ", "của"];
+    const session = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
+    if (session) {
+      for (const text of steps) {
+        await session.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      }
+    } else {
+      await field.evaluate((input, words) => {
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        for (const text of words) {
+          input.value = text;
+          input.dispatchEvent(new InputEvent("input", {
+            bubbles: true, isComposing: true, inputType: "insertCompositionText", data: text,
+          }));
+        }
+      }, steps);
+    }
+    await expect(field).toHaveAttribute("data-editor-composing", "true");
+    expect(await page.evaluate(() => globalThis.__headingMeasurements)).toBe(0);
+
+    if (session) await session.send("Input.insertText", { text: "của" });
+    else await field.evaluate((input) => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: input.value }));
+    });
+    await expect(field).toHaveValue("của");
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((input) => input === globalThis.__headingInput)).toBe(true);
+
+    await field.press(await editorSaveShortcut(page));
+    await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText)
+      .toBe("của");
+    await activateMainEditorField(page, "fixture-row-0002", "vi");
+    await expect(page.locator(`[data-editor-display-field][data-row-id="${rowId}"][data-language-code="vi"]`))
+      .toHaveCSS("text-transform", "uppercase");
   });
 
   test("custom HTML textarea keeps native undo after the style save settles", async ({ page }) => {
@@ -8056,6 +8158,10 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
     rowCount: 1, chapterStatus: "ready",
     languages: [{ code: "es", name: "Spanish", role: "source" }, { code: "en", name: "English", role: "target" }],
     fieldsByRowId: { [rowId]: { es: "Asintió.", en: original } },
+    glossaryTerms: [
+      { sourceTerms: ["Asintió"], targetTerms: ["nod", "nodded"], notesToTranslators: "Keep the gesture." },
+      { sourceTerms: ["saludó"], targetTerms: ["greeted"] },
+    ],
   }, { mockTauri: true });
   await activateMainEditorField(page, rowId, "es");
   await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
@@ -8088,14 +8194,32 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   expect(await modeColumns()).toEqual(idleColumns);
   await page.evaluate(() => globalThis.__resolveFluencyReview());
   await expect(apply).toBeEnabled();
-  const [applyBounds, modeBounds] = await Promise.all([apply.boundingBox(), modes.boundingBox()]);
+  const hideDiff = review.getByRole("button", { name: "Hide diff", exact: true });
+  const showDiff = review.getByRole("button", { name: "Show diff", exact: true });
+  await expect(hideDiff).toBeVisible();
+  const [applyBounds, hideBounds, modeBounds] = await Promise.all([apply.boundingBox(), hideDiff.boundingBox(), modes.boundingBox()]);
   expect(applyBounds.y + applyBounds.height).toBeLessThan(modeBounds.y);
+  expect(hideBounds.y + hideBounds.height).toBeLessThan(modeBounds.y);
+  expect(hideBounds.x + hideBounds.width).toBeLessThan(applyBounds.x);
   expect(await modeColumns()).toEqual(idleColumns);
   await expect(fluency).toBeInViewport({ ratio: 1 });
   await expect(review.locator(".history-diff__insert").first()).toBeVisible();
+  await hideDiff.press("Enter");
+  await expect(showDiff).toBeFocused();
+  await expect(review.locator(".history-item__content")).toHaveText(revision);
+  await expect(review.locator(".history-diff__insert, .history-diff__delete, [data-ai-review-diff-part]")).toHaveCount(0);
+  await expect(apply).toBeEnabled();
+  expect(await modeColumns()).toEqual(idleColumns);
+  await showDiff.press("Enter");
+  await expect(hideDiff).toBeFocused();
+  await expect(review.locator("[data-ai-review-diff-part]").first()).toBeVisible();
   const [call] = await calls("run_ai_review");
   expect(call.payload.request).toMatchObject({
     reviewMode: "fluency", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
+    glossaryHints: [{
+      sourceTerm: "Asintió", targetVariants: [{ text: "nod" }, { text: "nodded" }], globalNotes: ["Keep the gesture."],
+    }],
+    glossaryTerms: [{ sourceTerm: "Asintió", targetTerm: "nod" }],
   });
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(0);
   await apply.click();
@@ -8105,8 +8229,59 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await fluency.click();
   await expect(review.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
   await expect(apply).toHaveCount(0);
+  await expect(hideDiff.or(showDiff)).toHaveCount(0);
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(1);
 });
+
+for (const [label, mode] of [["Full review", "meaning"], ["Grammar", "grammar"], ["Fluency", "fluency"]]) {
+  test(`${label} applies paired review edits from either color`, async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";
+    const revision = "She noticed a cyan book on the desk. Later, a huge bird flew to the doorway.";
+    await page.addInitScript((suggestedText) => {
+      globalThis.__gnosisMockTauriHandlers = {
+        load_ai_provider_secret: () => "mock-key",
+        run_ai_review: () => ({ suggestedText }),
+      };
+    }, revision);
+    await mountEditorFixture(page, {
+      rowCount: 1, chapterStatus: "ready",
+      fieldsByRowId: { [rowId]: { es: "Vio un libro. Luego, llegó un pájaro.", vi: original } },
+    }, { mockTauri: true });
+    await activateMainEditorField(page, rowId, "vi");
+    await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+    const review = page.locator('[data-editor-review-section="ai-review"]');
+    await review.getByRole("button", { name: label, exact: true }).click();
+    const parts = review.locator("[data-ai-review-diff-part]");
+    const saveText = async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText;
+    await expect(parts).toHaveCount(3);
+    const first = parts.filter({ hasText: "cyan" });
+    const insertion = first.locator(".history-diff__insert");
+    await expect(first.locator(".history-diff__delete")).toHaveText("red");
+    await insertion.hover();
+    const tooltip = "Click to apply this part of the changes.";
+    await expect(first).toHaveAttribute("data-tooltip", tooltip);
+    await expect.poll(() => first.evaluate((button) => getComputedStyle(button, "::before").content))
+      .toBe(JSON.stringify(tooltip));
+    await insertion.click();
+    await expect.poll(saveText).toBe(original.replace("red book", "cyan book"));
+    await expect(parts).toHaveCount(2);
+
+    const deletion = parts.filter({ hasText: "small" }).locator(".history-diff__delete");
+    await deletion.click();
+    await expect.poll(saveText).toBe(original.replace("red book", "cyan book").replace("small bird", "huge bird"));
+    await expect(parts).toHaveCount(1);
+
+    const apply = review.getByRole("button", { name: "Apply", exact: true });
+    if (mode === "grammar") await parts.press("Enter");
+    else await apply.click();
+    await expect.poll(saveText).toBe(revision);
+    await expect(parts).toHaveCount(0);
+    await expect(apply).toHaveCount(0);
+    const modelCalls = (await readMockTauriState(page)).invocations.filter(({ command }) => command === "run_ai_review");
+    expect(modelCalls.map(({ payload }) => payload.request.reviewMode)).toEqual([mode]);
+  });
+}
 
 test("AI review remains visible after editing, replacing the review, and reopening the file", async ({ page }) => {
   await page.addInitScript(() => {
@@ -8145,6 +8320,9 @@ test("AI review remains visible after editing, replacing the review, and reopeni
     await expect(input).toBeFocused();
   }
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
+  await review.getByRole("button", { name: "Hide diff", exact: true }).click();
+  await expect(input).toBeFocused();
+  await expect(review.locator(".history-item__content")).toHaveText("Reviewed translation");
   await activateMainEditorField(page, "fixture-row-0002", "vi");
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
   await full.click();
@@ -8176,7 +8354,8 @@ test("AI review remains visible after editing, replacing the review, and reopeni
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
   await openFromGlossary("fixture-chapter");
   await activateMainEditorField(page, rowId, "vi");
-  await expect(review.locator(".history-item__content")).toContainText("Reviewed translation");
+  await expect(review.getByRole("button", { name: "Show diff", exact: true })).toBeVisible();
+  await expect(review.locator(".history-item__content")).toHaveText("Reviewed translation");
   await review.getByRole("button", { name: "Apply", exact: true }).click();
   await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText).toBe("Reviewed translation");
   await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);

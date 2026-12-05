@@ -10,6 +10,7 @@ import {
 } from "./editor-ai-batch-request.js";
 import { editorFootnotesForAiReview } from "./editor-footnotes.js";
 import { editorRowGlossaryTermPairs } from "./editor-glossary-highlight-cache.js";
+import { extractInlineMarkupBaseText } from "./editor-inline-markup.js";
 import { editorFootnotesPlainText } from "./editor-utils.js";
 import { languageBaseCode } from "./editor-language-utils.js";
 import { srtLinguisticRow } from "./editor-srt-grouping.js";
@@ -130,9 +131,8 @@ export function editorAiReviewMeaningFingerprint(row, sourceLanguageCode, target
   ].join("\u0000"));
 }
 
-// The glossary terms underlined in the rows' target text, so the clarity
-// review does not flag a row merely for using approved terminology.
-function clarityGlossaryTerms(chapterState, rows, targetLanguageCode) {
+// Use the same approved target wording as the editor's glossary highlights.
+function reviewTargetGlossaryTerms(chapterState, rows, targetLanguageCode) {
   const terms = [];
   const seen = new Set();
   for (const row of rows) {
@@ -238,6 +238,32 @@ export function buildEditorAiReviewGlossaryHints(
   );
 }
 
+function buildFluencyGlossaryHints(chapterState, rows, sourceCode, targetCode, bodyRows = rows) {
+  const glossaryModel = chapterState?.glossary?.matcherModel;
+  if (!glossaryModel) return [];
+
+  // Keep sections separate so adjacent notes or captions cannot create a match.
+  const sourceTexts = new Set(bodyRows
+    .filter((row) => readEditorReviewRowFieldText(row, targetCode).trim())
+    .map((row) => readEditorReviewRowFieldText(row, sourceCode)));
+  for (const row of rows) {
+    const targetMarkers = new Set(readEditorReviewRowFootnotes(row, targetCode)
+      .filter((note) => note.text.trim()).map((note) => note.marker));
+    for (const note of readEditorReviewRowFootnotes(row, sourceCode)) {
+      if (targetMarkers.has(note.marker)) sourceTexts.add(note.text);
+    }
+    if (readEditorReviewRowImageCaption(row, targetCode).trim()) {
+      sourceTexts.add(readEditorReviewRowImageCaption(row, sourceCode));
+    }
+  }
+  return buildBatchGlossaryHints(
+    [...sourceTexts].map((text) => extractInlineMarkupBaseText(text)),
+    languageBaseCode(editorReviewLanguageByCode(chapterState, sourceCode)),
+    languageBaseCode(editorReviewLanguageByCode(chapterState, targetCode)),
+    glossaryModel,
+  );
+}
+
 export function buildEditorAiReviewRequest({
   chapterState,
   row,
@@ -253,7 +279,8 @@ export function buildEditorAiReviewRequest({
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
   const clarity = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
   const meaning = isEditorAiReviewMeaningMode(normalizedReviewMode);
-  const includeSourceSections = meaning || normalizedReviewMode === EDITOR_AI_REVIEW_MODE_FLUENCY;
+  const fluency = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_FLUENCY;
+  const includeSourceSections = meaning || fluency;
   const rowId = rowIdentity(row);
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
   const targetLanguage = editorReviewLanguageByCode(chapterState, targetLanguageCode);
@@ -282,8 +309,10 @@ export function buildEditorAiReviewRequest({
     languageCode: languageBaseCode(targetLanguage) || targetLanguageCode,
     glossaryHints: meaning
       ? buildEditorAiReviewGlossaryHints(chapterState, row, sourceLanguageCode, targetLanguageCode)
-      : [],
-    ...(clarity ? { glossaryTerms: clarityGlossaryTerms(chapterState, [row], targetLanguageCode) } : {}),
+      : fluency
+        ? buildFluencyGlossaryHints(chapterState, [row], sourceLanguageCode, targetLanguageCode)
+        : [],
+    ...(clarity || fluency ? { glossaryTerms: reviewTargetGlossaryTerms(chapterState, [row], targetLanguageCode) } : {}),
     qaHints: Array.isArray(qaHints) ? qaHints : [],
     alternateLanguageTexts: includeBodyContext
       ? buildEditorAiReviewAlternateLanguageTexts(chapterState, row, sourceLanguageCode, targetLanguageCode)
@@ -315,12 +344,15 @@ export function buildEditorAiReviewBatchRequest({
   targetLanguageHistoryByRowId = new Map(),
   qaHintsByRowId = new Map(),
   installationId = null,
+  sentenceGroupRow = null,
 }) {
   const normalizedReviewMode = normalizeEditorAiReviewMode(reviewMode);
   const meaning = isEditorAiReviewMeaningMode(normalizedReviewMode);
   const clarity = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_CLARITY;
-  const includeSourceSections = meaning || normalizedReviewMode === EDITOR_AI_REVIEW_MODE_FLUENCY;
+  const fluency = normalizedReviewMode === EDITOR_AI_REVIEW_MODE_FLUENCY;
+  const includeSourceSections = meaning || fluency;
   const rowList = Array.isArray(rows) ? rows : [];
+  const glossaryBodyRows = fluency && sentenceGroupRow ? [sentenceGroupRow] : rowList;
   const sourceLanguage = editorReviewLanguageByCode(chapterState, sourceLanguageCode);
   const targetLanguage = editorReviewLanguageByCode(chapterState, targetLanguageCode);
 
@@ -352,7 +384,9 @@ export function buildEditorAiReviewBatchRequest({
       languageBaseCode(targetLanguage),
       chapterState?.glossary?.matcherModel ?? null,
     )
-    : [];
+    : fluency
+      ? buildFluencyGlossaryHints(chapterState, rowList, sourceLanguageCode, targetLanguageCode, glossaryBodyRows)
+      : [];
 
   // Clarity context is sized and filled from the target text (see the single-row
   // request above).
@@ -377,7 +411,7 @@ export function buildEditorAiReviewBatchRequest({
     sourceLanguage: normalizeReviewLanguageLabel(sourceLanguage, sourceLanguageCode),
     targetLanguage: normalizeReviewLanguageLabel(targetLanguage, targetLanguageCode),
     glossaryHints,
-    ...(clarity ? { glossaryTerms: clarityGlossaryTerms(chapterState, rowList, targetLanguageCode) } : {}),
+    ...(clarity || fluency ? { glossaryTerms: reviewTargetGlossaryTerms(chapterState, glossaryBodyRows, targetLanguageCode) } : {}),
     contextBefore: reviewContextRows(contextBefore, normalizedReviewMode),
     contextAfter: reviewContextRows(contextAfter, normalizedReviewMode),
     rows: rowInputs,

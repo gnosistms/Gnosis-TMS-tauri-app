@@ -9,6 +9,12 @@ import {
   resolveVisibleEditorAiReview,
 } from "./editor-ai-review-state.js";
 import {
+  editorAiReviewFieldChanges,
+  hasEditorAiReviewCorrections,
+  remainingEditorAiReviewResult,
+  resolveEditorAiReviewPart,
+} from "./editor-ai-review-diff.js";
+import {
   applyStoredSelectedTeamAiActionPreferences,
   ensureSharedAiActionConfigurationLoaded,
   openAiReviewMissingKeyModal,
@@ -238,7 +244,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
   render?.({ scope: "translate-sidebar" });
 }
 
-export async function applyEditorAiReview(render, operations = {}) {
+export async function applyEditorAiReview(render, operations = {}, part = null) {
   const {
     updateEditorRowFieldValue,
     persistEditorRowOnBlur,
@@ -267,50 +273,32 @@ export async function applyEditorAiReview(render, operations = {}) {
     return;
   }
 
-  const mergedFootnotes = mergeEditorFootnoteCorrections(
-    context.row?.footnotes?.[context.languageCode],
-    visibleAiReview.suggestedFootnotes,
-  );
-  if (
-    (visibleAiReview.suggestedText?.trim()
-      && !editorFootnoteMarkerSequencesEqual(context.text, visibleAiReview.suggestedText))
-    || !mergedFootnotes.ok
-  ) {
-    state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, visibleAiReview,
-      "The footnote markers have changed. Run a new review for these notes.");
+  const { fields, error } = editorAiReviewFieldChanges(visibleAiReview, {
+    text: context.text,
+    footnotes: context.row.footnotes?.[context.languageCode],
+    imageCaption: context.imageCaption,
+  });
+  if (error) {
+    state.editorChapter = applyEditorAiReviewFailed(state.editorChapter, visibleAiReview, error);
     render?.({ scope: "translate-sidebar" });
     return;
   }
 
   const origin = state.editorChapter;
   const review = currentEditorAiReviewForSelection(origin, context.rowId, context.languageCode);
+  const selection = part && resolveEditorAiReviewPart(review, part, context.rowId, fields);
+  if (part && !selection) return;
+  const changes = selection ? [{ ...selection.field, after: selection.value }] : fields;
+  const remaining = selection && remainingEditorAiReviewResult(review, fields, selection);
   state.editorChapter = setEditorAiReview(state.editorChapter, { ...review, status: "applying", error: "" });
   render?.({ scope: "translate-sidebar" });
 
   try {
-    if (visibleAiReview.suggestedText?.trim()) {
-      updateEditorRowFieldValue(
-        context.rowId,
-        context.languageCode,
-        visibleAiReview.suggestedText,
-      );
-    }
-    for (const correction of visibleAiReview.suggestedFootnotes) {
-      updateEditorRowFieldValue(
-        context.rowId,
-        context.languageCode,
-        correction.text,
-        "footnote",
-        { marker: correction.marker },
-      );
-    }
-    if (visibleAiReview.suggestedImageCaption?.trim()) {
-      updateEditorRowFieldValue(
-        context.rowId,
-        context.languageCode,
-        visibleAiReview.suggestedImageCaption,
-        "image-caption",
-      );
+    for (const { kind, marker, after } of changes) {
+      if (kind === "field") updateEditorRowFieldValue(context.rowId, context.languageCode, after);
+      else if (kind === "footnote") {
+        updateEditorRowFieldValue(context.rowId, context.languageCode, after, kind, { marker });
+      } else updateEditorRowFieldValue(context.rowId, context.languageCode, after, kind);
     }
     renderEditorRowScoped(render, context.rowId, "ai-review-applied");
 
@@ -318,7 +306,10 @@ export async function applyEditorAiReview(render, operations = {}) {
       waitForDurable: false,
     });
 
-    state.editorChapter = finishEditorAiReviewApply(state.editorChapter, origin, review, queued !== false);
+    state.editorChapter = finishEditorAiReviewApply(
+      state.editorChapter, origin, review, queued !== false, "",
+      remaining && hasEditorAiReviewCorrections(remaining) ? remaining : null,
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     state.editorChapter = finishEditorAiReviewApply(state.editorChapter, origin, review, false, message);

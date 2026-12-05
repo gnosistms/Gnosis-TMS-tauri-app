@@ -9,3 +9,9 @@
 1. Use compact buttons labeled Full review, Grammar, and Fluency. Keep their tooltip copy and fit the controls inside the sidebar at the app’s minimum window width.
 2. Place Apply above the mode buttons when a suggestion is available. Keep the mode buttons aligned while a review is running.
 3. Verify the button layout before, during, and after a review in the browser fixture.
+
+## Glossary context
+
+1. Match glossary entries against the source of the body, footnotes, and captions being reviewed. Include the complete source sentence for grouped subtitles and the approved terms already highlighted in the translation.
+2. Pass the matches to both Fluency prompts. Ask the model to keep applicable approved wording and use glossary notes when it makes a fluency edit.
+3. Verify the single-row and grouped requests, prompt output, and a review with no matching terminology.

@@ -8,19 +8,23 @@ const MAX_TEXT = 50000;
 
 // A complete inline element is one merge token. Never splice a link, ruby, or
 // formatting wrapper from pieces belonging to different versions.
-function tokens(value) {
+function tokens(value, wordSegmenter) {
   const source = String(value ?? "");
   const result = parseInlineMarkup(source).nodes.flatMap((node) => {
     const raw = source.slice(node.rawStart, node.rawEnd);
-    return node.type === "element" ? [raw] : raw.match(/\\*\[\d+\]|\r\n|\r|\n|[ \t]+|[\p{L}\p{M}\p{N}_]+|[^\s]/gu) ?? [];
+    if (node.type === "element") return [raw];
+    const pieces = raw.match(/\\*\[\d+\]|\r\n|\r|\n|[^\S\r\n]+|[\p{L}\p{M}\p{N}_]+|[^\s]/gu) ?? [];
+    return wordSegmenter ? pieces.flatMap((piece) => /^[\p{L}\p{M}\p{N}_]/u.test(piece)
+      ? Array.from(wordSegmenter.segment(piece), ({ segment }) => segment)
+      : [piece]) : pieces;
   });
   return result.join("") === source ? result : [source];
 }
 
-export function conflictSourceDiff(previous, current) {
+export function conflictSourceDiff(previous, current, { wordSegmenter = null } = {}) {
   const before = String(previous ?? ""), after = String(current ?? "");
   if (before === after) return [{ change: "", text: after }];
-  const left = tokens(before), right = tokens(after);
+  const left = tokens(before, wordSegmenter), right = tokens(after, wordSegmenter);
   if (before.length + after.length > MAX_TEXT || left.length + right.length > MAX_TOKENS) {
     return [{ change: "delete", text: before }, { change: "insert", text: after }];
   }

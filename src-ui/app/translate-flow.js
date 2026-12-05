@@ -59,6 +59,7 @@ import {
   applyEditorAiReview as applyEditorAiReviewFlow,
   runEditorAiReview as runEditorAiReviewFlow,
 } from "./editor-ai-review-flow.js";
+import { applyEditorAiReviewLoaded, currentEditorAiReviewForSelection } from "./editor-ai-review-state.js";
 import { normalizeEditorRowAiReviewMode } from "./editor-ai-review-request.js";
 import {
   cancelEditorAiReviewAllModal as cancelEditorAiReviewAllModalFlow,
@@ -652,12 +653,29 @@ export function toggleEditorAssistantDraftDiff(render, itemId) {
   toggleEditorAssistantDraftDiffFlow(render, itemId);
 }
 
-export async function applyEditorAiReview(render) {
-  if (await applySrtGroupReview(render, { flushDirtyEditorRows, updateEditorRowFieldValue })) return;
+export async function applyEditorAiReview(render, part = null) {
+  if (await applySrtGroupReview(render, { flushDirtyEditorRows, updateEditorRowFieldValue }, part)) return;
   await applyEditorAiReviewFlow(render, {
     updateEditorRowFieldValue,
     persistEditorRowOnBlur,
-  });
+  }, part);
+}
+
+export function toggleEditorAiReviewDiff(render) {
+  const chapter = state.editorChapter;
+  const rowId = chapter?.activeRowId;
+  const languageCode = chapter?.activeLanguageCode;
+  if (!rowId || !languageCode) return;
+
+  const members = srtGroupingEnabled(chapter) ? srtGroupForRow(chapter, rowId) : [];
+  const group = members.length > 1 ? {
+    sourceCode: chapter.selectedSourceLanguageCode,
+    memberRowIds: members.map((row) => row.rowId),
+  } : null;
+  const review = currentEditorAiReviewForSelection(chapter, group?.memberRowIds[0] ?? rowId, languageCode, group);
+  if (review.status !== "ready") return;
+  state.editorChapter = applyEditorAiReviewLoaded(chapter, { ...review, diffHidden: !review.diffHidden });
+  render?.({ scope: "translate-sidebar" });
 }
 
 export function openEditorRowComments(render, rowId, languageCode) {

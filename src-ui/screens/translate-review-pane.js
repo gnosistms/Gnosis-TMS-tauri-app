@@ -1,8 +1,11 @@
 import { resolveVisibleEditorAiReview } from "../app/editor-ai-review-state.js";
+import { buildEditorAiReviewDiff, editorAiReviewFieldChanges } from "../app/editor-ai-review-diff.js";
 import { buildEditorLastUpdate } from "../app/editor-review-last-update.js";
 import { buildSrtGroupLastUpdate } from "../app/editor-srt-review-history.js";
 import { renderSrtGroupLastUpdate } from "./translate-srt-review-last-update.js";
-import { serializeEditorFootnotesForLegacy, mergeEditorFootnoteCorrections } from "../app/editor-footnotes.js";
+import { serializeEditorFootnotesForLegacy } from "../app/editor-footnotes.js";
+import { rowTextParagraphsHtml } from "../app/editor-footnote-paragraphs.js";
+import { extractInlineMarkupHistoryText } from "../app/editor-inline-markup.js";
 import { srtGroupSnapshot } from "../app/editor-srt-group-ai.js";
 import { pendingSrtGroupEdits } from "../app/editor-srt-group-edit-flow.js";
 import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/editor-media-kind.js";
@@ -11,6 +14,7 @@ import {
   loadingSpinnerKeyAttribute,
   renderInlineStateBox,
   secondaryButton,
+  textAction,
   tooltipAttributes,
 } from "../lib/ui.js";
 import {
@@ -91,7 +95,60 @@ function captionLabel(image) {
   return `${capitalizeMediaWord(editorMediaNoun(image ? editorFieldMedia(image) : null))} caption`;
 }
 
-function renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, includeReviewedSnapshot = false, paragraphs = false) {
+const applyChangeTooltip = tooltipAttributes("Click to apply this part of the changes.");
+
+function renderReviewContent(review, after, before, paragraphs = false) {
+  return renderHistoryContent(
+    { plainText: after },
+    review.diffHidden ? null : { plainText: before },
+    { paragraphs },
+  );
+}
+
+function renderAiReviewFieldDiff(field, review, rowId, { interactive, paragraphs = false }) {
+  if (review.diffHidden || !interactive) {
+    return renderReviewContent(review, field.after, field.before, paragraphs);
+  }
+  const snapshot = { ...field, rowId, requestKey: review.requestKey, languageCode: review.languageCode };
+  const html = buildEditorAiReviewDiff(field).map((part, index) => {
+    const before = extractInlineMarkupHistoryText(part.before);
+    const after = extractInlineMarkupHistoryText(part.after);
+    if (!part.changed) return escapeHtml(after);
+    // Keep a spacing-only edit visible and clickable.
+    const visibleSpacing = (text) => text.replace(/\r\n|[\n\r]/g, "¶").replace(/\t/g, "⇥").replace(/[^¶⇥]/g, "␣");
+    const spacingOnly = !before.trim() && !after.trim();
+    const content = before === after
+      ? `<span class="history-diff__format">${escapeHtml(after || "¶")}</span>`
+      : renderHistoryContent(
+        { plainText: spacingOnly ? visibleSpacing(after) : part.after },
+        { plainText: spacingOnly ? visibleSpacing(before) : part.before },
+      );
+    return `<button type="button" class="history-diff__apply" data-action="apply-editor-ai-review-part" data-ai-review-diff-part="${index}" aria-description="Apply this change"${applyChangeTooltip}>${content}</button>`;
+  }).join("");
+  return `<span data-ai-review-diff="${escapeHtml(JSON.stringify(snapshot))}">${paragraphs ? rowTextParagraphsHtml(html) : html}</span>`;
+}
+
+function renderAiReviewField(field, review, rowId, language, image, options) {
+  const { kind, marker } = field;
+  const label = kind === "footnote" ? (marker === 1 ? "Footnote" : `Footnote [${marker}]`)
+    : kind === "image-caption" ? captionLabel(image) : "";
+  const style = kind === "footnote" ? " history-item__content--footnote" : "";
+  return `${label ? `<p class="history-item__meta">${escapeHtml(label)}</p>` : ""}
+    <p class="history-item__content${style}" lang="${escapeHtml(language.code)}">${renderAiReviewFieldDiff(field, review, rowId, options)}</p>`;
+}
+
+function renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, includeReviewedSnapshot, paragraphs, interactive) {
+  if (!includeReviewedSnapshot) {
+    const { fields, error } = editorAiReviewFieldChanges(aiReview, {
+      text: currentEntry.plainText,
+      footnotes: currentEntry.footnotes,
+      imageCaption: currentEntry.imageCaption,
+    });
+    if (!error) return fields.map((field) =>
+      renderAiReviewField(field, aiReview, aiReview.rowId, activeLanguage, currentEntry.image, {
+        interactive, paragraphs: field.kind === "field" && paragraphs,
+      })).join("");
+  }
   // A clean review has no suggestion. Its input is the reviewed snapshot to
   // compare with later edits; omitted suggestion fields retain that input too.
   const reviewedText = (suggestion, source) => suggestion?.trim()
@@ -103,42 +160,50 @@ function renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage
   const sections = [];
   if (text.trim() || (includeReviewedSnapshot && currentEntry?.plainText?.trim())) {
     sections.push(`
-      <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${renderHistoryContent({ plainText: text }, currentEntry, { paragraphs })}</p>
+      <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${renderReviewContent(aiReview, text, currentEntry?.plainText, paragraphs)}</p>
     `);
   }
   if (footnote.trim() || (includeReviewedSnapshot && currentEntry?.footnote?.trim())) {
     sections.push(`
       <p class="history-item__meta">Footnote</p>
-      <p class="history-item__content history-item__content--footnote" lang="${escapeHtml(activeLanguage.code)}">${renderHistoryContent({ plainText: footnote }, { plainText: currentEntry?.footnote ?? "" })}</p>
+      <p class="history-item__content history-item__content--footnote" lang="${escapeHtml(activeLanguage.code)}">${renderReviewContent(aiReview, footnote, currentEntry?.footnote ?? "")}</p>
     `);
   }
   if (imageCaption.trim() || (includeReviewedSnapshot && currentEntry?.imageCaption?.trim())) {
     sections.push(`
       <p class="history-item__meta">${escapeHtml(captionLabel(currentEntry?.image))}</p>
-      <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${renderHistoryContent({ plainText: imageCaption }, { plainText: currentEntry?.imageCaption ?? "" })}</p>
+      <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${renderReviewContent(aiReview, imageCaption, currentEntry?.imageCaption ?? "")}</p>
     `);
   }
   return sections.join("");
 }
 
-function renderSrtReviewSuggestions(review, group, language) {
+function renderSrtReviewSuggestions(aiReview, group, language, interactive) {
+  const review = aiReview.group;
   const code = language.code;
   const section = group.sections.find((entry) => entry.code === code);
   const markers = section?.srtMarkers ?? [];
+  const plans = review.results.map((result, index) => {
+    const member = group.srtGroup.members[index];
+    return editorAiReviewFieldChanges(result, {
+      text: section?.srtParts?.[index] ?? member.fields?.[code] ?? "",
+      footnotes: member.footnotes?.[code],
+      imageCaption: member.imageCaptions?.[code] ?? "",
+    });
+  });
+  const options = { interactive: interactive && !section?.srtError && plans.every((plan) => !plan.error) };
   const text = review.results.map((result, index) => {
     const member = group.srtGroup.members[index];
     const marker = index ? `<span class="translation-srt-marker">${escapeHtml(markers[index - 1] ?? `⟦${index}⟧`)}</span>` : "";
     const current = section?.srtParts?.[index] ?? member.fields?.[code] ?? "";
-    return marker + renderHistoryContent({ plainText: result.replaceText || !review.hasCorrections ? result.suggestedText : current }, { plainText: current });
+    const field = plans[index].fields.find(({ kind }) => kind === "field");
+    if (field) return marker + renderAiReviewFieldDiff(field, aiReview, member.rowId, options);
+    return marker + renderReviewContent(aiReview, result.replaceText || !review.hasCorrections ? result.suggestedText : current, current);
   }).join("");
-  const attachments = review.results.map((result, index) => {
+  const attachments = plans.map(({ fields }, index) => {
     const member = group.srtGroup.members[index];
-    const note = mergeEditorFootnoteCorrections(member.footnotes?.[code], result.suggestedFootnotes ?? []);
-    const sections = [];
-    if (result.suggestedFootnotes?.length && note.ok) sections.push(`<p class="history-item__meta">Footnotes</p>
-      <p class="history-item__content">${renderHistoryContent({ plainText: serializeEditorFootnotesForLegacy(note.footnotes) }, { plainText: serializeEditorFootnotesForLegacy(member.footnotes?.[code]) })}</p>`);
-    if (result.suggestedImageCaption) sections.push(`<p class="history-item__meta">${escapeHtml(captionLabel(member.images?.[code]))}</p>
-      <p class="history-item__content">${renderHistoryContent({ plainText: result.suggestedImageCaption }, { plainText: member.imageCaptions?.[code] ?? "" })}</p>`);
+    const sections = fields.filter(({ kind }) => kind !== "field").map((field) =>
+      renderAiReviewField(field, aiReview, member.rowId, language, member.images?.[code], options));
     return sections.length ? `<p class="history-item__meta">Fragment ${index + 1}</p>${sections.join("")}` : "";
   }).join("");
   return `<p class="history-item__content" data-srt-review-suggestion lang="${escapeHtml(code)}">${text}</p>${attachments}`;
@@ -167,6 +232,7 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   };
   const currentEntry = {
     plainText: historySection?.text ?? "",
+    footnotes: historySection?.footnotes ?? historySection?.footnote ?? "",
     footnote: serializeEditorFootnotesForLegacy(historySection?.footnotes ?? historySection?.footnote ?? ""),
     imageCaption: historySection?.imageCaption ?? "",
     image: historySection?.image ?? null,
@@ -213,6 +279,7 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
     aiReview.showLooksGoodMessage = !aiReview.isStale && !groupReview.hasCorrections;
   }
   const currentMode = reviewModes[aiReview.reviewMode];
+  const canApplyPart = !readOnly && aiReview.status === "ready" && aiReview.showSuggestion;
   const aiReviewMeta = offlineMode === true
     ? "Offline"
     : aiReview.status === "loading"
@@ -229,6 +296,7 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   // A previously clean result can still be compared with later edits.
   const showStaleReview = aiReview.isStale
     && (aiReview.status === "ready" || aiReview.status === "applying");
+  const showReviewOutput = aiReview.showSuggestion || showStaleReview;
   const aiReviewMessage = aiReview.error
       ? renderInlineStateBox({
         tone: "error",
@@ -266,9 +334,18 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       compact: true,
       className: "button--replace-toolbar",
       tooltip: "Update the translation to match this AI suggested revision",
-      tooltipOptions: { align: "start" },
+      tooltipOptions: { align: "end" },
     },
   );
+  const diffToggleLabel = aiReview.diffHidden ? "Show diff" : "Hide diff";
+  const diffToggle = textAction(diffToggleLabel, "toggle-editor-ai-review-diff", {
+    ariaLabel: diffToggleLabel,
+    disabled: aiReview.status === "applying",
+    tooltip: aiReview.diffHidden
+      ? "Show markings that indicate the differences between the review and the text on the left."
+      : "Hide the markings that indicate the differences between the review and the text on the left.",
+    tooltipOptions: { align: "start" },
+  });
 
   if (!activeRow || !activeLanguage || !activeSection) {
     return `
@@ -320,13 +397,18 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
         <div class="history-group__entries">
           <article class="history-item">
             ${aiReviewMessage}
-            ${aiReview.showSuggestion || showStaleReview ? `
-              ${groupReview ? renderSrtReviewSuggestions(groupReview, activeRow, activeLanguage) : renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, showStaleReview && !aiReview.showSuggestion, paragraphs)}
-              <p class="history-item__meta">Compared with the current text in the editor.</p>
+            ${showReviewOutput ? `
+              ${groupReview
+                ? renderSrtReviewSuggestions(aiReview, activeRow, activeLanguage, canApplyPart)
+                : renderAiReviewSuggestionSections(aiReview, currentEntry, activeLanguage, showStaleReview && !aiReview.showSuggestion, paragraphs, canApplyPart)}
+              ${aiReview.diffHidden ? "" : '<p class="history-item__meta">Compared with the current text in the editor.</p>'}
             ` : aiReview.showLooksGoodMessage ? `
               <p class="history-item__content" lang="${escapeHtml(activeLanguage.code)}">${escapeHtml(currentMode.cleanMessage)}</p>
             ` : ""}
-            ${aiReview.showSuggestion ? `<div class="history-item__actions">${applyButton}</div>` : ""}
+            ${showReviewOutput ? `<div class="history-item__actions history-item__actions--review-output">
+              ${diffToggle}
+              ${aiReview.showSuggestion ? applyButton : ""}
+            </div>` : ""}
             <div class="history-item__actions history-item__actions--review" role="group" aria-label="Review modes">
               ${reviewModeButtons}
             </div>
