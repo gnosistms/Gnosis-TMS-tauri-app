@@ -21,21 +21,24 @@ use uuid::Uuid;
 mod font_fallback;
 mod font_preferences;
 mod font_review;
+mod html_table;
 mod page_preview;
 mod preview_fonts;
 mod qr_footnotes;
 mod qr_packing;
 mod qr_shortlinks;
 
+use html_table::HtmlTable;
+
 pub(crate) use preview_fonts::{start_project_book_preview_fonts, BookPreviewFontsInput};
 
 pub(crate) use page_preview::{start_project_book_page_preview, BookPagePreviewInput};
 
 use super::chapter_export::{
-    apply_print_custom_html_policy, build_scoped_export_document,
-    download_public_image_bytes_detailed, export_text_style, footnote_paragraphs, inline_segments,
-    inline_visible_text, load_export_chapters, quote_paragraphs, ExportBlock,
-    ExportChapterFileInput, ExportDocument, ExportImage, InlineStyleState, PdfFootnoteLinks,
+    apply_print_policy, build_scoped_export_document, download_public_image_bytes_detailed,
+    export_text_style, footnote_paragraphs, inline_segments, inline_visible_text,
+    load_export_chapters, quote_paragraphs, ExportBlock, ExportChapterFileInput, ExportDocument,
+    ExportImage, InlineSegment, InlineStyleState, PdfFootnoteLinks,
 };
 use super::list_style::{
     is_list_text_style, list_events, list_items, list_kind, ListEvent, ListItem, ListKind,
@@ -591,7 +594,7 @@ pub(crate) fn inspect_gtms_chapter_pdf_fonts(
             omit_custom_html,
         },
     )?;
-    let document = apply_print_custom_html_policy(&document, omit_custom_html);
+    let document = apply_pdf_print_policy(&document, omit_custom_html);
     if let Some(script) = unsupported_pdf_language(&document.language_code) {
         return Ok(PdfFontInspection {
             supported: false,
@@ -829,7 +832,7 @@ async fn run_pdf_export(
     let font_app = app.clone();
     let font_job_id = job_id.to_string();
     let font_cancelled = cancelled.clone();
-    let prepared_document = apply_print_custom_html_policy(&document, omit_custom_html);
+    let prepared_document = apply_pdf_print_policy(&document, omit_custom_html);
     let font_assets = required_fonts_for_document(&prepared_document);
     let font_dir = tauri::async_runtime::spawn_blocking(move || {
         ensure_fonts(&font_app, &font_job_id, font_assets, &font_cancelled)
@@ -902,16 +905,19 @@ async fn run_pdf_export(
     );
 
     let rendered_path = workspace.join("chapter.pdf");
-    qr_packing::prepare(app, &workspace, &font_dir, &fallback_fonts, &cancelled).await?;
-    compile_typst(
-        app,
-        &workspace,
-        &font_dir,
-        &fallback_fonts,
-        "chapter.typ",
-        "chapter.pdf",
-        &cancelled,
-    )
+    typeset_with_figure_reflow(&workspace, &cancelled, || async {
+        qr_packing::prepare(app, &workspace, &font_dir, &fallback_fonts, &cancelled).await?;
+        compile_typst(
+            app,
+            &workspace,
+            &font_dir,
+            &fallback_fonts,
+            "chapter.typ",
+            "chapter.pdf",
+            &cancelled,
+        )
+        .await
+    })
     .await?;
 
     emit_progress(
@@ -925,6 +931,40 @@ async fn run_pdf_export(
     check_cancelled(&cancelled)?;
     install_rendered_pdf(&rendered_path, &output_path)?;
     Ok(())
+}
+
+async fn typeset_with_figure_reflow<F: std::future::Future<Output = Result<(), String>>>(
+    workspace: &Path,
+    cancelled: &AtomicBool,
+    mut typeset: impl FnMut() -> F,
+) -> Result<(), String> {
+    if let Err(error) = typeset().await {
+        if !is_typst_parent_group_error(&error) {
+            return Err(error);
+        }
+        // Typst 0.15 can lose part of a breakable block when a figure
+        // floats across a page boundary (typst/typst#8890). Reflow images
+        // and remeasure the QR rows so the tagged PDF retains its content.
+        check_cancelled(cancelled)?;
+        write_figure_placement(workspace, false)?;
+        typeset().await?;
+    }
+    Ok(())
+}
+
+fn is_typst_parent_group_error(error: &str) -> bool {
+    error.contains(
+        "error: internal error: parent group (occurred at crates/typst-pdf/src/tags/tree/",
+    )
+}
+
+fn write_figure_placement(workspace: &Path, floating: bool) -> Result<(), String> {
+    let placement = if floating { "auto" } else { "none" };
+    fs::write(
+        workspace.join("figure-placement.typ"),
+        format!("#let gnosis-image-placement = {placement}\n"),
+    )
+    .map_err(|error| format!("Could not prepare PDF image placement: {error}"))
 }
 
 async fn compile_typst(
@@ -1161,11 +1201,23 @@ fn resolve_project_full_name_for_pdf(repo_path: &Path, supplied: Option<&str>) -
         .map(|value| value.trim_matches('/').to_string())
 }
 
+fn apply_pdf_print_policy(document: &ExportDocument, omit: bool) -> ExportDocument {
+    apply_print_policy(document, omit, |block| {
+        HtmlTable::from_block(block).is_some()
+    })
+}
+
 /// Every character the PDF will have to render, title and captions included.
 fn document_characters(document: &ExportDocument) -> BTreeSet<char> {
     let mut characters = BTreeSet::new();
     characters.extend(document.title.chars());
     for block in &document.blocks {
+        if let Some(table) = HtmlTable::from_block(block) {
+            for cell in table.texts() {
+                characters.extend(cell.chars());
+            }
+            continue;
+        }
         match block {
             ExportBlock::Text { text, .. }
             | ExportBlock::Attribution { text }
@@ -1502,7 +1554,9 @@ fn prepare_typst_workspace(
     fs::write(workspace.join("flourish.svg"), CHAPTER_FLOURISH_SVG)
         .map_err(|error| format!("Could not prepare the title ornament for the PDF: {error}"))?;
     write_droplet_package(workspace)?;
+    write_figure_placement(workspace, true)?;
     let mut source = typst_preamble(document, options.paper_size);
+    source.push_str("#import \"figure-placement.typ\": gnosis-image-placement\n");
     let shortlinks = if let Some(app) = app.filter(|_| options.footnote_links.prints_qr()) {
         let urls = qr_footnotes::document_urls(document);
         let session = crate::broker_auth_storage::load_broker_auth_session_internal(app)
@@ -1671,6 +1725,10 @@ fn render_typst_chapter(
                     .get(&block_index)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
+                if let Some(table) = HtmlTable::from_block(block) {
+                    source.push_str(&table.render(&footnote_callouts(footnotes)));
+                    continue;
+                }
                 let inline = match list_kind(text_style) {
                     // A list row is set whole, as one native Typst list.
                     Some(kind) => {
@@ -1810,17 +1868,12 @@ fn render_typst_chapter(
                 // — never above text and never at the foot of an empty page.
                 let cover = Some(block_index) == cover_end;
                 let floating = block_index < trailing_start && !cover;
-                let figure = if caption.trim().is_empty() {
-                    let placement = if floating { ", placement: auto" } else { "" };
-                    format!("#figure({body}{placement})")
-                } else {
-                    render_typst_figure(
-                        &body,
-                        caption,
-                        floating,
-                        options.footnote_links.prints_urls(),
-                    )
-                };
+                let figure = render_typst_figure(
+                    &body,
+                    caption,
+                    floating,
+                    options.footnote_links.prints_urls(),
+                );
                 if cover {
                     // A cover image stays under the title. The 1fr block is the
                     // space the title leaves on the page, so gnosis-image measures
@@ -2192,6 +2245,9 @@ fn dropcap_block_index(
         match &blocks[index] {
             ExportBlock::Footnote { .. } | ExportBlock::Image { .. } => continue,
             ExportBlock::Text { text_style, text } => {
+                if export_text_style(Some(text_style)) == "custom_html" {
+                    return None;
+                }
                 let first = inline_visible_text(text)
                     .chars()
                     .find(|character| character.is_alphanumeric());
@@ -3213,11 +3269,13 @@ fn typst_preamble(document: &ExportDocument, paper_size: &str) -> String {
         ""
     };
     format!(
-        "#set page(paper: \"{paper_size}\", margin: {margins}, numbering: \"1\")\n#set text(font: ({family_list}), size: {size_pt}pt, lang: {}, dir: {direction})\n{word_spacing}#set par(justify: true, leading: {leading_em}em, spacing: {leading_em}em)\n#let gnosis-max-footnote-number = {max_note_number}\n{GNOSIS_FOOTNOTE_RULE}{greek_rule}{hebrew_rule}{heading_rule}{dropcap_rule}{title_rule}#show link: set text(fill: rgb(\"245c8a\"))\n{GNOSIS_IMAGE_RULE}#let gnosis-quote-indent = {quote_indent}\n{GNOSIS_QUOTE_RULE}\n",
+        "#set page(paper: \"{paper_size}\", margin: {margins}, numbering: \"1\")\n#set text(font: ({family_list}), size: {size_pt}pt, lang: {}, dir: {direction})\n{word_spacing}#set par(justify: true, leading: {leading_em}em, spacing: {leading_em}em)\n#let gnosis-max-footnote-number = {max_note_number}\n{GNOSIS_FOOTNOTE_RULE}{greek_rule}{hebrew_rule}{heading_rule}{dropcap_rule}{title_rule}#show link: set text(fill: rgb(\"245c8a\"))\n{GNOSIS_IMAGE_RULE}#let gnosis-quote-indent = {quote_indent}\n{GNOSIS_QUOTE_RULE}\n{HTML_TABLE_RULE}\n",
         typst_string(&document.language_code),
         quote_indent = paragraph_indent(&document.language_code),
     )
 }
+
+const HTML_TABLE_RULE: &str = include_str!("pdf_export/html_table.typ");
 
 /// Greek and polytonic Greek blocks, held to one family so a word is never split
 /// across typefaces. Completed with the family name and a closing parenthesis.
@@ -3401,7 +3459,14 @@ fn render_typst_image_caption(caption: &str, show_link_urls: bool) -> String {
 /// end of a chapter are emitted non-floating instead — see
 /// `typst_block_emission_order`.
 fn render_typst_figure(body: &str, caption: &str, floating: bool, show_link_urls: bool) -> String {
-    let placement = if floating { ", placement: auto" } else { "" };
+    let placement = if floating {
+        ", placement: gnosis-image-placement"
+    } else {
+        ""
+    };
+    if caption.trim().is_empty() {
+        return format!("#figure({body}{placement})");
+    }
     format!(
         "#figure({body}, caption: [{}], gap: 0.85em, numbering: none{placement})",
         render_typst_image_caption(caption, show_link_urls)
@@ -3463,6 +3528,63 @@ fn render_with_prepared_footnotes(texts: &[&str], footnotes: &[(usize, String)])
             .map(|text| render_inline_typst(text, false))
             .collect();
     }
+    render_note_parts(
+        texts,
+        &footnote_callouts(footnotes),
+        NoteText::Inline,
+        "#super[,]",
+    )
+    .into_iter()
+    .map(|part| part.body)
+    .collect()
+}
+
+fn footnote_callouts(footnotes: &[(usize, String)]) -> Vec<(usize, String)> {
+    footnotes
+        .iter()
+        .map(|(marker, body)| (*marker, format!("#footnote[{body}]")))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum NoteText {
+    Inline,
+    Table,
+}
+
+impl NoteText {
+    fn segments(self, text: &str) -> Vec<InlineSegment> {
+        let normalized = text.nfc().collect::<String>();
+        match self {
+            Self::Inline => inline_segments(&normalized),
+            Self::Table => vec![InlineSegment {
+                text: normalized,
+                style: InlineStyleState::default(),
+            }],
+        }
+    }
+
+    fn render(self, text: &str, style: &InlineStyleState) -> String {
+        match self {
+            Self::Inline => render_styled_typst_text(text, style, false),
+            Self::Table if text.is_empty() => String::new(),
+            Self::Table => format!("#cell-text({})", typst_string(text)),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RenderedNotePart {
+    body: String,
+    has_note: bool,
+}
+
+fn render_note_parts(
+    texts: &[&str],
+    footnotes: &[(usize, String)],
+    kind: NoteText,
+    separator: &str,
+) -> Vec<RenderedNotePart> {
     let notes = footnotes
         .iter()
         .map(|(marker, text)| (*marker, text.as_str()))
@@ -3475,35 +3597,34 @@ fn render_with_prepared_footnotes(texts: &[&str], footnotes: &[(usize, String)])
     // release groups adjacent footnotes itself (typst/typst#7627), drop this.
     let mut last_emitted_footnote = false;
     for text in texts {
-        let normalized = text.nfc().collect::<String>();
-        let mut rendered = String::new();
+        let mut rendered = RenderedNotePart::default();
         last_emitted_footnote = false;
-        for segment in inline_segments(&normalized) {
+        for segment in kind.segments(text) {
             let mut cursor = 0usize;
             while let Some((start, end, marker)) =
                 next_unescaped_footnote_marker(&segment.text, cursor, &notes, &used)
             {
-                let leading =
-                    render_styled_typst_text(&segment.text[cursor..start], &segment.style, false);
+                let leading = kind.render(&segment.text[cursor..start], &segment.style);
                 if !leading.is_empty() {
                     last_emitted_footnote = false;
                 }
-                rendered.push_str(&leading);
+                rendered.body.push_str(&leading);
                 if let Some(note) = notes.get(&marker) {
                     if last_emitted_footnote {
-                        rendered.push_str("#super[,]");
+                        rendered.body.push_str(separator);
                     }
-                    rendered.push_str(&format!("#footnote[{note}]"));
+                    rendered.body.push_str(note);
+                    rendered.has_note = true;
                     used.insert(marker);
                     last_emitted_footnote = true;
                 }
                 cursor = end;
             }
-            let trailing = render_styled_typst_text(&segment.text[cursor..], &segment.style, false);
+            let trailing = kind.render(&segment.text[cursor..], &segment.style);
             if !trailing.is_empty() {
                 last_emitted_footnote = false;
             }
-            rendered.push_str(&trailing);
+            rendered.body.push_str(&trailing);
         }
         parts.push(rendered);
     }
@@ -3521,9 +3642,10 @@ fn render_with_prepared_footnotes(texts: &[&str], footnotes: &[(usize, String)])
     if let Some(rendered) = parts.last_mut() {
         for (marker, note) in appended {
             if last_emitted_footnote {
-                rendered.push_str("#super[,]");
+                rendered.body.push_str(separator);
             }
-            rendered.push_str(&format!("#footnote[{note}]"));
+            rendered.body.push_str(note);
+            rendered.has_note = true;
             used.insert(*marker);
             last_emitted_footnote = true;
         }
@@ -3887,6 +4009,55 @@ mod tests {
     mod qr_rows;
 
     #[test]
+    fn native_pdf_recovers_from_a_float_crossing_a_breakable_table() {
+        let Some(binary) = std::env::var_os("GNOSIS_TYPST_BIN") else {
+            return;
+        };
+        let workspace = pdf_workspace().unwrap();
+        let _cleanup = WorkspaceCleanup(workspace.clone());
+        write_figure_placement(&workspace, true).unwrap();
+        // A deferred float followed by a split table triggers typst/typst#8487.
+        fs::write(
+            workspace.join("chapter.typ"),
+            r#"
+#import "figure-placement.typ": gnosis-image-placement
+#set page(width: 120pt, height: 95pt, margin: 10pt)
+#rect(height: 20pt)
+#figure(placement: gnosis-image-placement, rect(height: 50pt))
+#table(columns: 2, [A], lorem(2), [B], lorem(10), [C], lorem(2))
+"#,
+        )
+        .unwrap();
+        let mut runs = 0;
+        tauri::async_runtime::block_on(typeset_with_figure_reflow(
+            &workspace,
+            &AtomicBool::new(false),
+            || {
+                runs += 1;
+                let output = std::process::Command::new(&binary)
+                    .current_dir(&workspace)
+                    .args([
+                        "compile",
+                        "--ignore-system-fonts",
+                        "chapter.typ",
+                        "chapter.pdf",
+                    ])
+                    .output()
+                    .unwrap();
+                std::future::ready(if output.status.success() {
+                    Ok(())
+                } else {
+                    Err(format_typst_error(&String::from_utf8_lossy(&output.stderr)))
+                })
+            },
+        ))
+        .unwrap();
+        assert_eq!(runs, 2);
+        let pdf = fs::read(workspace.join("chapter.pdf")).unwrap();
+        assert!(pdf.windows(15).any(|bytes| bytes == b"/StructTreeRoot"));
+    }
+
+    #[test]
     fn saved_font_control_only_appears_for_exported_coverage_gaps() {
         let workspace = pdf_workspace().unwrap();
         let _cleanup = WorkspaceCleanup(workspace.clone());
@@ -3925,7 +4096,7 @@ mod tests {
                 .len(),
             1
         );
-        let omitted = apply_print_custom_html_policy(&document, true);
+        let omitted = apply_pdf_print_policy(&document, true);
         assert!(
             relevant_saved_fonts(&omitted, &workspace, false, true, &approved)
                 .unwrap()
@@ -6290,7 +6461,7 @@ mod tests {
         assert!(figure.contains("numbering: none"));
         // Floats fill the gap an oversized image would otherwise leave at the
         // bottom of a page.
-        assert!(figure.ends_with("placement: auto)"));
+        assert!(figure.ends_with("placement: gnosis-image-placement)"));
         // Trailing images stay in flow: no following text exists to fill a
         // float's gap, and in-flow placement keeps them after the final lines.
         let trailing = render_typst_figure(

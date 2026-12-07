@@ -1,6 +1,5 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +70,19 @@ pub(super) fn prepare(
                     paragraph_number += 1;
                 }
                 if promoted && index == 0 {
+                    continue;
+                }
+                if let Some(table) = HtmlTable::from_block(block) {
+                    let texts = table.texts();
+                    if texts.iter().any(|cell| {
+                        review_plan.affected_literal_run(&cell.nfc().collect::<String>())
+                    }) {
+                        let callouts = review_callouts(document, index);
+                        excerpts.push((
+                            format!("Table in paragraph {paragraph_number}"),
+                            table.render(&callouts),
+                        ));
+                    }
                     continue;
                 }
                 if !review_plan.affected(text, false) {
@@ -195,7 +207,19 @@ fn paragraph_inline_parts(
     block_index: usize,
     texts: &[&str],
 ) -> Vec<String> {
-    let notes: HashMap<_, _> = document
+    render_note_parts(
+        texts,
+        &review_callouts(document, block_index),
+        NoteText::Inline,
+        "",
+    )
+    .into_iter()
+    .map(|part| part.body)
+    .collect()
+}
+
+fn review_callouts(document: &ExportDocument, block_index: usize) -> Vec<(usize, String)> {
+    document
         .blocks
         .iter()
         .filter_map(|block| {
@@ -206,53 +230,17 @@ fn paragraph_inline_parts(
                 ..
             } = block
             {
-                (*anchor == block_index).then_some((*marker, *number))
+                (*anchor == block_index).then(|| {
+                    (
+                        *marker,
+                        format!("#super[#text({})]", typst_string(&number.to_string())),
+                    )
+                })
             } else {
                 None
             }
         })
-        .collect();
-    let markers: HashMap<_, _> = notes.keys().map(|marker| (*marker, "")).collect();
-    let mut used = HashSet::new();
-    let mut parts = Vec::new();
-    for text in texts {
-        let mut rendered = String::new();
-        for segment in inline_segments(&text.nfc().collect::<String>()) {
-            let mut cursor = 0;
-            while let Some((start, end, marker)) =
-                next_unescaped_footnote_marker(&segment.text, cursor, &markers, &used)
-            {
-                rendered.push_str(&render_styled_typst_text(
-                    &segment.text[cursor..start],
-                    &segment.style,
-                    false,
-                ));
-                rendered.push_str(&format!(
-                    "#super[#text({})]",
-                    typst_string(&notes[&marker].to_string())
-                ));
-                used.insert(marker);
-                cursor = end;
-            }
-            rendered.push_str(&render_styled_typst_text(
-                &segment.text[cursor..],
-                &segment.style,
-                false,
-            ));
-        }
-        parts.push(rendered);
-    }
-    if let Some(rendered) = parts.last_mut() {
-        for (marker, number) in notes.iter().collect::<BTreeMap<_, _>>() {
-            if !used.contains(marker) {
-                rendered.push_str(&format!(
-                    "#super[#text({})]",
-                    typst_string(&number.to_string())
-                ));
-            }
-        }
-    }
-    parts
+        .collect()
 }
 
 pub(super) fn read_review(

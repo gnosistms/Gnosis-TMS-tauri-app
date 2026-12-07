@@ -98,6 +98,15 @@ fn rendered_texts(document: &ExportDocument, show_link_urls: bool) -> Vec<String
         .collect::<String>()
         .to_uppercase()];
     for block in &document.blocks {
+        if let Some(table) = HtmlTable::from_block(block) {
+            texts.extend(
+                table
+                    .texts()
+                    .iter()
+                    .map(|cell| cell.nfc().collect::<String>()),
+            );
+            continue;
+        }
         match block {
             ExportBlock::Text { text, .. }
             | ExportBlock::Attribution { text }
@@ -547,20 +556,20 @@ impl FontFallbackPlan {
     }
 
     pub fn affected(&self, text: &str, show_link_urls: bool) -> bool {
-        let runs = rendered_runs(text, show_link_urls);
+        rendered_runs(text, show_link_urls)
+            .iter()
+            .any(|run| self.affected_literal_run(run))
+    }
+
+    pub(super) fn affected_literal_run(&self, run: &str) -> bool {
         if self.fonts.is_empty() {
-            return runs
-                .iter()
-                .flat_map(|run| run.chars())
-                .any(|ch| self.missing.contains(&ch));
+            return run.chars().any(|ch| self.missing.contains(&ch));
         }
-        runs.iter()
-            .flat_map(|run| run.graphemes(true))
-            .any(|cluster| {
-                self.fonts
-                    .iter()
-                    .any(|font| font.clusters.contains(cluster))
-            })
+        run.graphemes(true).any(|cluster| {
+            self.fonts
+                .iter()
+                .any(|font| font.clusters.contains(cluster))
+        })
     }
 
     pub fn rules(&self, highlight: bool) -> String {
