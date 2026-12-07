@@ -7,3 +7,5 @@
 The saved-caption test reproduced the transparent focus background before the change.
 After the change, seven Chromium checks and three macOS WebKit checks passed,
 including the focused backgrounds for individual footnotes and quote attributions.
+The production build, 3,576 frontend tests, and 26 workflow tests passed. The
+unused-code audit reported findings outside the changed files.

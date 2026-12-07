@@ -386,7 +386,7 @@ async fn paginate_book(
     let request_id = request_id.to_string();
     let (prepared, font_dir) = tauri::async_runtime::spawn_blocking(move || {
         let document = load_export_document(&prepare_app, &input)?;
-        let document = apply_print_custom_html_policy(&document, input.omit_custom_html);
+        let document = apply_pdf_print_policy(&document, input.omit_custom_html);
         let font_dir = ensure_fonts(
             &prepare_app,
             &request_id,
@@ -786,7 +786,7 @@ mod tests {
         }
         let mut document = book(parts);
         document.language_code = language;
-        let document = apply_print_custom_html_policy(&document, false);
+        let document = apply_pdf_print_policy(&document, false);
         let workspace = pdf_workspace().unwrap();
         let _cleanup = WorkspaceCleanup(workspace.clone());
         let session = preview_image_session();

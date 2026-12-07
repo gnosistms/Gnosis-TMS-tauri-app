@@ -1420,10 +1420,10 @@ pub(super) fn media_link_blocks(
     blocks
 }
 
-fn apply_print_policy(
+pub(super) fn apply_print_policy(
     document: &ExportDocument,
     omit: bool,
-    keep_media: fn(&ExportBlock) -> bool,
+    keep_block: fn(&ExportBlock) -> bool,
 ) -> ExportDocument {
     let mut blocks = Vec::with_capacity(document.blocks.len());
     let mut remapped_indices = BTreeMap::new();
@@ -1435,7 +1435,7 @@ fn apply_print_policy(
         } = block
         {
             remapped_indices.insert(old_index, blocks.len());
-            if keep_media(block) {
+            if keep_block(block) {
                 blocks.push(block.clone());
             } else {
                 blocks.extend(media_link_blocks(media, source, caption));
@@ -1448,6 +1448,8 @@ fn apply_print_policy(
             {
                 if omit {
                     None
+                } else if keep_block(block) {
+                    Some(block.clone())
                 } else {
                     let plain = custom_html_to_plain_text(text);
                     if plain.is_empty() {
@@ -1484,7 +1486,7 @@ fn apply_print_policy(
             .iter()
             .map(|part| BookPart {
                 item: part.item.clone(),
-                document: apply_print_policy(&part.document, omit, keep_media),
+                document: apply_print_policy(&part.document, omit, keep_block),
             })
             .collect(),
         title: document.title.clone(),
