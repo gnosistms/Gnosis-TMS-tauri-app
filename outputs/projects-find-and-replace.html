@@ -1,0 +1,505 @@
+<section id="gnosis-projects-replace-design" aria-label="Projects find and replace mockup">
+  <div class="gnosis-window">
+    <header class="gnosis-header">
+      <nav class="gnosis-nav" aria-label="Gnosis TMS sections">
+        <span>‹ Teams</span><span>Glossaries</span><span>QA</span><span>Members</span>
+      </nav>
+      <div class="gnosis-title">
+        <h1>Projects</h1>
+        <p>Translation Team</p>
+      </div>
+      <span class="gnosis-new gnosis-primary">+ New Project</span>
+      <div class="gnosis-find-tools">
+        <div class="gnosis-search">
+          <span class="gnosis-search-icon" aria-hidden="true">⌕</span>
+          <input id="gnosis-mock-find" type="text" value="Śāntideva" placeholder="Search" aria-label="Search all project files">
+          <button type="button" class="gnosis-case" aria-label="Case-sensitive search" aria-pressed="true">aA</button>
+        </div>
+        <label class="gnosis-check">
+          <input type="checkbox" id="gnosis-mock-replace-mode" checked>
+          Replace
+        </label>
+        <div class="gnosis-replace-tools">
+          <label class="gnosis-replacement">
+            Replace with
+            <input id="gnosis-mock-replacement" type="text" value="Shantideva">
+          </label>
+          <div class="gnosis-language">
+            <label for="gnosis-mock-language">Language</label>
+            <select id="gnosis-mock-language">
+              <option value="">All languages</option>
+              <option value="English">English</option>
+              <option value="Spanish">Spanish</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </header>
+    <div class="gnosis-main">
+      <div class="gnosis-results-bar">
+        <div>
+          <h2>Search results</h2>
+          <p class="gnosis-result-count" aria-live="polite"></p>
+        </div>
+        <button type="button" class="gnosis-button gnosis-clear">Clear</button>
+      </div>
+      <p class="gnosis-notice" role="status" hidden></p>
+      <div class="gnosis-selection-bar">
+        <label class="gnosis-check">
+          <input type="checkbox" id="gnosis-mock-select-all">
+          Select all listed rows
+        </label>
+        <div class="gnosis-actions">
+          <span class="gnosis-selection-count" aria-live="polite"></span>
+          <button type="button" class="gnosis-button gnosis-primary gnosis-review">Review changes</button>
+        </div>
+      </div>
+      <div class="gnosis-results"></div>
+    </div>
+    <dialog class="gnosis-dialog" aria-labelledby="gnosis-mock-review-title">
+      <h2 id="gnosis-mock-review-title">Review replacements</h2>
+      <div class="gnosis-review-details"></div>
+      <div class="gnosis-dialog-actions">
+        <button type="button" class="gnosis-button gnosis-cancel">Cancel</button>
+        <button type="button" class="gnosis-button gnosis-primary gnosis-apply"></button>
+      </div>
+    </dialog>
+  </div>
+</section>
+<style>
+  #gnosis-projects-replace-design {
+    color-scheme: light dark;
+    --gp-page: light-dark(#fbe7b6, #241e16);
+    --gp-header: light-dark(#fbf2e2, #30251a);
+    --gp-surface: light-dark(#fffaf4, #382c20);
+    --gp-control: light-dark(#fff6e7, #413324);
+    --gp-selected: light-dark(#fff2da, #45321e);
+    --gp-line: light-dark(#e3cba8, #685135);
+    --gp-text: light-dark(#4a2d13, #f4e3ca);
+    --gp-secondary: light-dark(#7e552d, #d1ad80);
+    --gp-link: light-dark(#955505, #ffc070);
+    --gp-accent: light-dark(#a95d07, #f3ab55);
+    --gp-button: light-dark(#f4a32d, #f0ad5d);
+    --gp-button-text: #351d06;
+    --gp-match: light-dark(#fbe2a7, #695020);
+    --gp-minus: light-dark(#f6e0d8, #603a31);
+    --gp-plus: light-dark(#e4edd8, #395139);
+    color: var(--gp-text);
+    font: 14px/1.4 Inter, "Helvetica Neue", system-ui, sans-serif;
+  }
+  #gnosis-projects-replace-design * { box-sizing: border-box; }
+  #gnosis-projects-replace-design [hidden] { display: none !important; }
+  #gnosis-projects-replace-design h1,
+  #gnosis-projects-replace-design h2,
+  #gnosis-projects-replace-design p { margin: 0; }
+  #gnosis-projects-replace-design button,
+  #gnosis-projects-replace-design input,
+  #gnosis-projects-replace-design select { color: inherit; font: inherit; }
+  #gnosis-projects-replace-design :focus-visible { outline: 2px solid var(--gp-accent); outline-offset: 2px; }
+  #gnosis-projects-replace-design .gnosis-window { background: var(--gp-page); border-radius: 12px; }
+  #gnosis-projects-replace-design .gnosis-header {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: start;
+    gap: 12px 20px;
+    padding: 18px 20px 16px;
+    border-bottom: 1px solid var(--gp-line);
+    border-radius: 12px 12px 0 0;
+    background: var(--gp-header);
+  }
+  #gnosis-projects-replace-design .gnosis-nav { display: flex; flex-wrap: wrap; gap: 5px 13px; padding-top: 9px; color: var(--gp-link); font-weight: 600; }
+  #gnosis-projects-replace-design .gnosis-title { text-align: center; }
+  #gnosis-projects-replace-design .gnosis-title h1 { font-size: 33px; line-height: 1.05; letter-spacing: -.02em; }
+  #gnosis-projects-replace-design .gnosis-title p { margin-top: 4px; color: var(--gp-secondary); font-size: 13px; font-weight: 600; }
+  #gnosis-projects-replace-design .gnosis-new { justify-self: end; margin-top: 2px; border-radius: 10px; padding: 9px 13px; font-weight: 600; }
+  #gnosis-projects-replace-design .gnosis-find-tools {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 340px) auto minmax(0, 340px) auto;
+    justify-content: start;
+    align-items: end;
+    gap: 10px 16px;
+  }
+  #gnosis-projects-replace-design .gnosis-find-tools:has(.gnosis-replace-tools[hidden]) { grid-template-columns: minmax(0, 340px) auto; }
+  #gnosis-projects-replace-design .gnosis-replace-tools { display: contents; }
+  #gnosis-projects-replace-design .gnosis-find-tools > .gnosis-check { min-height: 40px; }
+  #gnosis-projects-replace-design .gnosis-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: min(340px, 100%);
+    min-height: 40px;
+    padding: 0 7px 0 12px;
+    border: 1px solid var(--gp-line);
+    border-radius: 10px;
+    background: var(--gp-surface);
+  }
+  #gnosis-projects-replace-design .gnosis-search-icon { color: var(--gp-secondary); font-size: 24px; line-height: 1; }
+  #gnosis-projects-replace-design .gnosis-search input { flex: 1; min-width: 0; width: 100%; padding: 6px 1px; border: 0; background: transparent; }
+  #gnosis-projects-replace-design .gnosis-case {
+    flex: none;
+    min-height: 28px;
+    padding: 2px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--gp-secondary);
+  }
+  #gnosis-projects-replace-design .gnosis-case[aria-pressed="true"] { background: var(--gp-match); color: var(--gp-text); font-weight: 700; }
+  #gnosis-projects-replace-design .gnosis-check { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; font-weight: 600; }
+  #gnosis-projects-replace-design input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--gp-accent); }
+  #gnosis-projects-replace-design .gnosis-replace-tools label,
+  #gnosis-projects-replace-design .gnosis-language { display: grid; gap: 4px; min-width: 0; color: var(--gp-secondary); font-size: 12px; font-weight: 650; }
+  #gnosis-projects-replace-design .gnosis-replace-tools input,
+  #gnosis-projects-replace-design .gnosis-replace-tools select { min-width: 0; min-height: 40px; padding: 6px 10px; border: 1px solid var(--gp-line); border-radius: 9px; background: var(--gp-surface); color: var(--gp-text); font-size: 14px; font-weight: 400; }
+  #gnosis-projects-replace-design .gnosis-main { display: grid; gap: 10px; padding: 16px 20px 20px; }
+  #gnosis-projects-replace-design .gnosis-results-bar,
+  #gnosis-projects-replace-design .gnosis-selection-bar,
+  #gnosis-projects-replace-design .gnosis-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+  #gnosis-projects-replace-design .gnosis-results-bar h2,
+  #gnosis-projects-replace-design .gnosis-dialog h2 { font-size: 19px; font-weight: 700; }
+  #gnosis-projects-replace-design .gnosis-result-count,
+  #gnosis-projects-replace-design .gnosis-selection-count,
+  #gnosis-projects-replace-design .gnosis-group-count,
+  #gnosis-projects-replace-design .gnosis-meta { color: var(--gp-secondary); font-size: 12px; }
+  #gnosis-projects-replace-design .gnosis-selection-bar { justify-content: space-between; padding: 4px 0 8px; border-bottom: 1px solid var(--gp-line); }
+  #gnosis-projects-replace-design .gnosis-button { min-height: 34px; padding: 6px 11px; border: 1px solid var(--gp-line); border-radius: 9px; background: var(--gp-surface); font-weight: 600; }
+  #gnosis-projects-replace-design .gnosis-button:disabled { opacity: .55; }
+  #gnosis-projects-replace-design .gnosis-primary { border-color: transparent; background: var(--gp-button); color: var(--gp-button-text); }
+  #gnosis-projects-replace-design .gnosis-results { display: grid; gap: 8px; }
+  #gnosis-projects-replace-design .gnosis-project { min-width: 0; padding: 3px 10px 8px; border: 1px solid var(--gp-line); border-radius: 11px; background: var(--gp-surface); }
+  #gnosis-projects-replace-design .gnosis-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    min-width: 0;
+    min-height: 36px;
+    padding: 5px 6px;
+  }
+  #gnosis-projects-replace-design .gnosis-disclosure { display: inline-flex; align-items: baseline; flex: 1 1 180px; min-width: 0; gap: 7px; padding: 3px 0; border: 0; background: transparent; text-align: left; font-weight: 700; }
+  #gnosis-projects-replace-design .gnosis-project > .gnosis-group .gnosis-disclosure { font-size: 17px; }
+  #gnosis-projects-replace-design .gnosis-chevron { flex: none; color: var(--gp-secondary); }
+  #gnosis-projects-replace-design .gnosis-chapters { padding-left: 19px; display: grid; gap: 5px; }
+  #gnosis-projects-replace-design .gnosis-chapter { min-width: 0; border: 1px solid var(--gp-line); border-radius: 8px; }
+  #gnosis-projects-replace-design .gnosis-chapter > .gnosis-group { background: var(--gp-control); border-radius: 7px; }
+  #gnosis-projects-replace-design .gnosis-link { padding-right: 2px; color: var(--gp-link); font-size: 12px; font-weight: 650; }
+  #gnosis-projects-replace-design .gnosis-entries { display: grid; padding: 0 6px; }
+  #gnosis-projects-replace-design .gnosis-entry { display: flex; align-items: flex-start; gap: 9px; min-width: 0; padding: 8px 5px; border-top: 1px solid var(--gp-line); }
+  #gnosis-projects-replace-design .gnosis-entry:first-child { border-top: 0; }
+  #gnosis-projects-replace-design .gnosis-entry:has(input:checked) { background: var(--gp-selected); }
+  #gnosis-projects-replace-design .gnosis-entry input { margin-top: 3px; }
+  #gnosis-projects-replace-design .gnosis-entry-body { min-width: 0; }
+  #gnosis-projects-replace-design .gnosis-excerpt { margin-top: 2px; font: 17px/1.4 Georgia, serif; overflow-wrap: anywhere; }
+  #gnosis-projects-replace-design mark,
+  #gnosis-projects-replace-design del,
+  #gnosis-projects-replace-design ins { padding: 0 2px; border-radius: 2px; color: var(--gp-text); }
+  #gnosis-projects-replace-design mark { background: var(--gp-match); }
+  #gnosis-projects-replace-design del { background: var(--gp-minus); }
+  #gnosis-projects-replace-design ins { background: var(--gp-plus); text-decoration: underline; text-underline-offset: 2px; }
+  #gnosis-projects-replace-design .gnosis-notice { padding: 8px 10px; border-radius: 8px; background: var(--gp-plus); }
+  #gnosis-projects-replace-design .gnosis-dialog {
+    width: min(460px, calc(100% - 28px));
+    padding: 17px;
+    border: 1px solid var(--gp-line);
+    border-radius: 12px;
+    background: var(--gp-surface);
+    color: var(--gp-text);
+    box-shadow: 0 12px 32px #2b1b1744;
+  }
+  #gnosis-projects-replace-design .gnosis-dialog::backdrop { background: #261a1466; }
+  #gnosis-projects-replace-design .gnosis-review-details { display: grid; gap: 7px; margin-top: 8px; overflow-wrap: anywhere; }
+  #gnosis-projects-replace-design .gnosis-review-details ul { margin: 3px 0 0; padding-left: 20px; }
+  #gnosis-projects-replace-design .gnosis-review-details li + li { margin-top: 5px; }
+  #gnosis-projects-replace-design .gnosis-dialog-actions { display: flex; justify-content: end; gap: 8px; margin-top: 15px; }
+  @media (max-width: 650px) {
+    #gnosis-projects-replace-design .gnosis-header { grid-template-columns: 1fr auto; gap: 10px; padding: 12px; }
+    #gnosis-projects-replace-design .gnosis-nav { grid-column: 1 / -1; padding-top: 0; font-size: 12px; }
+    #gnosis-projects-replace-design .gnosis-title { text-align: left; }
+    #gnosis-projects-replace-design .gnosis-title h1 { font-size: 27px; }
+    #gnosis-projects-replace-design .gnosis-find-tools { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+    #gnosis-projects-replace-design .gnosis-language { grid-column: 3; justify-self: start; }
+    #gnosis-projects-replace-design .gnosis-main { padding: 12px; }
+    #gnosis-projects-replace-design .gnosis-chapters { padding-left: 8px; }
+    #gnosis-projects-replace-design .gnosis-group { gap: 4px 7px; }
+    #gnosis-projects-replace-design .gnosis-disclosure { flex-basis: 140px; }
+  }
+  @media (max-width: 500px) {
+    #gnosis-projects-replace-design .gnosis-find-tools { grid-template-columns: minmax(0, 1fr) auto; }
+    #gnosis-projects-replace-design .gnosis-replacement,
+    #gnosis-projects-replace-design .gnosis-language { grid-column: 1 / -1; }
+  }
+  @media (pointer: coarse) {
+    #gnosis-projects-replace-design .gnosis-button,
+    #gnosis-projects-replace-design .gnosis-case,
+    #gnosis-projects-replace-design .gnosis-disclosure,
+    #gnosis-projects-replace-design .gnosis-check,
+    #gnosis-projects-replace-design .gnosis-find-tools > .gnosis-check,
+    #gnosis-projects-replace-design .gnosis-search,
+    #gnosis-projects-replace-design .gnosis-replace-tools input,
+    #gnosis-projects-replace-design .gnosis-replace-tools select { min-height: 44px; }
+    #gnosis-projects-replace-design input:not([type="checkbox"]),
+    #gnosis-projects-replace-design select { font-size: 16px; }
+    #gnosis-projects-replace-design .gnosis-group input,
+    #gnosis-projects-replace-design .gnosis-entry input { min-width: 24px; min-height: 24px; }
+  }
+</style>
+<script>
+  (() => {
+    const root = document.getElementById("gnosis-projects-replace-design");
+    const find = root.querySelector("#gnosis-mock-find");
+    const replacement = root.querySelector("#gnosis-mock-replacement");
+    const language = root.querySelector("#gnosis-mock-language");
+    const replaceMode = root.querySelector("#gnosis-mock-replace-mode");
+    const caseButton = root.querySelector(".gnosis-case");
+    const selectAll = root.querySelector("#gnosis-mock-select-all");
+    const results = root.querySelector(".gnosis-results");
+    const dialog = root.querySelector(".gnosis-dialog");
+    const review = root.querySelector(".gnosis-review");
+    const apply = root.querySelector(".gnosis-apply");
+    const notice = root.querySelector(".gnosis-notice");
+    const selected = new Set(["homage", "translation"]);
+    const expanded = new Set(["bodhisattva", "benefit", "notes", "introduction"]);
+    const projects = [
+      {
+        id: "bodhisattva", title: "The Way of the Bodhisattva",
+        chapters: [
+          { id: "benefit", title: "Chapter 1 · The Benefit of Bodhicitta", rows: [
+            { id: "homage", language: "English", field: "Text", text: "Śāntideva begins the chapter with a verse of homage." },
+            { id: "edition", language: "English", field: "Footnote", text: "See Śāntideva, verse 1.1, in the Sanskrit edition." },
+          ] },
+          { id: "confession", title: "Chapter 2 · Confession", rows: [
+            { id: "practice", language: "Spanish", field: "Text", text: "Śāntideva describe aquí la práctica de la confesión." },
+          ] },
+        ],
+      },
+      {
+        id: "notes", title: "Translator’s Notes",
+        chapters: [
+          { id: "introduction", title: "Introduction", rows: [
+            { id: "translation", language: "English", field: "Text", text: "The introduction cites Śāntideva’s verses and includes a brief note on Śāntideva." },
+          ] },
+        ],
+      },
+    ];
+    const escape = (text) => String(text).replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[character]);
+    const plural = (count, noun, pluralNoun = noun + "s") => count + " " + (count === 1 ? noun : pluralNoun);
+    const occurrenceCount = (rows) => rows.reduce((sum, row) => sum + row.matches.length, 0);
+    const pattern = () => {
+      const query = find.value.trim();
+      if (query.length < 2) return null;
+      const literal = query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+      return new RegExp(literal, caseButton.getAttribute("aria-pressed") === "true" ? "gu" : "giu");
+    };
+    function matchingProjects() {
+      const search = pattern();
+      if (!search) return [];
+      return projects.map((project) => ({
+        ...project,
+        chapters: project.chapters.map((chapter) => ({
+          ...chapter,
+          rows: chapter.rows
+            .filter((row) => !replaceMode.checked || !language.value || row.language === language.value)
+            .map((row) => ({ ...row, source: row, matches: [...row.text.matchAll(search)] }))
+            .filter((row) => row.matches.length > 0),
+        })).filter((chapter) => chapter.rows.length > 0),
+      })).filter((project) => project.chapters.length > 0);
+    }
+    function check(id, label) {
+      return '<input type="checkbox" data-pick="' + id + '" aria-label="' + escape(label) + '">';
+    }
+    function excerpt(row, preview) {
+      let html = "";
+      let end = 0;
+      for (const match of row.matches) {
+        html += escape(row.text.slice(end, match.index));
+        if (preview && match[0] !== replacement.value) {
+          html += "<del>" + escape(match[0]) + "</del>";
+          if (replacement.value) html += " <ins>" + escape(replacement.value) + "</ins>";
+        } else {
+          html += "<mark>" + escape(match[0]) + "</mark>";
+        }
+        end = match.index + match[0].length;
+      }
+      return html + escape(row.text.slice(end));
+    }
+    function groupHeader(group, rows, openAction) {
+      const open = expanded.has(group.id);
+      const selection = rows.filter((row) => selected.has(row.id)).length;
+      const rowCount = plural(rows.length, "row");
+      const count = selection && replaceMode.checked
+        ? (selection < rows.length ? selection + " of " + rowCount : rowCount) + " selected"
+        : rowCount;
+      return '<div class="gnosis-group">'
+        + (replaceMode.checked ? check(group.id, "Select rows in " + group.title) : "")
+        + '<button type="button" class="gnosis-disclosure" data-fold="' + group.id
+        + '" aria-expanded="' + open + '" aria-controls="gnosis-mock-group-' + group.id + '">'
+        + '<span class="gnosis-chevron" aria-hidden="true">' + (open ? "⌄" : "›") + "</span>"
+        + '<span>' + escape(group.title) + "</span></button>"
+        + '<span class="gnosis-group-count">' + count + "</span>"
+        + (openAction ? '<span class="gnosis-link">Open</span>' : "") + "</div>";
+    }
+    function rowMarkup(row) {
+      return '<div class="gnosis-entry">'
+        + (replaceMode.checked ? check(row.id, "Select " + row.language + " " + row.field.toLowerCase() + " for replacement · " + row.text) : "")
+        + '<div class="gnosis-entry-body"><p class="gnosis-meta">' + row.language + " · " + row.field + " · " + plural(row.matches.length, "match", "matches")
+        + '</p><p class="gnosis-excerpt" lang="' + (row.language === "Spanish" ? "es" : "en") + '">'
+        + excerpt(row, replaceMode.checked && selected.has(row.id)) + "</p></div></div>";
+    }
+    function resultMarkup(project) {
+      const rows = project.chapters.flatMap((chapter) => chapter.rows);
+      const chapters = project.chapters.map((chapter) => '<div class="gnosis-chapter">'
+        + groupHeader(chapter, chapter.rows, true)
+        + '<div class="gnosis-entries" id="gnosis-mock-group-' + chapter.id + '"'
+        + (expanded.has(chapter.id) ? "" : " hidden") + ">"
+        + chapter.rows.map(rowMarkup).join("") + "</div></div>").join("");
+      return '<section class="gnosis-project" aria-label="' + escape(project.title) + '">'
+        + groupHeader(project, rows, false)
+        + '<div class="gnosis-chapters" id="gnosis-mock-group-' + project.id + '"'
+        + (expanded.has(project.id) ? "" : " hidden") + ">" + chapters + "</div></section>";
+    }
+    const rowGroups = new Map();
+    let current = [];
+    let rows = [];
+    let pending = [];
+    function updateCheck(input, groupedRows) {
+      const count = groupedRows.filter((row) => selected.has(row.id)).length;
+      input.checked = count > 0 && count === groupedRows.length;
+      input.indeterminate = count > 0 && count < groupedRows.length;
+      input.disabled = groupedRows.length === 0;
+    }
+    function render() {
+      current = matchingProjects();
+      rows = current.flatMap((project) => project.chapters.flatMap((chapter) => chapter.rows));
+      rowGroups.clear();
+      for (const project of current) {
+        rowGroups.set(project.id, project.chapters.flatMap((chapter) => chapter.rows));
+        for (const chapter of project.chapters) {
+          rowGroups.set(chapter.id, chapter.rows);
+          for (const row of chapter.rows) rowGroups.set(row.id, [row]);
+        }
+      }
+      const picked = rows.filter((row) => selected.has(row.id));
+      const matchCount = occurrenceCount(rows);
+      const changes = picked.flatMap((row) => row.matches).filter((match) => match[0] !== replacement.value).length;
+      root.querySelector(".gnosis-replace-tools").hidden = !replaceMode.checked;
+      root.querySelector(".gnosis-selection-bar").hidden = !replaceMode.checked || !rows.length;
+      root.querySelector(".gnosis-result-count").textContent = !find.value.trim() ? "Search all project files"
+        : !pattern() ? "Type at least 2 characters"
+        : !rows.length ? "No matches found"
+        : plural(matchCount, "match", "matches") + " in " + plural(rows.length, "row");
+      root.querySelector(".gnosis-selection-count").textContent = plural(picked.length, "row") + " selected · " + plural(changes, "replacement");
+      review.disabled = changes === 0;
+      updateCheck(selectAll, rows);
+      results.innerHTML = current.map(resultMarkup).join("");
+      for (const input of results.querySelectorAll("[data-pick]")) updateCheck(input, rowGroups.get(input.dataset.pick));
+    }
+    function remember() {
+      window.openai?.setWidgetState?.({
+        modelContent: { replaceMode: replaceMode.checked, language: language.value || "All languages" },
+        privateContent: { find: find.value, replacement: replacement.value, language: language.value,
+          caseSensitive: caseButton.getAttribute("aria-pressed") === "true", replaceMode: replaceMode.checked,
+          selected: [...selected], expanded: [...expanded] },
+      })?.catch(() => {});
+    }
+    function restore(value) {
+      if (!value || typeof value.find !== "string" || typeof value.replacement !== "string") return;
+      find.value = value.find;
+      replacement.value = value.replacement;
+      language.value = value.language ?? "";
+      replaceMode.checked = value.replaceMode === true;
+      caseButton.setAttribute("aria-pressed", value.caseSensitive === true);
+      selected.clear();
+      expanded.clear();
+      for (const id of value.selected ?? []) selected.add(id);
+      for (const id of value.expanded ?? []) expanded.add(id);
+    }
+    function changeScope() {
+      selected.clear();
+      notice.hidden = true;
+      render();
+      remember();
+    }
+    function pick(groupRows, value) {
+      for (const row of groupRows) {
+        if (value) selected.add(row.id);
+        else selected.delete(row.id);
+      }
+      render();
+      remember();
+    }
+    find.addEventListener("input", changeScope);
+    replaceMode.addEventListener("change", changeScope);
+    language.addEventListener("change", changeScope);
+    replacement.addEventListener("input", () => { render(); remember(); });
+    caseButton.addEventListener("click", () => {
+      caseButton.setAttribute("aria-pressed", caseButton.getAttribute("aria-pressed") !== "true");
+      changeScope();
+    });
+    root.querySelector(".gnosis-clear").addEventListener("click", () => {
+      find.value = "";
+      replaceMode.checked = false;
+      changeScope();
+      find.focus();
+    });
+    selectAll.addEventListener("change", () => pick(rows, selectAll.checked));
+    results.addEventListener("change", (event) => {
+      const id = event.target.dataset.pick;
+      if (!id) return;
+      pick(rowGroups.get(id), event.target.checked);
+      results.querySelector('[data-pick="' + id + '"]')?.focus({ preventScroll: true });
+    });
+    results.addEventListener("click", (event) => {
+      const id = event.target.closest("[data-fold]")?.dataset.fold;
+      if (!id) return;
+      if (expanded.has(id)) expanded.delete(id);
+      else expanded.add(id);
+      render();
+      remember();
+      results.querySelector('[data-fold="' + id + '"]')?.focus({ preventScroll: true });
+    });
+    review.addEventListener("click", () => {
+      pending = current.flatMap((project) => project.chapters.map((chapter) => ({
+        projectId: project.id,
+        label: project.title + " › " + chapter.title,
+        rows: chapter.rows.filter((row) => selected.has(row.id) && row.matches.some((match) => match[0] !== replacement.value)),
+      }))).filter((chapter) => chapter.rows.length);
+      const pendingRows = pending.flatMap((chapter) => chapter.rows);
+      const count = pendingRows.flatMap((row) => row.matches).filter((match) => match[0] !== replacement.value).length;
+      const projectCount = new Set(pending.map((chapter) => chapter.projectId)).size;
+      const remove = replacement.value === "";
+      const summary = (remove ? "Remove " : "Replace ") + plural(count, "match", "matches");
+      apply.textContent = summary;
+      root.querySelector(".gnosis-review-details").innerHTML =
+        "<p><del>" + escape(find.value.trim()) + "</del>"
+        + (remove ? "" : ' <span aria-hidden="true">→</span> <ins>' + escape(replacement.value) + "</ins>") + "</p>"
+        + '<p class="gnosis-meta">' + (language.value || "All languages") + " · "
+        + (caseButton.getAttribute("aria-pressed") === "true" ? "Case sensitive" : "Case insensitive") + "</p>"
+        + "<p>" + summary + " in " + plural(pendingRows.length, "row") + " across "
+        + plural(pending.length, "chapter") + " in " + plural(projectCount, "project") + ".</p>"
+        + "<ul>" + pending.map((chapter) => "<li>" + escape(chapter.label) + " · " + plural(chapter.rows.length, "row") + "</li>").join("") + "</ul>";
+      dialog.showModal();
+    });
+    root.querySelector(".gnosis-cancel").addEventListener("click", () => dialog.close());
+    apply.addEventListener("click", () => {
+      const pendingRows = pending.flatMap((chapter) => chapter.rows);
+      const search = pattern();
+      for (const row of pendingRows) row.source.text = row.text.replace(search, () => replacement.value);
+      notice.textContent = (replacement.value === "" ? "Removed matches from " : "Replaced text in ")
+        + plural(pendingRows.length, "row") + " across " + plural(pending.length, "chapter") + ".";
+      notice.hidden = false;
+      dialog.close();
+      selected.clear();
+      render();
+      remember();
+    });
+    restore(window.openai?.widgetState?.privateContent);
+    window.addEventListener("openai:set_globals", (event) => {
+      restore(event.detail?.globals?.widgetState?.privateContent);
+      render();
+    });
+    render();
+  })();
+</script>
