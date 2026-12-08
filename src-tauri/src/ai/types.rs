@@ -63,6 +63,17 @@ pub struct AiReviewFootnote {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiFluencyTone {
+    #[default]
+    Standard,
+    Direct,
+    Conversational,
+    Formal,
+    Poetic,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiReviewRequest {
@@ -76,6 +87,8 @@ pub struct AiReviewRequest {
     pub image_caption: String,
     #[serde(default)]
     pub review_mode: Option<String>,
+    #[serde(default)]
+    pub fluency_tone: AiFluencyTone,
     #[serde(default)]
     pub latest_translation: Option<String>,
     #[serde(default)]
@@ -419,6 +432,8 @@ pub struct AiReviewBatchRequest {
     pub model_id: String,
     #[serde(default)]
     pub review_mode: Option<String>,
+    #[serde(default)]
+    pub fluency_tone: AiFluencyTone,
     #[serde(default)]
     pub source_language_code: String,
     #[serde(default)]

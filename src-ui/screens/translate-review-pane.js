@@ -1,4 +1,5 @@
 import { resolveVisibleEditorAiReview } from "../app/editor-ai-review-state.js";
+import { EDITOR_FLUENCY_TONES, editorFluencyTone } from "../app/editor-ai-review-request.js";
 import { buildEditorAiReviewDiff, editorAiReviewFieldChanges } from "../app/editor-ai-review-diff.js";
 import { buildEditorLastUpdate } from "../app/editor-review-last-update.js";
 import { buildSrtGroupLastUpdate } from "../app/editor-srt-review-history.js";
@@ -12,6 +13,7 @@ import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/e
 import {
   escapeHtml,
   loadingSpinnerKeyAttribute,
+  renderChevronIcon,
   renderInlineStateBox,
   secondaryButton,
   textAction,
@@ -87,6 +89,30 @@ function renderAiReviewModeButton({ label, action, reviewMode, tooltip, tooltipA
     >
       <span>${escapeHtml(label)}</span>
     </button>
+  `;
+}
+
+function renderFluencySplitButton(button, selectedTone, disabled) {
+  const tone = editorFluencyTone(selectedTone);
+  const label = `Fluency tone: ${tone.label}`;
+  return `
+    <div class="fluency-split" data-fluency-split>
+      ${button}
+      <button type="button" class="button button--primary button--compact fluency-split__trigger"
+        data-fluency-tone-trigger aria-controls="editor-fluency-tones" aria-expanded="false"
+        aria-label="${escapeHtml(label)}"${tooltipAttributes(label, { align: "end" })}${disabled ? " disabled" : ""}>
+        ${renderChevronIcon("down")}
+      </button>
+      <div id="editor-fluency-tones" class="editor-image-context-menu fluency-split__menu" role="group" aria-label="Fluency tone" hidden>
+        ${EDITOR_FLUENCY_TONES.map((option) => `
+          <button type="button" class="editor-image-context-menu__item fluency-split__option"
+            data-fluency-tone="${option.id}" aria-pressed="${option.id === tone.id}"
+            aria-description="${escapeHtml(option.tooltip)}"${tooltipAttributes(option.tooltip, { align: "end" })}>
+            ${escapeHtml(option.label)}<span aria-hidden="true">${option.id === tone.id ? "✓" : ""}</span>
+          </button>
+        `).join("")}
+      </div>
+    </div>
   `;
 }
 
@@ -315,8 +341,8 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
     })
     : "";
   const reviewDisabled = readOnly || offlineMode || aiReview.status === "loading" || aiReview.status === "applying";
-  const reviewModeButtons = Object.entries(reviewModes).map(([mode, { label, tooltip, tooltipAlign }]) =>
-    renderAiReviewModeButton({
+  const reviewModeButtons = Object.entries(reviewModes).map(([mode, { label, tooltip, tooltipAlign }]) => {
+    const button = renderAiReviewModeButton({
       label,
       action: `review-editor-text-now:${mode}`,
       reviewMode: mode,
@@ -324,8 +350,11 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       tooltipAlign,
       isLoading: aiReview.status === "loading" && aiReview.reviewMode === mode,
       disabled: reviewDisabled,
-    })
-  ).join("");
+    });
+    return mode === "fluency"
+      ? renderFluencySplitButton(button, editorChapter.fluencyTone, reviewDisabled)
+      : button;
+  }).join("");
   const applyButton = secondaryButton(
     aiReview.status === "applying" ? "Applying..." : "Apply",
     "apply-editor-ai-review",

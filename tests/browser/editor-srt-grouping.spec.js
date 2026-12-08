@@ -610,11 +610,13 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   await target(page).click();
   const fluency = page.getByRole("button", { name: "Fluency", exact: true });
   const apply = page.locator('[data-action="apply-editor-ai-review"]');
+  await page.getByRole("button", { name: "Fluency tone: Standard", exact: true }).click();
+  await page.getByRole("button", { name: "Poetic", exact: true }).click();
   await fluency.click();
   await expect(apply).toBeVisible();
   const request = await page.evaluate(() => window.__srtCalls.find((call) => call.command === "run_ai_review_batch").args.request);
   expect(request).toMatchObject({
-    reviewMode: "fluency", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
+    reviewMode: "fluency", fluencyTone: "poetic", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
     sentenceTargetText: "target1 target2[2][7] target3",
     glossaryHints: [{ sourceTerm: "fragment sentence", targetVariants: [{ text: "target3" }], globalNotes: ["Keep the approved term."] }],
     glossaryTerms: [{ sourceTerm: "fragment sentence", targetTerm: "target3" }],

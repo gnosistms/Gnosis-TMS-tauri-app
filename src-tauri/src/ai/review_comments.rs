@@ -163,6 +163,7 @@ mod tests {
             provider_id: AiProviderId::OpenAi,
             model_id: "gpt-5.4".to_string(),
             review_mode: Some("clarity".to_string()),
+            fluency_tone: Default::default(),
             source_language_code: String::new(),
             target_language_code: "vi".to_string(),
             language_code: "vi".to_string(),

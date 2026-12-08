@@ -540,10 +540,11 @@ export function toggleEditorReviewSectionExpanded(sectionKey) {
 }
 
 export async function runEditorAiReview(render, reviewMode) {
+  const fluencyTone = state.editorChapter?.fluencyTone;
   if (await runSrtGroupAi(render, normalizeEditorRowAiReviewMode(reviewMode), null, {
-    flushDirtyEditorRows, updateEditorRowFieldValue,
+    flushDirtyEditorRows, updateEditorRowFieldValue, fluencyTone,
   })) return;
-  await runEditorAiReviewFlow(render, reviewMode);
+  await runEditorAiReviewFlow(render, reviewMode, fluencyTone);
 }
 
 export function openEditorAiReviewAllModal(render) {

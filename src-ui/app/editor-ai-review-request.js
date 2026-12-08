@@ -22,6 +22,23 @@ export const EDITOR_AI_REVIEW_MODE_CLARITY = "clarity";
 export const EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS = "meaning-comments";
 export const EDITOR_AI_REVIEW_MODE_FLUENCY = "fluency";
 
+export const EDITOR_FLUENCY_TONES = [
+  { id: "standard", label: "Standard", tooltip: "Don't give the AI translator any specific guidance on tone" },
+  { id: "direct", label: "Direct", tooltip: "Simple, clear, direct, modern" },
+  { id: "conversational", label: "Conversational", tooltip: "Casual speech, humor, colloquialisms" },
+  { id: "formal", label: "Formal", tooltip: "Formal, traditional style" },
+  { id: "poetic", label: "Poetic", tooltip: "Literary, poetic or archaic language" },
+];
+
+export function editorFluencyTone(id) {
+  return EDITOR_FLUENCY_TONES.find((tone) => tone.id === id) ?? EDITOR_FLUENCY_TONES[0];
+}
+
+function fluencyTonePayload(fluency, selectedTone) {
+  const { id } = editorFluencyTone(selectedTone);
+  return fluency && id !== "standard" ? { fluencyTone: id } : {};
+}
+
 export function isEditorAiReviewMeaningMode(mode) {
   return mode === "meaning" || mode === EDITOR_AI_REVIEW_MODE_MEANING_COMMENTS;
 }
@@ -272,6 +289,7 @@ export function buildEditorAiReviewRequest({
   providerId,
   modelId,
   reviewMode,
+  fluencyTone,
   targetLanguageHistory = [],
   qaHints = [],
   installationId = null,
@@ -291,6 +309,7 @@ export function buildEditorAiReviewRequest({
     providerId,
     modelId,
     reviewMode: normalizedReviewMode,
+    ...fluencyTonePayload(fluency, fluencyTone),
     // Splits the clarity context window into the rows before and after.
     ...(clarity ? { rowId } : {}),
     text: target.latestTranslation,
@@ -341,6 +360,7 @@ export function buildEditorAiReviewBatchRequest({
   providerId,
   modelId,
   reviewMode,
+  fluencyTone,
   targetLanguageHistoryByRowId = new Map(),
   qaHintsByRowId = new Map(),
   installationId = null,
@@ -405,6 +425,7 @@ export function buildEditorAiReviewBatchRequest({
     providerId,
     modelId,
     reviewMode: normalizedReviewMode,
+    ...fluencyTonePayload(fluency, fluencyTone),
     sourceLanguageCode,
     targetLanguageCode,
     languageCode: languageBaseCode(targetLanguage) || targetLanguageCode,
