@@ -38,6 +38,7 @@ import {
   toggleEditorExportFootnoteLinks,
   selectPdfFootnoteLinkMode,
   toggleEditorExportOmitCustomHtml,
+  toggleEditorExportPdfGrayscaleImages,
 } from "./editor-export-flow.js";
 import {
   updateProjectAddTranslationLink,
@@ -738,6 +739,20 @@ function handleEditorExportOmitCustomHtmlToggleInput(event, render) {
   return true;
 }
 
+function handleEditorExportPdfGrayscaleImagesInput(event) {
+  if (event.type !== "change") {
+    return false;
+  }
+
+  const input = event.target.closest("[data-editor-export-pdf-grayscale-images]");
+  if (!(input instanceof HTMLInputElement)) {
+    return false;
+  }
+
+  toggleEditorExportPdfGrayscaleImages(input.checked);
+  return true;
+}
+
 function handleEditorReplaceInput(event, render) {
   const input = event.target.closest("[data-editor-replace-input]");
   if (!input) {
@@ -1366,6 +1381,7 @@ const inputHandlers = [
   handleEditorReplaceToggleInput,
   handleEditorExportFootnoteLinksToggleInput,
   handleEditorExportOmitCustomHtmlToggleInput,
+  handleEditorExportPdfGrayscaleImagesInput,
   handleEditorReplaceInput,
   handleEditorReplaceRowSelectionInput,
   handleEditorRowFieldInput,

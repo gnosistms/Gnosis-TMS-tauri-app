@@ -407,6 +407,20 @@ function pdfPaperSizeSection(modal, isExporting) {
   });
 }
 
+function pdfGrayscaleImagesSection(modal, isExporting) {
+  return `
+    <label class="field__checkbox">
+      <input
+        type="checkbox"
+        data-editor-export-pdf-grayscale-images
+        ${modal.pdfGrayscaleImages === true ? "checked" : ""}
+        ${isExporting ? "disabled" : ""}
+      />
+      <span>Optimize images for black-and-white printing</span>
+    </label>
+  `;
+}
+
 function teamCopyProjectSection(teamCopy) {
   if (!teamCopy.targetTeamId) {
     return supportingText("Choose the team to copy this chapter to.");
@@ -600,6 +614,7 @@ function exportDetail(option, isExporting, modal, appState) {
         ${pdfDisclosure}
         ${fileExportLanguageSection(option, modal, appState)}
         ${option.format === "pdf" ? pdfPaperSizeSection(modal, isExporting) : ""}
+        ${option.format === "pdf" ? pdfGrayscaleImagesSection(modal, isExporting) : ""}
         ${option.format === "pdf" ? renderExportSelect({
           id: "editor-export-pdf-footnote-links",
           label: "Footnote links",

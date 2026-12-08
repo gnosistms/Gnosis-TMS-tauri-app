@@ -147,6 +147,8 @@ pub(crate) struct ExportChapterFileInput {
     // PDF-only Typst paper identifier. Other export formats ignore this field.
     #[serde(default)]
     pub(super) paper_size: String,
+    #[serde(default)]
+    pub(super) pdf_grayscale_images: bool,
     // Print-oriented option: append each footnote link's destination as plain text
     // "(url)" after the link, since a clickable hyperlink is useless on paper.
     #[serde(default)]
