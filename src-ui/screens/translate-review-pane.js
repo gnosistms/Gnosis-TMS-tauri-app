@@ -240,6 +240,14 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   const activeLanguage =
     languages.find((language) => language.code === editorChapter?.activeLanguageCode) ?? null;
   const activeSection = activeRow?.sections?.find((section) => section.code === activeLanguage?.code) ?? null;
+  if (!editorChapter || !activeRow || !activeLanguage || !activeSection) {
+    return `
+      <div class="history-empty">
+        <p>Select a translation to view review tools.</p>
+      </div>
+    `;
+  }
+
   const historyRow = activeRow?.srtGroup?.members.find((row) => row.rowId === editorChapter.activeRowId) ?? activeRow;
   const historySection = historyRow?.sections?.find((section) => section.code === activeLanguage?.code) ?? activeSection;
   // History entries and AI review state carry footnotes in the persisted
@@ -375,14 +383,6 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       : "Hide the markings that indicate the differences between the review and the text on the left.",
     tooltipOptions: { align: "start" },
   });
-
-  if (!activeRow || !activeLanguage || !activeSection) {
-    return `
-      <div class="history-empty">
-        <p>Select a translation to view review tools.</p>
-      </div>
-    `;
-  }
 
   return `
     <div class="history-stack">
