@@ -21,3 +21,8 @@
 1. Add a chevron to the Fluency button. Show the five requested tones with hover and keyboard-focus descriptions, and keep the selected tone in the chapter editor session.
 2. Send the selection only on Fluency checks for rows and grouped subtitles. Standard adds no tone guidance. Apply the requested guidance for the other choices while retaining the review's meaning, glossary, and output requirements.
 3. Verify the selector, request routing, and prompt wording for both entry points.
+
+## Chapter reloads
+
+1. Exercise a same-chapter refresh through the editor loader, including a tone change while the request is in flight.
+2. Keep the latest selection when rebuilding the current chapter. Start a different chapter or team with Standard.

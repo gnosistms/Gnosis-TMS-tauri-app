@@ -208,6 +208,7 @@ function applyEditorPayloadToState(
     persistedTargetLanguageCode: selectedTargetLanguageCode,
     selectionPersistStatus: "idle",
     filters: initialEditorChapterFiltersForContext(existingChapter),
+    fluencyTone: state.editorChapter.fluencyTone,
     aiReviews: state.editorChapter.aiReviews,
     aiReviewStorageKey: state.editorChapter.aiReviewStorageKey,
     assistant: previousEditorChapter?.assistant,
@@ -388,6 +389,9 @@ export async function loadSelectedChapterEditorData(render, options = {}, operat
     context.chapter.id,
   );
   const previousEditorChapter = state.editorChapter;
+  const sameReviewScope = previousEditorChapter.chapterId === context.chapter.id
+    && previousEditorChapter.projectId === context.project.id
+    && previousEditorChapter.aiReviewStorageKey === reviewStorageKey;
 
   state.selectedProjectId = context.project.id;
   state.editorChapter = {
@@ -440,9 +444,8 @@ export async function loadSelectedChapterEditorData(render, options = {}, operat
       : createEditorPendingSelectionState(),
     sidebarTab: preserveVisibleRows ? state.editorChapter.sidebarTab : "review",
     aiReviewStorageKey: reviewStorageKey,
-    aiReviews: state.editorChapter.chapterId === context.chapter.id
-      && state.editorChapter.projectId === context.project.id
-      && state.editorChapter.aiReviewStorageKey === reviewStorageKey ? state.editorChapter.aiReviews : {},
+    fluencyTone: sameReviewScope ? previousEditorChapter.fluencyTone : null,
+    aiReviews: sameReviewScope ? previousEditorChapter.aiReviews : {},
     assistant: preserveVisibleRows ? state.editorChapter.assistant : storedAssistantChapterData,
     commentSeenRevisions: preserveVisibleRows ? state.editorChapter.commentSeenRevisions : {},
     comments: preserveVisibleRows ? state.editorChapter.comments : createEditorCommentsState(),
