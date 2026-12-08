@@ -2366,6 +2366,55 @@ test.describe("editor regressions", () => {
     await expect(appliedEditorField).toHaveValue("Ban dich da duoc ap dung.");
   });
 
+  test("Assistant draft saves one clicked change at a time and can apply the rest", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const threadKey = `${rowId}::es::vi`;
+    const original = "Họ đi chậm qua con đường cũ[7].";
+    const suggested = "Họ đi nhanh qua con đường mới[7].";
+    await mountEditorFixture(page, {
+      rowCount: 1,
+      fieldsByRowId: { [rowId]: { es: "Caminaron.", vi: original } },
+      assistant: { threadsByKey: { [threadKey]: {
+        rowId, sourceLanguageCode: "es", targetLanguageCode: "vi",
+        items: [{ id: "draft-edits", type: "draft-translation", draftTranslationText: suggested,
+          draftTranslationFootnotes: [{ marker: 7, text: "Ghi chú mới." }],
+          draftTranslationImageCaption: "Ảnh mới.", details: { replaceExistingCaption: true } }],
+      } } },
+    }, { mockTauri: true });
+    await page.evaluate(async () => {
+      const { state } = await import("/app/state.js");
+      const [row] = state.editorChapter.rows;
+      const footnotes = { vi: [{ marker: 7, text: "Ghi chú cũ." }] };
+      const imageCaptions = { vi: "Ảnh cũ." };
+      state.editorChapter.rows = [{ ...row, footnotes, imageCaptions, persistedFootnotes: footnotes, persistedImageCaptions: imageCaptions }];
+    });
+    await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+    const card = page.locator(".assistant-item").filter({ has: page.getByText("Draft Translation", { exact: true }) });
+    const changes = card.locator("[data-ai-review-diff-part]");
+    const saves = async () => (await readMockTauriState(page)).invocations
+      .filter((call) => call.command === "update_gtms_editor_row_fields" && call.payload.input.operation === "ai-assistant-apply")
+      .map((call) => call.payload.input);
+    await expect(changes).toHaveCount(4);
+    await changes.filter({ hasText: "nhanh" }).click();
+    await expect.poll(saves).toMatchObject([{ fields: { vi: "Họ đi nhanh qua con đường cũ[7]." },
+      footnotes: { vi: "[7] Ghi chú cũ." }, imageCaptions: { vi: "Ảnh cũ." } }]);
+    await expect(changes).toHaveCount(3);
+    await card.getByRole("button", { name: "Hide diff" }).click();
+    await expect(changes).toHaveCount(0);
+    await card.getByRole("button", { name: "Show diff" }).click();
+    const noteChange = card.locator(".assistant-item__draft-section").filter({ hasText: "Footnote [7]" }).getByRole("button");
+    await noteChange.focus();
+    await noteChange.press("Enter");
+    await expect.poll(async () => (await saves()).at(-1)).toMatchObject({ fields: { vi: "Họ đi nhanh qua con đường cũ[7]." },
+      footnotes: { vi: "[7] Ghi chú mới." }, imageCaptions: { vi: "Ảnh cũ." } });
+    await expect(changes).toHaveCount(2);
+    await card.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect.poll(async () => (await saves()).at(-1)).toMatchObject({ fields: { vi: suggested },
+      footnotes: { vi: "[7] Ghi chú mới." }, imageCaptions: { vi: "Ảnh mới." } });
+    await expect(changes).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Applied", exact: true })).toBeDisabled();
+  });
+
   test("assistant rewrites an existing caption and a numbered footnote through Apply", async ({ page }) => {
     const rowId = "fixture-row-0001";
     const body = "Nội dung[2][7].";

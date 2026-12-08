@@ -3021,6 +3021,23 @@ test("applyEditorAssistantDraft does not wait for durable row persistence", asyn
   assert.equal(thread.items.at(-1)?.type, "apply-result");
 });
 
+test("clicking an outdated Assistant diff preserves a newer edit to the same field", async () => {
+  installTranslateFixture({ fields: { es: "Hola", vi: "A newer edit" } });
+  const threadKey = "row-1::es::vi";
+  state.editorChapter.assistant.threadsByKey[threadKey] = {
+    rowId: "row-1", sourceLanguageCode: "es", targetLanguageCode: "vi",
+    items: [{ id: "draft-1", type: "draft-translation", draftTranslationText: "Suggested text", applyStatus: "idle" }],
+  };
+  const updates = [];
+  await applyEditorAssistantDraft(() => {}, "draft-1", {
+    updateEditorRowFieldValue: (...args) => updates.push(args),
+    persistEditorRowOnBlur: (...args) => updates.push(args),
+  }, { threadKey, rowId: "row-1", kind: "field", marker: null, before: "Original text", after: "Suggested text", index: 0 });
+  assert.deepEqual(updates, []);
+  assert.equal(state.editorChapter.rows[0].fields.vi, "A newer edit");
+  assert.equal(latestAssistantDraft().applyStatus, "idle");
+});
+
 test("Assistant Apply rejects a draft for a removed footnote before editing the row", async () => {
   installTranslateFixture({
     fields: { es: "Source body", vi: "Target body[2]" },

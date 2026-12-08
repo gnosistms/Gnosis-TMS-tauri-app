@@ -16,9 +16,13 @@ import { invoke, waitForNextPaint } from "./runtime.js";
 import { state } from "./state.js";
 import { editorFootnotesPlainText, findEditorRowById } from "./editor-utils.js";
 import { editorFootnotesForAiReview, mergeEditorFootnoteCorrections } from "./editor-footnotes.js";
+import { assistantDraftFields, assistantDraftFieldPending } from "./editor-assistant-draft-fields.js";
+import { resolveEditorDiffPart } from "./editor-ai-review-diff.js";
+import { applyEditorRowFieldValue } from "./editor-persistence-state.js";
+import { composeSrtGroupText } from "./editor-srt-group-text.js";
 import { renderEditorRowScoped } from "./editor-row-scoped-render.js";
 import { srtLinguisticRow, srtGroupForRow, srtGroupingEnabled } from "./editor-srt-grouping.js";
-import { beginSrtGroupEdit, updateSrtGroupDraft, pendingSrtGroupEdits } from "./editor-srt-group-edit-flow.js";
+import { updateSrtGroupDraft, pendingSrtGroupEdits } from "./editor-srt-group-edit-flow.js";
 import { srtGroupSnapshot } from "./editor-srt-group-ai.js";
 import { formatAiHistoryModelLabel } from "./editor-history.js";
 import {
@@ -1475,7 +1479,28 @@ export async function runEditorAiAssistant(render) {
   }
 }
 
-export async function applyEditorAssistantDraft(render, itemId, operations = {}) {
+function writeAssistantDraft(context, item, fields, selection, group, updateEditorRowFieldValue) {
+  const code = context.targetLanguageCode;
+  const applyBody = selection ? selection.field.kind === "field" : Boolean(item.draftTranslationText);
+  const groupedBody = applyBody && group.length > 1;
+  if (groupedBody) {
+    let text = item.draftTranslationText;
+    if (selection) {
+      const parts = group.map((row) => row.rowId === selection.field.rowId ? selection.value : row.fields?.[code] ?? "");
+      text = composeSrtGroupText(parts, context.row.srtTexts[code].markers);
+    }
+    updateSrtGroupDraft(context.rowId, code, text, { forceSave: true });
+  } else if (applyBody) {
+    updateEditorRowFieldValue(context.rowId, code, selection?.value ?? item.draftTranslationText);
+  }
+  for (const field of selection ? [selection.field] : fields) {
+    if (field.kind === "field" || (field.fillOnly && field.before.trim())) continue;
+    updateEditorRowFieldValue(field.rowId, code, selection?.value ?? field.after, field.kind, { marker: field.marker });
+  }
+  return groupedBody;
+}
+
+export async function applyEditorAssistantDraft(render, itemId, operations = {}, part = null) {
   const { updateEditorRowFieldValue, persistEditorRowOnBlur } = operations;
   if (
     !itemId
@@ -1504,6 +1529,26 @@ export async function applyEditorAssistantDraft(render, itemId, operations = {})
   const chapterMatches = () => state.editorChapter?.chapterId === context.chapterId
     && state.editorChapter?.projectId === context.projectId;
   const grouped = srtGroupingEnabled(context.chapterState);
+  const group = grouped ? srtGroupForRow(state.editorChapter, context.rowId) : [];
+  const srtText = context.row.srtTexts?.[context.targetLanguageCode];
+  const fields = assistantDraftFields(item, context.rowId, {
+    code: context.targetLanguageCode,
+    text: context.targetText,
+    footnotes: context.targetFootnotes,
+    imageCaption: context.targetImageCaption,
+    srtParts: srtText?.parts,
+    srtMarkers: srtText?.markers,
+  }, group);
+  let selection = null;
+  let complete = true;
+  if (part) {
+    if (part.threadKey !== context.threadKey || item.draftDiffHidden) return;
+    const field = fields.find((entry) => entry.rowId === part.rowId && entry.kind === part.kind && entry.marker === part.marker);
+    if (!field || field.invalidGroup || !assistantDraftFieldPending(field)) return;
+    selection = resolveEditorDiffPart(field, part);
+    if (!selection) return;
+    complete = selection.value === field.after && !fields.some((other) => other !== field && assistantDraftFieldPending(other));
+  }
   state.editorChapter = applyEditorAssistantItemApplying(
     state.editorChapter,
     context.threadKey,
@@ -1515,13 +1560,11 @@ export async function applyEditorAssistantDraft(render, itemId, operations = {})
     if (footnoteDrafts.length && !mergeEditorFootnoteCorrections(context.targetFootnotes, footnoteDrafts).ok) {
       throw new Error("The draft's footnote markers must match the current row. Ask the Assistant for a new draft.");
     }
-    let groupEdit = null;
     const expected = item.details?.srtGroupDraft;
     if (expected && !grouped) {
       throw new Error("Switch to Group fragments to apply this sentence draft.");
     }
     if (grouped) {
-      const group = srtGroupForRow(state.editorChapter, context.rowId);
       if (pendingSrtGroupEdits(state.editorChapter, { rowIds: group.map((row) => row.rowId) }).length) {
         throw new Error("Save the sentence edits before applying this draft.");
       }
@@ -1529,54 +1572,13 @@ export async function applyEditorAssistantDraft(render, itemId, operations = {})
         || srtGroupSnapshot(group) !== expected.captured)) {
         throw new Error("The sentence changed since this draft was created. Generate a new draft before applying.");
       }
-      if (item.draftTranslationText) {
-        groupEdit = beginSrtGroupEdit(context.rowId, context.targetLanguageCode);
-      }
-      if (expected) {
-        for (const result of expected.results) {
-          const member = group.find((row) => row.rowId === result.rowId);
-          if (result.translatedFootnote?.trim() && !editorFootnotesPlainText(member.footnotes?.[context.targetLanguageCode]).trim()) {
-            updateEditorRowFieldValue(member.rowId, context.targetLanguageCode, result.translatedFootnote, "footnote");
-          }
-          if (result.translatedImageCaption?.trim() && !String(member.imageCaptions?.[context.targetLanguageCode] ?? "").trim()) {
-            updateEditorRowFieldValue(member.rowId, context.targetLanguageCode, result.translatedImageCaption, "image-caption");
-          }
-        }
-      }
     }
-    if (item.draftTranslationText) {
-      if (groupEdit) updateSrtGroupDraft(groupEdit.firstRowId, context.targetLanguageCode, item.draftTranslationText, { forceSave: true });
-      else updateEditorRowFieldValue(
-        context.rowId,
-        context.targetLanguageCode,
-        item.draftTranslationText,
-      );
-    }
-    if (item.draftTranslationFootnote?.trim() && !editorFootnotesPlainText(context.row?.footnotes?.[context.targetLanguageCode]).trim()) {
-      updateEditorRowFieldValue(
-        context.rowId,
-        context.targetLanguageCode,
-        item.draftTranslationFootnote,
-        "footnote",
-      );
-    }
-    for (const { marker, text } of footnoteDrafts) {
-      updateEditorRowFieldValue(context.rowId, context.targetLanguageCode, text, "footnote", { marker });
-    }
-    if (item.draftTranslationImageCaption?.trim()
-      && (item.details.replaceExistingCaption === true || !context.targetImageCaption.trim())) {
-      updateEditorRowFieldValue(
-        context.rowId,
-        context.targetLanguageCode,
-        item.draftTranslationImageCaption,
-        "image-caption",
-      );
-    }
-    if (groupEdit) render?.({ scope: "translate-body" });
+    const groupBodyEdited = writeAssistantDraft(context, item, fields, selection, group, updateEditorRowFieldValue);
+    if (groupBodyEdited) render?.({ scope: "translate-body" });
     else renderEditorRowScoped(render, context.rowId, "assistant-draft-applied");
     renderAssistantSidebar(render);
 
-    const saved = await persistEditorRowOnBlur(render, context.rowId, {
+    const saved = await persistEditorRowOnBlur(render, selection?.field.rowId ?? context.rowId, {
       commitMetadata: {
         operation: "ai-assistant-apply",
         aiModel: item.details?.modelId ?? "",
@@ -1595,20 +1597,34 @@ export async function applyEditorAssistantDraft(render, itemId, operations = {})
       state.editorChapter,
       context.threadKey,
       itemId,
+      complete,
     );
-    state.editorChapter = appendEditorAssistantItems(
-      state.editorChapter,
-      context.threadKey,
-      [createApplyResultMessage("Draft applied to the active row.", context)],
-      {
-        rowId: context.rowId,
-        sourceLanguageCode: context.sourceLanguageCode,
-        targetLanguageCode: context.targetLanguageCode,
-      },
-    );
+    if (expected && selection) {
+      // Advance the snapshot by our edit alone. Concurrent changes to another
+      // cue must still invalidate this draft on the next click.
+      const { field, value } = selection;
+      const captured = srtGroupSnapshot(group.map((row) => row.rowId === field.rowId
+        ? applyEditorRowFieldValue(row, context.targetLanguageCode, value, field.kind, { marker: field.marker })
+        : row));
+      state.editorChapter = updateEditorAssistantItem(state.editorChapter, context.threadKey, itemId, (draft) => ({
+        ...draft, details: { ...draft.details, srtGroupDraft: { ...expected, captured } },
+      }));
+    }
+    if (complete) {
+      state.editorChapter = appendEditorAssistantItems(
+        state.editorChapter,
+        context.threadKey,
+        [createApplyResultMessage("Draft applied to the active row.", context)],
+        {
+          rowId: context.rowId,
+          sourceLanguageCode: context.sourceLanguageCode,
+          targetLanguageCode: context.targetLanguageCode,
+        },
+      );
+    }
     persistAssistantState();
     renderAssistantSidebar(render);
-    showNoticeBadge("Assistant draft applied.", render);
+    if (complete) showNoticeBadge("Assistant draft applied.", render);
   } catch (error) {
     if (!chapterMatches()) return;
     const message = error instanceof Error ? error.message : String(error);

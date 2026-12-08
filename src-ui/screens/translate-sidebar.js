@@ -21,13 +21,13 @@ import {
   tooltipAttributes,
 } from "../lib/ui.js";
 import { normalizeEditorSidebarTab } from "../app/editor-comments.js";
-import { normalizeEditorFootnotes } from "../app/editor-footnotes.js";
+import { assistantDraftFields, assistantDraftFieldPending } from "../app/editor-assistant-draft-fields.js";
 import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/editor-media-kind.js";
 import { languageBaseCodesMatch } from "../app/editor-language-utils.js";
 import { resolveEditorAiTranslateLanguages } from "../app/editor-ai-translate-target.js";
 import { renderCommentsPane } from "./translate-comments-pane.js";
 import { renderHistoryPane } from "./translate-history-pane.js";
-import { renderHistoryContent } from "./translate-history-shared.js";
+import { renderApplicableDiff, renderHistoryContent } from "./translate-history-shared.js";
 import { renderReviewPane } from "./translate-review-pane.js";
 
 function renderSidebarTab(label, tab, activeTab, actionTab = tab) {
@@ -466,14 +466,8 @@ function renderAssistantPromptDetails(item) {
   `;
 }
 
-function renderAssistantDraftSection(label, value, currentText = "") {
-  const text = typeof value === "string" ? value : "";
-  if (!text.trim()) {
-    return "";
-  }
-  const content = currentText.trim()
-    ? renderHistoryContent({ plainText: text }, { plainText: currentText })
-    : escapeHtml(text);
+function renderAssistantDraftSection(label, content) {
+  if (!content) return "";
   const draft = `<pre class="assistant-item__draft">${content}</pre>`;
   return label ? `
     <div class="assistant-item__draft-section">
@@ -483,26 +477,24 @@ function renderAssistantDraftSection(label, value, currentText = "") {
   ` : draft;
 }
 
-function assistantDraftSections(item, targetSection, captionLabel) {
-  const footnoteDrafts = item.draftTranslationFootnotes ?? [];
-  const currentFootnotes = footnoteDrafts.length
-    ? normalizeEditorFootnotes(targetSection?.footnotes ?? targetSection?.footnote)
-    : [];
-  return [
-    { label: "", text: item.draftTranslationText, currentText: targetSection?.text ?? "" },
-    { label: "Footnote", text: item.draftTranslationFootnote, currentText: targetSection?.footnote ?? "", fillOnly: true },
-    ...footnoteDrafts.map(({ marker, text }) => ({
-      label: `Footnote [${marker}]`,
-      text,
-      currentText: currentFootnotes.find((entry) => entry.marker === marker)?.text ?? "",
-    })),
-    {
-      label: captionLabel,
-      text: item.draftTranslationImageCaption,
-      currentText: targetSection?.imageCaption ?? "",
-      fillOnly: item.details.replaceExistingCaption !== true,
-    },
-  ].filter(({ text }) => text.trim());
+function renderAssistantDraftFields(fields, item, threadKey, captionLabel, interactive) {
+  function content(field) {
+    if (item.draftDiffHidden) return escapeHtml(field.after);
+    const hasDiff = field.before.trim() ? !field.fillOnly : fields.length > 1;
+    if (!hasDiff) return escapeHtml(field.after);
+    if (interactive && !field.invalidGroup && assistantDraftFieldPending(field)) {
+      return renderApplicableDiff({ ...field, threadKey }, `apply-editor-assistant-draft-part:${item.id}`);
+    }
+    return renderHistoryContent({ plainText: field.after }, { plainText: field.before });
+  }
+  const body = item.draftDiffHidden ? escapeHtml(item.draftTranslationText)
+    : fields.filter((field) => field.kind === "field")
+      .map((field) => escapeHtml(field.separator ?? "") + content(field)).join("");
+  const attachments = fields.filter((field) => field.kind !== "field").map((field) => {
+    const label = field.kind === "footnote" ? (field.marker ? `Footnote [${field.marker}]` : "Footnote") : captionLabel;
+    return renderAssistantDraftSection(field.cueNumber ? `${label} · Cue ${field.cueNumber}` : label, content(field));
+  });
+  return renderAssistantDraftSection("", body) + attachments.join("");
 }
 
 function renderAssistantAppliedTranslationText(item) {
@@ -521,11 +513,7 @@ function renderAssistantAppliedTranslationText(item) {
   return typeof item?.text === "string" ? item.text.trim() : "";
 }
 
-function normalizeAssistantDraftComparisonText(value) {
-  return String(value ?? "").replace(/\r\n?/g, "\n");
-}
-
-function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOnly) {
+function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOnly, activeRow, threadKey) {
   const itemType = item?.type ?? "assistant-message";
   const text = typeof item?.text === "string" ? item.text.trim() : "";
 
@@ -538,14 +526,11 @@ function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOn
   }
 
   if (itemType === "draft-translation") {
-    const sections = assistantDraftSections(item, targetSection, captionLabel);
-    const canToggleDiff = sections.some(({ currentText, fillOnly }) => !fillOnly && currentText.trim());
+    const fields = assistantDraftFields(item, activeRow.id, targetSection ?? {}, activeRow.srtGroup?.members);
+    const canToggleDiff = fields.some((field) => field.before.trim() ? !field.fillOnly : fields.length > 1);
     const isDiffHidden = item.draftDiffHidden === true;
     const isApplying = item.applyStatus === "applying";
-    const isAppliedToCurrentText =
-      item.applyStatus === "applied" && sections.every(({ text, currentText, fillOnly }) =>
-        fillOnly ? Boolean(currentText.trim())
-          : normalizeAssistantDraftComparisonText(text) === normalizeAssistantDraftComparisonText(currentText));
+    const isAppliedToCurrentText = item.applyStatus === "applied" && !fields.some(assistantDraftFieldPending);
     const diffToggleLabel = isDiffHidden ? "Show diff" : "Hide diff";
     const diffToggleTooltip = isDiffHidden
       ? "Show markings that indicate the differences between this draft and the translation on the left."
@@ -561,8 +546,7 @@ function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOn
       <article class="assistant-item assistant-item--assistant">
         <p class="assistant-item__label">Draft Translation</p>
         ${text ? `<p class="assistant-item__text">${escapeHtml(text)}</p>` : ""}
-        ${sections.map(({ label, text, currentText, fillOnly }) =>
-          renderAssistantDraftSection(label, text, isDiffHidden || fillOnly ? "" : currentText)).join("")}
+        ${renderAssistantDraftFields(fields, item, threadKey, captionLabel, !isDisabled)}
         ${
           item.applyError
             ? renderInlineStateBox({
@@ -586,6 +570,7 @@ function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOn
             ${secondaryButton(applyLabel, `apply-editor-assistant-draft:${item.id}`, {
               compact: true,
               disabled: isDisabled,
+              tooltip: "Apply all remaining changes in this draft.",
               className: "button--replace-toolbar",
             })}
           </div>
@@ -605,8 +590,8 @@ function renderAssistantTranscriptItem(item, targetSection, captionLabel, readOn
             ? `<pre class="assistant-item__draft">${escapeHtml(appliedTranslationText)}</pre>`
             : ""
         }
-        ${renderAssistantDraftSection("Footnote", item?.details?.translatedFootnote)}
-        ${renderAssistantDraftSection(captionLabel, item?.details?.translatedImageCaption)}
+        ${renderAssistantDraftSection("Footnote", escapeHtml(item?.details?.translatedFootnote ?? ""))}
+        ${renderAssistantDraftSection(captionLabel, escapeHtml(item?.details?.translatedImageCaption ?? ""))}
         ${renderAssistantPromptDetails(item)}
       </article>
     `;
@@ -710,7 +695,7 @@ function renderAssistantTranscript(editorChapter, rows, languages, sourceCode, t
           message: assistant.error,
         })
         : ""}
-      ${items.map((item) => renderAssistantTranscriptItem(item, targetSection, captionLabel, readOnly)).join("")}
+      ${items.map((item) => renderAssistantTranscriptItem(item, targetSection, captionLabel, readOnly, activeRow, threadKey)).join("")}
       ${statusText ? `<p class="assistant-transcript__status">${escapeHtml(statusText)}</p>` : ""}
     </div>
   `;

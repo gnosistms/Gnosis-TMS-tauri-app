@@ -9,3 +9,9 @@
 Chromium and WebKit passed the caption and numbered footnote Apply regression. The test checks the diff, both saved fields, the body text, and the neighboring footnote. A unit test checks that Apply rejects a removed footnote marker before editing the row.
 
 The production build, 3,589 frontend tests, 26 workflow tests, and 10 focused browser checks passed on the pull request branch. The browser tests used mocked model responses. The unused-code audit reported findings outside the changed files.
+
+## Apply individual draft changes
+
+1. Share the Review tab’s clickable diff with Assistant drafts. Use the current target text and keep each numbered footnote, caption, and subtitle cue identifiable.
+2. Save the clicked change through the existing Assistant Apply path. Check the displayed text against the current field before writing, refresh the remaining changes, and keep the whole-draft Apply action available.
+3. Exercise successive clicks, a stale click, and applying the remaining changes with editor fixtures.

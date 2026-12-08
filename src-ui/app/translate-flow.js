@@ -642,12 +642,12 @@ export async function runEditorAiAssistant(render) {
   await runEditorAiAssistantFlow(render);
 }
 
-export async function applyEditorAssistantDraft(render, itemId) {
+export async function applyEditorAssistantDraft(render, itemId, part = null) {
   await applyEditorAssistantDraftFlow(render, itemId, {
     updateEditorRowFieldValue,
     persistEditorRowOnBlur,
     flushDirtyEditorRows,
-  });
+  }, part);
 }
 
 export function toggleEditorAssistantDraftDiff(render, itemId) {

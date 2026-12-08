@@ -8,7 +8,8 @@ import {
   extractInlineMarkupHistoryText,
   renderSanitizedInlineMarkupHistoryHtml,
 } from "../app/editor-inline-markup.js";
-import { escapeHtml } from "../lib/ui.js";
+import { buildEditorAiReviewDiff } from "../app/editor-ai-review-diff.js";
+import { escapeHtml, tooltipAttributes } from "../lib/ui.js";
 import {
   diff_match_patch,
   DIFF_DELETE,
@@ -153,6 +154,27 @@ function historyTextHasVisibleContent(value) {
 
 export function renderHistoryContent(entry, previousEntry, options = {}) {
   return renderHistoryDiffText(previousEntry?.plainText, entry?.plainText, options);
+}
+
+const applyChangeTooltip = tooltipAttributes("Click to apply this part of the changes.");
+
+export function renderApplicableDiff(snapshot, action, paragraphs = false) {
+  const html = buildEditorAiReviewDiff(snapshot).map((part, index) => {
+    const before = extractInlineMarkupHistoryText(part.before);
+    const after = extractInlineMarkupHistoryText(part.after);
+    if (!part.changed) return escapeHtml(after);
+    // Keep a spacing-only edit visible and clickable.
+    const visibleSpacing = (text) => text.replace(/\r\n|[\n\r]/g, "¶").replace(/\t/g, "⇥").replace(/[^¶⇥]/g, "␣");
+    const spacingOnly = !before.trim() && !after.trim();
+    const content = before === after
+      ? `<span class="history-diff__format">${escapeHtml(after || "¶")}</span>`
+      : renderHistoryContent(
+        { plainText: spacingOnly ? visibleSpacing(after) : part.after },
+        { plainText: spacingOnly ? visibleSpacing(before) : part.before },
+      );
+    return `<button type="button" class="history-diff__apply" data-action="${escapeHtml(action)}" data-ai-review-diff-part="${index}" aria-description="Apply this change"${applyChangeTooltip}>${content}</button>`;
+  }).join("");
+  return `<span data-ai-review-diff="${escapeHtml(JSON.stringify(snapshot))}">${paragraphs ? rowTextParagraphsHtml(html) : html}</span>`;
 }
 
 export function renderHistoryEntryContent(entry, previousEntry, languageCode, options = {}) {

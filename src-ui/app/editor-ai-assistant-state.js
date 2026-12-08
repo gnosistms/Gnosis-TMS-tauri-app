@@ -376,12 +376,12 @@ export function applyEditorAssistantItemApplying(chapterState, threadKey, itemId
   });
 }
 
-export function applyEditorAssistantItemApplied(chapterState, threadKey, itemId) {
+export function applyEditorAssistantItemApplied(chapterState, threadKey, itemId, complete = true) {
   const nextChapterState = updateEditorAssistantItem(chapterState, threadKey, itemId, (item) => ({
     ...item,
-    applyStatus: "applied",
+    applyStatus: complete ? "applied" : "idle",
     applyError: "",
-    appliedAt: new Date().toISOString(),
+    appliedAt: complete ? new Date().toISOString() : null,
   }));
   const assistant = normalizeEditorAssistantState(nextChapterState?.assistant);
   return replaceAssistantState(nextChapterState, {
