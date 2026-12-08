@@ -1,5 +1,6 @@
 import { syncEditorRowTextareaHeight } from "./autosize.js";
 import { syncEditorImagePreviewFrameWithResult } from "./editor-image-preview-size.js";
+import { registerEditorFluencyToneMenu } from "./editor-fluency-tone-menu.js";
 import { syncEditorVirtualizationRowLayout } from "./editor-virtualization.js";
 import { closestEventTarget } from "./event-target.js";
 import { isSaveShortcut } from "./events/keyboard-shortcuts.js";
@@ -325,6 +326,7 @@ function syncEditorListMarkerOverlay(field) {
 }
 
 export function registerTranslateEditorDomEvents(app, render) {
+  registerEditorFluencyToneMenu(app, render);
   app.addEventListener("contextmenu", (event) => {
     const image = closestEventTarget(event.target, "[data-editor-image-context-menu-target]");
     if (!(image instanceof HTMLElement)) {
@@ -425,7 +427,7 @@ export function registerTranslateEditorDomEvents(app, render) {
       event.target,
       "[data-editor-row-text-style-button], [data-editor-list-style-button], [data-editor-list-style-option], [data-editor-inline-style-button], [data-editor-separator-button], [data-editor-link-button], [data-editor-footnote-button], [data-editor-footnote-display], [data-editor-image-button], [data-editor-image-caption-button], [data-editor-image-upload-dropzone], [data-editor-image-upload-close-button], [data-editor-image-url-close-button], [data-editor-image-url-status-button], [data-editor-language-image-remove-button], [data-editor-row-connection], [data-action^=\"switch-editor-sidebar-tab:\"], [data-action^=\"restore-editor-history:\"], [data-action^=\"run-editor-ai-translate:\"], [data-action^=\"apply-editor-assistant-draft:\"], [data-action^=\"review-editor-text-now:\"], [data-action=\"review-editor-text-now\"], [data-action=\"apply-editor-ai-review\"], [data-preview-search-nav-button]",
     );
-    if (!button && !closestEventTarget(event.target, '[data-ai-review-diff-part], [data-action="toggle-editor-ai-review-diff"]')) {
+    if (!button && !closestEventTarget(event.target, '[data-ai-review-diff-part], [data-action="toggle-editor-ai-review-diff"], [data-fluency-split]')) {
       return;
     }
 
@@ -493,7 +495,7 @@ export function registerTranslateEditorDomEvents(app, render) {
 
     const editorControl = closestEventTarget(
       event.target,
-      "[data-editor-row-text-style-button], [data-editor-inline-style-button], [data-editor-separator-button], [data-editor-link-button], [data-editor-footnote-button], [data-editor-footnote-display], [data-editor-image-button], [data-editor-image-caption-button], [data-editor-image-upload-close-button], [data-editor-image-url-close-button], [data-editor-image-url-status-button], [data-editor-language-image-remove-button], [data-editor-row-connection], [data-action^=\"switch-editor-sidebar-tab:\"]",
+      "[data-editor-row-text-style-button], [data-editor-inline-style-button], [data-editor-separator-button], [data-editor-link-button], [data-editor-footnote-button], [data-editor-footnote-display], [data-editor-image-button], [data-editor-image-caption-button], [data-editor-image-upload-close-button], [data-editor-image-url-close-button], [data-editor-image-url-status-button], [data-editor-language-image-remove-button], [data-editor-row-connection], [data-action^=\"switch-editor-sidebar-tab:\"], [data-fluency-split]",
     );
     const imageOpenButton = closestEventTarget(
       event.target,

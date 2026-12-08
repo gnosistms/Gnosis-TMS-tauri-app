@@ -95,7 +95,7 @@ function activeEditorReviewContext(chapterState = state.editorChapter) {
   };
 }
 
-export async function runEditorAiReview(render, reviewMode = "grammar") {
+export async function runEditorAiReview(render, reviewMode = "grammar", fluencyTone = state.editorChapter?.fluencyTone) {
   if (state.offline?.isEnabled === true) {
     showNoticeBadge("This operation is not supported in offline mode", render);
     return;
@@ -196,6 +196,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar") {
           providerId,
           modelId,
           reviewMode: reviewRequest.reviewMode,
+          fluencyTone,
           sourceLanguageCode: context.sourceLanguageCode,
           targetLanguageCode: context.languageCode,
           targetLanguageHistory,

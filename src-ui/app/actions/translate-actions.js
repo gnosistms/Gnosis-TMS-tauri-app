@@ -145,6 +145,12 @@ import {
   removeTargetLanguageManagerLanguage,
 } from "../translate-flow.js";
 
+function diffPartFromEvent(event) {
+  const button = event?.target?.closest?.("[data-ai-review-diff-part]");
+  const snapshot = button?.closest("[data-ai-review-diff]")?.dataset.aiReviewDiff;
+  return snapshot ? { ...JSON.parse(snapshot), index: Number(button.dataset.aiReviewDiffPart) } : null;
+}
+
 function reviewModeFromEvent(event) {
   const target = typeof Element !== "undefined" && event?.target instanceof Element
     ? event.target
@@ -175,6 +181,7 @@ const SESSION_WRITE_TARGETS = new Map([
   ["apply-editor-ai-review", "selection"],
   ["apply-editor-ai-review-part", "selection"],
   ["apply-editor-assistant-draft", "selection"],
+  ["apply-editor-assistant-draft-part", "selection"],
   ["toggle-editor-reviewed", "control"],
   ["toggle-editor-please-check", "control"],
   ["set-editor-row-text-style", "control"],
@@ -570,14 +577,8 @@ export function createTranslateActions(render) {
     }
 
     if (action === "apply-editor-ai-review-part") {
-      const button = event?.target?.closest?.("[data-ai-review-diff-part]");
-      const snapshot = button?.closest("[data-ai-review-diff]")?.dataset.aiReviewDiff;
-      if (snapshot) {
-        await applyEditorAiReview(render, {
-          ...JSON.parse(snapshot),
-          index: Number(button.dataset.aiReviewDiffPart),
-        });
-      }
+      const part = diffPartFromEvent(event);
+      if (part) await applyEditorAiReview(render, part);
       return true;
     }
 
@@ -1021,6 +1022,13 @@ export function createTranslateActions(render) {
     const assistantDraftId = actionSuffix(action, "apply-editor-assistant-draft:");
     if (assistantDraftId !== null) {
       await applyEditorAssistantDraft(render, assistantDraftId);
+      return true;
+    }
+
+    const assistantPartId = actionSuffix(action, "apply-editor-assistant-draft-part:");
+    if (assistantPartId !== null) {
+      const part = diffPartFromEvent(event);
+      if (part) await applyEditorAssistantDraft(render, assistantPartId, part);
       return true;
     }
 

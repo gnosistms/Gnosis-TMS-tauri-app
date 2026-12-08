@@ -150,6 +150,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
           targetLanguageCode: target.code,
           ...provider,
           reviewMode: kind,
+          fluencyTone: operations.fluencyTone,
           qaHintsByRowId,
           installationId: selectedProjectsTeamInstallationId(),
           sentenceGroupRow: combined,

@@ -90,12 +90,17 @@ export function resolveEditorAiReviewPart(review, request, rowId, fields) {
   if (request.requestKey !== review.requestKey || request.rowId !== rowId
     || request.languageCode !== review.languageCode) return null;
   const field = fields.find(({ kind, marker }) => kind === request.kind && marker === request.marker);
+  const selection = resolveEditorDiffPart(field, request);
+  if (selection && field.kind === "field" && !editorFootnoteMarkerSequencesEqual(field.before, selection.value)) return null;
+  return selection;
+}
+
+export function resolveEditorDiffPart(field, request) {
   // The field may have changed after rendering, for example during a sync.
   if (!field || field.before !== request.before || field.after !== request.after) return null;
   const parts = buildEditorAiReviewDiff(field);
   if (!parts[request.index]?.changed) return null;
   const value = parts.map((part, index) => index === request.index ? part.after : part.before).join("");
-  if (field.kind === "field" && !editorFootnoteMarkerSequencesEqual(field.before, value)) return null;
   if (value === field.before) return null;
   return { field, value };
 }

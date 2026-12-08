@@ -17,16 +17,17 @@ use tauri::AppHandle;
 use crate::ai::types::{
     AiAssistantConcordanceHit, AiAssistantRowContext, AiAssistantRowLanguageText,
     AiAssistantRowWindowEntry, AiAssistantTargetLanguageHistoryEntry, AiAssistantTranscriptEntry,
-    AiAssistantTurnKind, AiAssistantTurnRequest, AiAssistantTurnResponse, AiModelProbeRequest,
-    AiPromptBlock, AiPromptOutputFormat, AiPromptRequest, AiProviderId, AiProviderModel,
-    AiReviewBatchRequest, AiReviewBatchResponse, AiReviewBatchRowInput, AiReviewBatchRowResult,
-    AiReviewFootnote, AiReviewGlossaryTerm, AiReviewQaHint, AiReviewRequest, AiReviewResponse,
-    AiTranslatedGlossaryBatchPreparationRequest, AiTranslatedGlossaryEntry,
-    AiTranslatedGlossaryPreparationRequest, AiTranslatedGlossaryPreparationResponse,
-    AiTranslatedGlossaryTermInput, AiTranslationBatchRequest, AiTranslationBatchResponse,
-    AiTranslationBatchRowInput, AiTranslationBatchRowResult, AiTranslationGlossaryHint,
-    AiTranslationGlossaryTargetVariant, AiTranslationGlossaryTargetVariantObject,
-    AiTranslationNoTranslationHint, AiTranslationRequest, AiTranslationResponse,
+    AiAssistantTurnKind, AiAssistantTurnRequest, AiAssistantTurnResponse, AiFluencyTone,
+    AiModelProbeRequest, AiPromptBlock, AiPromptOutputFormat, AiPromptRequest, AiProviderId,
+    AiProviderModel, AiReviewBatchRequest, AiReviewBatchResponse, AiReviewBatchRowInput,
+    AiReviewBatchRowResult, AiReviewFootnote, AiReviewGlossaryTerm, AiReviewQaHint,
+    AiReviewRequest, AiReviewResponse, AiTranslatedGlossaryBatchPreparationRequest,
+    AiTranslatedGlossaryEntry, AiTranslatedGlossaryPreparationRequest,
+    AiTranslatedGlossaryPreparationResponse, AiTranslatedGlossaryTermInput,
+    AiTranslationBatchRequest, AiTranslationBatchResponse, AiTranslationBatchRowInput,
+    AiTranslationBatchRowResult, AiTranslationGlossaryHint, AiTranslationGlossaryTargetVariant,
+    AiTranslationGlossaryTargetVariantObject, AiTranslationNoTranslationHint, AiTranslationRequest,
+    AiTranslationResponse,
 };
 use crate::ai_secret_storage::load_ai_provider_secret;
 use crate::project_import::unescaped_footnote_marker_sequence;
@@ -159,6 +160,7 @@ fn review_footnote_marker_guidance() -> &'static str {
 fn fluency_review_prompt(
     language: &str,
     language_code: &str,
+    tone: AiFluencyTone,
     glossary_hints: &[AiTranslationGlossaryHint],
     glossary_terms: &[AiReviewGlossaryTerm],
     passages: &str,
@@ -169,16 +171,29 @@ fn fluency_review_prompt(
         .map(str::trim)
         .find(|value| !value.is_empty())
         .unwrap_or("the target language");
-    let instructions = format!(
-        "Edit the current translation for fluency in {target}. Look for awkward phrasing, stiff word order, and expressions that sound overly literal. Make a change only where it clearly helps the translation read more naturally.\n\n\
-         Use the source to verify that each revision expresses the same idea with the same nuance and emphasis. Preserve the author’s tone, level of formality, and established terminology. Keep formatting, links, and footnote markers intact.\n\n\
-         Return the complete revised text for each passage you edit. If no edit would clearly improve fluency, return an empty suggestion."
-    );
-    let mut sections = vec![
-        instructions,
+    let mut sections = vec![format!(
+        "Edit the current translation for fluency in {target}. Look for awkward phrasing, stiff word order, and expressions that sound overly literal."
+    )];
+    let guidance = match tone {
+        AiFluencyTone::Standard => None,
+        AiFluencyTone::Direct => Some("Use clear, simple, direct, modern language to communicate without unnecessary complications or formalities."),
+        AiFluencyTone::Conversational => Some("Translate in the style of an informal conversation between two friends. Be simple and clear. If the source text contains humor, slang, or colloquialisms, preserve that tone in the translation."),
+        AiFluencyTone::Formal => Some("Use a formal, traditional tone, from an older time but don't exaggerate the complexity beyond what's found in the source language."),
+        AiFluencyTone::Poetic => Some("Translate in a poetic or literary style. If the source uses archaic language, use an equivalently older style in the translation."),
+    };
+    let decision_rule = if let Some(guidance) = guidance {
+        sections.push(guidance.to_string());
+        "Make a change only where it clearly improves fluency or fits the requested tone better. If no edit would do either, return an empty suggestion."
+    } else {
+        "Make a change only where it clearly helps the translation read more naturally. If no edit would clearly improve fluency, return an empty suggestion."
+    };
+    sections.extend([
+        decision_rule.to_string(),
+        "Use the source to verify that each revision expresses the same idea with the same nuance and emphasis. Preserve established terminology. Keep formatting, links, and footnote markers intact.".to_string(),
+        "Return the complete revised text for each passage you edit.".to_string(),
         "Review only existing target text. Return a revised body in suggestedText, revised footnotes in suggestedFootnotes, and a revised caption in suggestedImageCaption. For each section you leave as written, return an empty string or an empty footnote list. Set reviewed to true when a row has no suggestions and false when it has any revision.".to_string(),
         review_footnote_marker_guidance().to_string(),
-    ];
+    ]);
     let glossary_info = format_translation_glossary_hints(glossary_hints);
     if !glossary_info.is_empty() || !glossary_terms.is_empty() {
         sections.push("Use the glossary entries and their notes as terminology guidance for the matching passages. Keep applicable approved terms and variants already used in the translation. When present, <glossary_terms> lists approved wording already in the current translation. Improve the wording around those terms where it helps fluency.".to_string());
@@ -261,6 +276,7 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
                 return fluency_review_prompt(
                     &request.target_language,
                     &request.language_code,
+                    request.fluency_tone,
                     &request.glossary_hints,
                     &request.glossary_terms,
                     &format!(
@@ -850,6 +866,7 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
         return fluency_review_prompt(
             &request.target_language,
             &request.language_code,
+            request.fluency_tone,
             &request.glossary_hints,
             &request.glossary_terms,
             &sections.join("\n\n"),
@@ -3068,7 +3085,7 @@ mod tests {
     use crate::ai::types::{
         AiAssistantConcordanceHit, AiAssistantRowContext, AiAssistantRowLanguageText,
         AiAssistantRowWindowEntry, AiAssistantTargetLanguageHistoryEntry,
-        AiAssistantTranscriptEntry, AiAssistantTurnKind, AiAssistantTurnRequest,
+        AiAssistantTranscriptEntry, AiAssistantTurnKind, AiAssistantTurnRequest, AiFluencyTone,
         AiPromptOutputFormat, AiProviderId, AiReviewBatchRequest, AiReviewBatchRowInput,
         AiReviewFootnote, AiReviewQaHint, AiReviewQaMatch, AiReviewRequest,
         AiTranslatedGlossaryPreparationRequest, AiTranslatedGlossaryTermInput,
@@ -3103,6 +3120,7 @@ mod tests {
             footnotes: vec![],
             image_caption: String::new(),
             review_mode: None,
+            fluency_tone: AiFluencyTone::Standard,
             latest_translation: None,
             source_text: None,
             source_footnotes: vec![],
@@ -4925,6 +4943,7 @@ mod tests {
             provider_id: AiProviderId::OpenAi,
             model_id: "gpt-5.5".to_string(),
             review_mode: Some(mode.to_string()),
+            fluency_tone: AiFluencyTone::Standard,
             source_language_code: "en".to_string(),
             target_language_code: "vi".to_string(),
             language_code: "vi".to_string(),
@@ -5081,7 +5100,7 @@ mod tests {
                 "Edit the current translation for fluency in Vietnamese.",
                 "Make a change only where it clearly helps the translation read more naturally.",
                 "same idea with the same nuance and emphasis",
-                "Preserve the author’s tone, level of formality, and established terminology.",
+                "Preserve established terminology.",
                 "Keep formatting, links, and footnote markers intact.",
                 "If no edit would clearly improve fluency, return an empty suggestion.",
                 "Keep applicable approved terms and variants already used in the translation.",
@@ -5098,6 +5117,35 @@ mod tests {
                 "<latest_image_caption>\nTarget caption.",
             ] {
                 assert!(prompt.contains(expected), "Missing {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn fluency_tones_use_the_requested_guidance_in_single_and_grouped_prompts() {
+        let mut single = review_request();
+        single.review_mode = Some("fluency".into());
+        let mut batch = review_batch_request("fluency", vec![review_batch_row("cue-1")]);
+        batch.sentence_group = true;
+        let standard_single = build_review_prompt(&single);
+        let standard_batch = build_review_batch_prompt(&batch);
+        assert!(!standard_single.contains("tone"));
+        assert!(!standard_batch.contains("tone"));
+
+        for (tone, guidance) in [
+            (AiFluencyTone::Direct, "Use clear, simple, direct, modern language to communicate without unnecessary complications or formalities."),
+            (AiFluencyTone::Conversational, "Translate in the style of an informal conversation between two friends. Be simple and clear. If the source text contains humor, slang, or colloquialisms, preserve that tone in the translation."),
+            (AiFluencyTone::Formal, "Use a formal, traditional tone, from an older time but don't exaggerate the complexity beyond what's found in the source language."),
+            (AiFluencyTone::Poetic, "Translate in a poetic or literary style. If the source uses archaic language, use an equivalently older style in the translation."),
+        ] {
+            single.fluency_tone = tone;
+            batch.fluency_tone = tone;
+            assert!(!standard_single.contains(guidance));
+            assert!(!standard_batch.contains(guidance));
+            for prompt in [build_review_prompt(&single), build_review_batch_prompt(&batch)] {
+                assert!(prompt.contains(guidance));
+                assert!(prompt.contains("fits the requested tone better"));
+                assert!(prompt.contains("same idea with the same nuance and emphasis"));
             }
         }
     }

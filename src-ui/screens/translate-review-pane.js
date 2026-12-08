@@ -1,17 +1,17 @@
 import { resolveVisibleEditorAiReview } from "../app/editor-ai-review-state.js";
-import { buildEditorAiReviewDiff, editorAiReviewFieldChanges } from "../app/editor-ai-review-diff.js";
+import { EDITOR_FLUENCY_TONES, editorFluencyTone } from "../app/editor-ai-review-request.js";
+import { editorAiReviewFieldChanges } from "../app/editor-ai-review-diff.js";
 import { buildEditorLastUpdate } from "../app/editor-review-last-update.js";
 import { buildSrtGroupLastUpdate } from "../app/editor-srt-review-history.js";
 import { renderSrtGroupLastUpdate } from "./translate-srt-review-last-update.js";
 import { serializeEditorFootnotesForLegacy } from "../app/editor-footnotes.js";
-import { rowTextParagraphsHtml } from "../app/editor-footnote-paragraphs.js";
-import { extractInlineMarkupHistoryText } from "../app/editor-inline-markup.js";
 import { srtGroupSnapshot } from "../app/editor-srt-group-ai.js";
 import { pendingSrtGroupEdits } from "../app/editor-srt-group-edit-flow.js";
 import { capitalizeMediaWord, editorFieldMedia, editorMediaNoun } from "../app/editor-media-kind.js";
 import {
   escapeHtml,
   loadingSpinnerKeyAttribute,
+  renderChevronIcon,
   renderInlineStateBox,
   secondaryButton,
   textAction,
@@ -20,6 +20,7 @@ import {
 import {
   renderHistoryContent,
   renderHistoryEntryContent,
+  renderApplicableDiff,
   renderHistoryNote,
 } from "./translate-history-shared.js";
 
@@ -90,12 +91,34 @@ function renderAiReviewModeButton({ label, action, reviewMode, tooltip, tooltipA
   `;
 }
 
+function renderFluencySplitButton(button, selectedTone, disabled) {
+  const tone = editorFluencyTone(selectedTone);
+  const label = `Fluency tone: ${tone.label}`;
+  return `
+    <div class="fluency-split" data-fluency-split>
+      ${button}
+      <button type="button" class="button button--primary button--compact fluency-split__trigger"
+        data-fluency-tone-trigger aria-controls="editor-fluency-tones" aria-expanded="false"
+        aria-label="${escapeHtml(label)}"${tooltipAttributes(label, { align: "end" })}${disabled ? " disabled" : ""}>
+        ${renderChevronIcon("down")}
+      </button>
+      <div id="editor-fluency-tones" class="editor-image-context-menu fluency-split__menu" role="group" aria-label="Fluency tone" hidden>
+        ${EDITOR_FLUENCY_TONES.map((option) => `
+          <button type="button" class="editor-image-context-menu__item fluency-split__option"
+            data-fluency-tone="${option.id}" aria-pressed="${option.id === tone.id}"
+            aria-description="${escapeHtml(option.tooltip)}"${tooltipAttributes(option.tooltip, { align: "end" })}>
+            ${escapeHtml(option.label)}<span aria-hidden="true">${option.id === tone.id ? "✓" : ""}</span>
+          </button>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
 // "Image caption", "Audio caption" or "Video caption".
 function captionLabel(image) {
   return `${capitalizeMediaWord(editorMediaNoun(image ? editorFieldMedia(image) : null))} caption`;
 }
-
-const applyChangeTooltip = tooltipAttributes("Click to apply this part of the changes.");
 
 function renderReviewContent(review, after, before, paragraphs = false) {
   return renderHistoryContent(
@@ -110,22 +133,7 @@ function renderAiReviewFieldDiff(field, review, rowId, { interactive, paragraphs
     return renderReviewContent(review, field.after, field.before, paragraphs);
   }
   const snapshot = { ...field, rowId, requestKey: review.requestKey, languageCode: review.languageCode };
-  const html = buildEditorAiReviewDiff(field).map((part, index) => {
-    const before = extractInlineMarkupHistoryText(part.before);
-    const after = extractInlineMarkupHistoryText(part.after);
-    if (!part.changed) return escapeHtml(after);
-    // Keep a spacing-only edit visible and clickable.
-    const visibleSpacing = (text) => text.replace(/\r\n|[\n\r]/g, "¶").replace(/\t/g, "⇥").replace(/[^¶⇥]/g, "␣");
-    const spacingOnly = !before.trim() && !after.trim();
-    const content = before === after
-      ? `<span class="history-diff__format">${escapeHtml(after || "¶")}</span>`
-      : renderHistoryContent(
-        { plainText: spacingOnly ? visibleSpacing(after) : part.after },
-        { plainText: spacingOnly ? visibleSpacing(before) : part.before },
-      );
-    return `<button type="button" class="history-diff__apply" data-action="apply-editor-ai-review-part" data-ai-review-diff-part="${index}" aria-description="Apply this change"${applyChangeTooltip}>${content}</button>`;
-  }).join("");
-  return `<span data-ai-review-diff="${escapeHtml(JSON.stringify(snapshot))}">${paragraphs ? rowTextParagraphsHtml(html) : html}</span>`;
+  return renderApplicableDiff(snapshot, "apply-editor-ai-review-part", paragraphs);
 }
 
 function renderAiReviewField(field, review, rowId, language, image, options) {
@@ -214,6 +222,14 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   const activeLanguage =
     languages.find((language) => language.code === editorChapter?.activeLanguageCode) ?? null;
   const activeSection = activeRow?.sections?.find((section) => section.code === activeLanguage?.code) ?? null;
+  if (!editorChapter || !activeRow || !activeLanguage || !activeSection) {
+    return `
+      <div class="history-empty">
+        <p>Select a translation to view review tools.</p>
+      </div>
+    `;
+  }
+
   const historyRow = activeRow?.srtGroup?.members.find((row) => row.rowId === editorChapter.activeRowId) ?? activeRow;
   const historySection = historyRow?.sections?.find((section) => section.code === activeLanguage?.code) ?? activeSection;
   // History entries and AI review state carry footnotes in the persisted
@@ -315,8 +331,8 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
     })
     : "";
   const reviewDisabled = readOnly || offlineMode || aiReview.status === "loading" || aiReview.status === "applying";
-  const reviewModeButtons = Object.entries(reviewModes).map(([mode, { label, tooltip, tooltipAlign }]) =>
-    renderAiReviewModeButton({
+  const reviewModeButtons = Object.entries(reviewModes).map(([mode, { label, tooltip, tooltipAlign }]) => {
+    const button = renderAiReviewModeButton({
       label,
       action: `review-editor-text-now:${mode}`,
       reviewMode: mode,
@@ -324,8 +340,11 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       tooltipAlign,
       isLoading: aiReview.status === "loading" && aiReview.reviewMode === mode,
       disabled: reviewDisabled,
-    })
-  ).join("");
+    });
+    return mode === "fluency"
+      ? renderFluencySplitButton(button, editorChapter.fluencyTone, reviewDisabled)
+      : button;
+  }).join("");
   const applyButton = secondaryButton(
     aiReview.status === "applying" ? "Applying..." : "Apply",
     "apply-editor-ai-review",
@@ -346,14 +365,6 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       : "Hide the markings that indicate the differences between the review and the text on the left.",
     tooltipOptions: { align: "start" },
   });
-
-  if (!activeRow || !activeLanguage || !activeSection) {
-    return `
-      <div class="history-empty">
-        <p>Select a translation to view review tools.</p>
-      </div>
-    `;
-  }
 
   return `
     <div class="history-stack">

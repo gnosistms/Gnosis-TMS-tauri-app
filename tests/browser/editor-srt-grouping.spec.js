@@ -458,6 +458,27 @@ for (const blank of [true, false]) test(`group translation preserves cue IDs and
   expect(request.rows.map((row) => row.rowId)).toEqual(["fixture-row-0001", "fixture-row-0002", "fixture-row-0003"]);
 });
 
+test("grouped Assistant draft applies individual edits to their original cues", async ({ page }) => {
+  await mount(page);
+  await page.getByRole("button", { name: "Group fragments", exact: true }).click();
+  await target(page).click();
+  await page.evaluate(() => {
+    window.__srtAiResults = ["one", "two", ""].map((translatedText, index) => ({
+      rowId: `fixture-row-000${index + 1}`, translatedText,
+    }));
+  });
+  await page.evaluate(() => window.__gnosisDebug.runEditorAiTranslate());
+  const changes = page.locator('[data-action^="apply-editor-assistant-draft-part:"]');
+  await expect(changes).toHaveCount(3);
+  await changes.nth(1).click();
+  await expect.poll(() => storedTargets(page)).toEqual(["target1", "two", "target3"]);
+  await changes.last().click();
+  await expect.poll(() => storedTargets(page)).toEqual(["target1", "two", ""]);
+  await changes.last().click();
+  await expect.poll(() => storedTargets(page)).toEqual(["one", "two", ""]);
+  await expect(page.getByRole("button", { name: "Applied", exact: true })).toBeDisabled();
+});
+
 for (const stale of [false, true]) test(`sentence drafts cannot write marker text in Standard view (${stale ? "changed cues" : "retry in grouped view"})`, async ({ page }) => {
   await mount(page);
   await page.getByRole("button", { name: "Group fragments", exact: true }).click();
@@ -610,11 +631,13 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   await target(page).click();
   const fluency = page.getByRole("button", { name: "Fluency", exact: true });
   const apply = page.locator('[data-action="apply-editor-ai-review"]');
+  await page.getByRole("button", { name: "Fluency tone: Standard", exact: true }).click();
+  await page.getByRole("button", { name: "Poetic", exact: true }).click();
   await fluency.click();
   await expect(apply).toBeVisible();
   const request = await page.evaluate(() => window.__srtCalls.find((call) => call.command === "run_ai_review_batch").args.request);
   expect(request).toMatchObject({
-    reviewMode: "fluency", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
+    reviewMode: "fluency", fluencyTone: "poetic", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
     sentenceTargetText: "target1 target2[2][7] target3",
     glossaryHints: [{ sourceTerm: "fragment sentence", targetVariants: [{ text: "target3" }], globalNotes: ["Keep the approved term."] }],
     glossaryTerms: [{ sourceTerm: "fragment sentence", targetTerm: "target3" }],

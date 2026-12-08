@@ -2366,6 +2366,55 @@ test.describe("editor regressions", () => {
     await expect(appliedEditorField).toHaveValue("Ban dich da duoc ap dung.");
   });
 
+  test("Assistant draft saves one clicked change at a time and can apply the rest", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const threadKey = `${rowId}::es::vi`;
+    const original = "Họ đi chậm qua con đường cũ[7].";
+    const suggested = "Họ đi nhanh qua con đường mới[7].";
+    await mountEditorFixture(page, {
+      rowCount: 1,
+      fieldsByRowId: { [rowId]: { es: "Caminaron.", vi: original } },
+      assistant: { threadsByKey: { [threadKey]: {
+        rowId, sourceLanguageCode: "es", targetLanguageCode: "vi",
+        items: [{ id: "draft-edits", type: "draft-translation", draftTranslationText: suggested,
+          draftTranslationFootnotes: [{ marker: 7, text: "Ghi chú mới." }],
+          draftTranslationImageCaption: "Ảnh mới.", details: { replaceExistingCaption: true } }],
+      } } },
+    }, { mockTauri: true });
+    await page.evaluate(async () => {
+      const { state } = await import("/app/state.js");
+      const [row] = state.editorChapter.rows;
+      const footnotes = { vi: [{ marker: 7, text: "Ghi chú cũ." }] };
+      const imageCaptions = { vi: "Ảnh cũ." };
+      state.editorChapter.rows = [{ ...row, footnotes, imageCaptions, persistedFootnotes: footnotes, persistedImageCaptions: imageCaptions }];
+    });
+    await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+    const card = page.locator(".assistant-item").filter({ has: page.getByText("Draft Translation", { exact: true }) });
+    const changes = card.locator("[data-ai-review-diff-part]");
+    const saves = async () => (await readMockTauriState(page)).invocations
+      .filter((call) => call.command === "update_gtms_editor_row_fields" && call.payload.input.operation === "ai-assistant-apply")
+      .map((call) => call.payload.input);
+    await expect(changes).toHaveCount(4);
+    await changes.filter({ hasText: "nhanh" }).click();
+    await expect.poll(saves).toMatchObject([{ fields: { vi: "Họ đi nhanh qua con đường cũ[7]." },
+      footnotes: { vi: "[7] Ghi chú cũ." }, imageCaptions: { vi: "Ảnh cũ." } }]);
+    await expect(changes).toHaveCount(3);
+    await card.getByRole("button", { name: "Hide diff" }).click();
+    await expect(changes).toHaveCount(0);
+    await card.getByRole("button", { name: "Show diff" }).click();
+    const noteChange = card.locator(".assistant-item__draft-section").filter({ hasText: "Footnote [7]" }).getByRole("button");
+    await noteChange.focus();
+    await noteChange.press("Enter");
+    await expect.poll(async () => (await saves()).at(-1)).toMatchObject({ fields: { vi: "Họ đi nhanh qua con đường cũ[7]." },
+      footnotes: { vi: "[7] Ghi chú mới." }, imageCaptions: { vi: "Ảnh cũ." } });
+    await expect(changes).toHaveCount(2);
+    await card.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect.poll(async () => (await saves()).at(-1)).toMatchObject({ fields: { vi: suggested },
+      footnotes: { vi: "[7] Ghi chú mới." }, imageCaptions: { vi: "Ảnh mới." } });
+    await expect(changes).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Applied", exact: true })).toBeDisabled();
+  });
+
   test("assistant rewrites an existing caption and a numbered footnote through Apply", async ({ page }) => {
     const rowId = "fixture-row-0001";
     const body = "Nội dung[2][7].";
@@ -8168,6 +8217,8 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   const review = page.locator('[data-editor-review-section="ai-review"]');
   const modes = review.getByRole("group", { name: "Review modes" });
   const fluency = modes.getByRole("button", { name: "Fluency", exact: true });
+  const toneTrigger = modes.locator("[data-fluency-tone-trigger]");
+  const tones = modes.getByRole("group", { name: "Fluency tone", exact: true });
   const apply = review.getByRole("button", { name: "Apply", exact: true });
   const calls = async (command) => (await readMockTauriState(page)).invocations.filter((entry) => entry.command === command);
   const modeColumns = async () => {
@@ -8176,7 +8227,7 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
       return { row: button.offsetTop, left, right };
     }));
     const bounds = await modes.boundingBox();
-    expect(buttons).toHaveLength(3);
+    expect(buttons).toHaveLength(4);
     expect(new Set(buttons.map(({ row }) => row)).size).toBe(1);
     expect(buttons.at(-1).right).toBeLessThanOrEqual(bounds.x + bounds.width);
     return buttons.map(({ left, right }) => [left, right]);
@@ -8187,10 +8238,37 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   expect(await calls("run_ai_review")).toHaveLength(0);
   await activateMainEditorField(page, rowId, "en");
   await page.evaluate(() => document.fonts.ready);
-  await expect(modes.getByRole("button")).toHaveText(["Full review", "Grammar", "Fluency"]);
+  await expect(modes.getByRole("button")).toHaveText(["Full review", "Grammar", "Fluency", ""]);
+  await expect(toneTrigger).toHaveAttribute("aria-label", "Fluency tone: Standard");
+  await toneTrigger.click();
+  await expect(tones.getByRole("button")).toHaveText(["Standard✓", "Direct", "Conversational", "Formal", "Poetic"]);
+  const poetic = tones.locator('[data-fluency-tone="poetic"]');
+  await poetic.hover();
+  await expect.poll(() => poetic.evaluate((button) => getComputedStyle(button, "::before").content))
+    .toBe('"Literary, poetic or archaic language"');
+  await toneTrigger.click();
+  await toneTrigger.press("Enter");
+  await expect(tones).toBeVisible();
+  const standard = tones.locator('[data-fluency-tone="standard"]');
+  const direct = tones.locator('[data-fluency-tone="direct"]');
+  await expect(standard).toHaveAttribute("aria-pressed", "true");
+  await expect(standard).toBeFocused();
+  await standard.press("Escape");
+  await expect(toneTrigger).toBeFocused();
+  await expect(tones).toBeHidden();
+  await toneTrigger.press("Enter");
+  await standard.press("Tab");
+  await expect(direct).toBeFocused();
+  await expect(direct).toHaveAttribute("data-tooltip", "Simple, clear, direct, modern");
+  await direct.press("Enter");
+  await expect(toneTrigger).toBeFocused();
+  await expect(toneTrigger).toHaveAttribute("aria-label", "Fluency tone: Direct");
+  await expect(tones).toBeHidden();
+  expect(await calls("run_ai_review")).toHaveLength(0);
   const idleColumns = await modeColumns();
   await fluency.click();
   await expect(fluency).toHaveAttribute("aria-busy", "true");
+  await expect(toneTrigger).toBeDisabled();
   expect(await modeColumns()).toEqual(idleColumns);
   await page.evaluate(() => globalThis.__resolveFluencyReview());
   await expect(apply).toBeEnabled();
@@ -8215,7 +8293,7 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await expect(review.locator("[data-ai-review-diff-part]").first()).toBeVisible();
   const [call] = await calls("run_ai_review");
   expect(call.payload.request).toMatchObject({
-    reviewMode: "fluency", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
+    reviewMode: "fluency", fluencyTone: "direct", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
     glossaryHints: [{
       sourceTerm: "Asintió", targetVariants: [{ text: "nod" }, { text: "nodded" }], globalNotes: ["Keep the gesture."],
     }],
@@ -8226,8 +8304,12 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::en`]?.[0]?.plainText).toBe(revision);
   await expect(apply).toHaveCount(0);
 
+  await toneTrigger.click();
+  await expect(direct).toHaveAttribute("aria-pressed", "true");
+  await standard.click();
   await fluency.click();
   await expect(review.getByText("The translation reads naturally.", { exact: true })).toBeVisible();
+  expect((await calls("run_ai_review")).at(-1).payload.request).not.toHaveProperty("fluencyTone");
   await expect(apply).toHaveCount(0);
   await expect(hideDiff.or(showDiff)).toHaveCount(0);
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(1);

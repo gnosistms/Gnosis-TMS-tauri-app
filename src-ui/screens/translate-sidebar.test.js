@@ -792,6 +792,13 @@ test("assistant error appears in chat history with prompt and raw model output d
   assert.match(html, /Prompt sent to the model/);
 });
 
+test("review sidebar shows its empty state before a chapter is available", () => {
+  const html = renderTranslateSidebar(null, [], [], null, null, createAiActionConfigurationState());
+
+  assert.match(html, /Select a translation to view review tools\./);
+  assert.doesNotMatch(html, /data-fluency-tone-trigger/);
+});
+
 test("review sidebar disables review mode buttons while offline", () => {
   const html = renderTranslateSidebar(
     activeEditorChapter({

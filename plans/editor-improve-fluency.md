@@ -15,3 +15,14 @@
 1. Match glossary entries against the source of the body, footnotes, and captions being reviewed. Include the complete source sentence for grouped subtitles and the approved terms already highlighted in the translation.
 2. Pass the matches to both Fluency prompts. Ask the model to keep applicable approved wording and use glossary notes when it makes a fluency edit.
 3. Verify the single-row and grouped requests, prompt output, and a review with no matching terminology.
+
+## Tone selector
+
+1. Add a chevron to the Fluency button. Show the five requested tones with hover and keyboard-focus descriptions, and keep the selected tone in the chapter editor session.
+2. Send the selection only on Fluency checks for rows and grouped subtitles. Standard adds no tone guidance. Apply the requested guidance for the other choices while retaining the review's meaning, glossary, and output requirements.
+3. Verify the selector, request routing, and prompt wording for both entry points.
+
+## Chapter reloads
+
+1. Exercise a same-chapter refresh through the editor loader, including a tone change while the request is in flight.
+2. Keep the latest selection when rebuilding the current chapter. Start a different chapter or team with Standard.
