@@ -47,7 +47,7 @@ fn gray_on_paper(gray: u8, alpha: u8) -> u8 {
 /// carries no image information, and partial coverage is measured on white.
 pub(super) fn lighten<const CHANNELS: usize>(samples: &mut [u8]) {
     let mut histogram = [0; 256];
-    for pixel in samples.chunks_exact(CHANNELS) {
+    for pixel in samples.as_chunks::<CHANNELS>().0 {
         let alpha = pixel.get(1).copied().unwrap_or(255);
         if alpha > 0 {
             histogram[usize::from(gray_on_paper(pixel[0], alpha))] += 1;
@@ -56,7 +56,7 @@ pub(super) fn lighten<const CHANNELS: usize>(samples: &mut [u8]) {
     let Some(curve) = print_curve(&histogram) else {
         return;
     };
-    for pixel in samples.chunks_exact_mut(CHANNELS) {
+    for pixel in samples.as_chunks_mut::<CHANNELS>().0 {
         let alpha = pixel.get(1).copied().unwrap_or(255);
         if alpha == 0 {
             continue;
@@ -114,7 +114,7 @@ mod tests {
         lighten::<1>(&mut opaque);
         lighten::<2>(&mut alpha);
         assert!(opaque[32] > gray_on_paper(32, 240));
-        for (pixel, expected) in alpha.chunks_exact(2).zip(opaque) {
+        for (pixel, expected) in alpha.as_chunks::<2>().0.iter().zip(opaque) {
             assert_eq!(pixel[1], 240);
             assert!(gray_on_paper(pixel[0], pixel[1]).abs_diff(expected) <= 1);
         }
