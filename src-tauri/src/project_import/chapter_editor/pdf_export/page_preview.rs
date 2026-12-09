@@ -171,6 +171,7 @@ fn preview_image_session() -> PdfImageCacheSession {
             target: PdfImageCacheTarget::Book,
         },
         generation: None,
+        grayscale_images: false,
     }
 }
 
@@ -310,6 +311,7 @@ fn book_export_input(
         format: "pdf".into(),
         output_path: String::new(),
         paper_size: paper_size.to_string(),
+        pdf_grayscale_images: false,
         footnote_links_as_plain_text: true,
         pdf_footnote_link_mode: book.pdf_footnote_link_mode,
         omit_custom_html: false,
@@ -924,6 +926,7 @@ mod tests {
                 target: PdfImageCacheTarget::Book,
             },
             generation: None,
+            grayscale_images: false,
         };
         let options = PdfWorkspacePreparationOptions {
             paper_size: "a5",

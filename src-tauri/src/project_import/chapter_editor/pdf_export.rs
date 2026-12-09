@@ -24,6 +24,7 @@ mod font_review;
 mod html_table;
 mod page_preview;
 mod preview_fonts;
+mod print_images;
 mod qr_footnotes;
 mod qr_packing;
 mod qr_shortlinks;
@@ -110,6 +111,7 @@ struct PdfImageCacheSession {
     scope: PdfImageCacheScope,
     // None disables reuse if the optional cache was unavailable at job start.
     generation: Option<u64>,
+    grayscale_images: bool,
 }
 
 #[derive(Clone)]
@@ -158,6 +160,7 @@ impl PdfImagePreparationCache {
         PdfImageCacheSession {
             scope: scope.clone(),
             generation: Some(self.generation),
+            grayscale_images: false,
         }
     }
 
@@ -216,6 +219,7 @@ fn begin_pdf_image_cache(scope: &PdfImageCacheScope) -> PdfImageCacheSession {
         .unwrap_or_else(|| PdfImageCacheSession {
             scope: scope.clone(),
             generation: None,
+            grayscale_images: false,
         })
 }
 
@@ -589,6 +593,7 @@ pub(crate) fn inspect_gtms_chapter_pdf_fonts(
             format: "pdf".to_string(),
             output_path: String::new(),
             paper_size: "us-letter".to_string(),
+            pdf_grayscale_images: false,
             footnote_links_as_plain_text: show_link_urls,
             pdf_footnote_link_mode: Some(mode),
             omit_custom_html,
@@ -742,7 +747,10 @@ pub(crate) fn start_gtms_chapter_pdf_export(
     }
     // Accept the target in request order, before asynchronous loading/font work.
     // Image workers cannot reactivate an older target after a newer request.
-    let image_cache_session = begin_pdf_image_cache(&PdfImageCacheScope::from_input(&input));
+    let image_cache_session = PdfImageCacheSession {
+        grayscale_images: input.pdf_grayscale_images,
+        ..begin_pdf_image_cache(&PdfImageCacheScope::from_input(&input))
+    };
     let task_app = app.clone();
     let task_job_id = job_id.clone();
     tauri::async_runtime::spawn(async move {
@@ -2531,7 +2539,10 @@ fn prepare_typst_images_with_cache(
     let mut pending_images = Vec::new();
     for (key, image, caption) in unique {
         check_cancelled(cancelled)?;
-        let (fingerprint, source_bytes) = pdf_image_fingerprint(&image)?;
+        let (mut fingerprint, source_bytes) = pdf_image_fingerprint(&image)?;
+        if cache_session.grayscale_images {
+            fingerprint.push_str(print_images::CACHE_SUFFIX);
+        }
         let cached = image_cache
             .lock()
             .ok()
@@ -2584,13 +2595,21 @@ fn prepare_typst_images_with_cache(
             (key, resolved)
         },
         |(key, resolved)| {
-            let result = match resolved {
-                Ok(ResolvedPdfImage::Bytes(bytes)) => {
-                    let (bytes, _) = prepare_pdf_image_bytes(bytes, disk_dir.as_deref());
-                    Ok(ResolvedPdfImage::Bytes(bytes))
+            let result = resolved.and_then(|image| match image {
+                ResolvedPdfImage::Bytes(bytes) if cache_session.grayscale_images => {
+                    print_images::prepare(&bytes, disk_dir.as_deref(), |mut args| {
+                        let app = app.ok_or("The PDF image renderer is unavailable.")?;
+                        args.extend(["--font-path".into(), pdf_font_dir(app)?.into_os_string()]);
+                        tauri::async_runtime::block_on(run_typst(app, args, cancelled))?;
+                        Ok(())
+                    })
+                    .map(ResolvedPdfImage::Bytes)
                 }
-                other => other,
-            };
+                ResolvedPdfImage::Bytes(bytes) => Ok(ResolvedPdfImage::Bytes(
+                    prepare_pdf_image_bytes(bytes, disk_dir.as_deref()).0,
+                )),
+                placeholder => Ok(placeholder),
+            });
             if let Ok(mut results) = results.lock() {
                 results.insert(key, result);
             } else {
@@ -4411,6 +4430,7 @@ mod tests {
         let disabled = PdfImageCacheSession {
             scope: chapter,
             generation: None,
+            grayscale_images: false,
         };
         assert!(cache.get(&disabled, "image", "v1").is_none());
         cache.insert(&disabled, "disabled".into(), entry());
@@ -4579,6 +4599,72 @@ mod tests {
         let session_b = cache.begin_export(&chapter_b);
         assert!(cache.get(&session_b, "file:first", "first-v1").is_none());
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn grayscale_pdf_image_preparation_keeps_the_source_and_color_cache() {
+        let workspace = pdf_workspace().unwrap();
+        let _cleanup = WorkspaceCleanup(workspace.clone());
+        let path = workspace.join("source.webp");
+        let original = webp_fixture(40, 30, [60, 30, 10, 160]);
+        fs::write(&path, &original).unwrap();
+        let document = ExportDocument {
+            title: "Chapter".into(),
+            language_code: "en".into(),
+            blocks: vec![ExportBlock::Image {
+                image: ExportImage::Upload {
+                    repo_relative_path: "source.webp".into(),
+                    raw_url: None,
+                    absolute_path: path.clone(),
+                },
+                caption: String::new(),
+            }],
+            book_parts: vec![],
+        };
+        let cache = Mutex::new(PdfImagePreparationCache {
+            disk_dir: Some(workspace.clone()),
+            ..Default::default()
+        });
+        let color = cache
+            .lock()
+            .unwrap()
+            .begin_export(&test_image_cache_scope("chapter"));
+        let grayscale = PdfImageCacheSession {
+            grayscale_images: true,
+            ..color.clone()
+        };
+        let prepare = |session| {
+            let images = prepare_typst_images_with_cache(
+                None,
+                "test",
+                &workspace,
+                &document,
+                session,
+                &AtomicBool::new(false),
+                &cache,
+            )
+            .unwrap();
+            let Some(PreparedTypstImage::File { path, .. }) = images.values().next() else {
+                panic!("Expected a prepared image");
+            };
+            fs::read(workspace.join(path)).unwrap()
+        };
+        let color_bytes = prepare(&color);
+        assert_eq!(typst_image_extension(&color_bytes), Some("jpg"));
+        let grayscale_bytes = prepare(&grayscale);
+        let decoded = image::load_from_memory(&grayscale_bytes).unwrap();
+        assert_eq!(decoded.color(), image::ColorType::La8);
+        let [gray, alpha] = decoded.into_luma_alpha8().get_pixel(0, 0).0;
+        let base_gray = image::load_from_memory(&original)
+            .unwrap()
+            .into_luma8()
+            .get_pixel(0, 0)
+            .0[0];
+        assert_eq!(gray, base_gray, "A single flat shade needs no lift");
+        assert_eq!(alpha, 160);
+        assert_eq!(prepare(&color), color_bytes);
+        assert_eq!(prepare(&grayscale), grayscale_bytes);
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 
     #[test]

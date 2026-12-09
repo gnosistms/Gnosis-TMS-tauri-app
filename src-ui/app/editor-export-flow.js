@@ -449,6 +449,15 @@ export function selectEditorExportPaperSize(render, paperSize) {
   requestBookPagePreview(render);
 }
 
+export function toggleEditorExportPdfGrayscaleImages(checked) {
+  const modal = currentExportModal();
+  if (!modal?.isOpen || modal.selectedOptionId !== "file:pdf" || exportModalIsBusy(modal)) {
+    return;
+  }
+
+  updateEditorExportModal({ pdfGrayscaleImages: checked === true });
+}
+
 export function closeEditorExportOptions(render, operations = {}) {
   cancelBookPagePreview();
   const modal = currentExportModal();
@@ -786,6 +795,7 @@ async function submitEditorFileExport(render, option, operations) {
       outputPath,
       ...(option.format === "pdf"
         ? { paperSize: currentExportModal()?.pdfPaperSize || DEFAULT_PDF_PAPER_SIZE,
+          pdfGrayscaleImages: currentExportModal()?.pdfGrayscaleImages === true,
           pdfFootnoteLinkMode: pdfFootnoteLinkMode(currentExportModal()) }
         : {}),
       footnoteLinksAsPlainText: option.format === "pdf" ? pdfFootnoteLinkMode(currentExportModal()) === "urls"

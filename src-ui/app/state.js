@@ -931,6 +931,7 @@ export function createEditorExportModalState() {
     // is usually intended for electronic export only.
     omitCustomHtml: true,
     pdfPaperSize: DEFAULT_PDF_PAPER_SIZE,
+    pdfGrayscaleImages: false,
     pdfJobId: "",
     pdfStartPending: false,
     pdfStage: "",
