@@ -10,6 +10,7 @@ import {
 import { formatErrorForDisplay } from "./error-display.js";
 import { selectedProjectsTeam } from "./project-context.js";
 import { refreshProjectSearchIndex, updateProjectSearchQuery } from "./project-search-flow.js";
+import { invokeWithSearchProgress } from "./project-search-progress.js";
 import {
   buildProjectReplaceReview,
   buildProjectReplaceRows,
@@ -79,21 +80,29 @@ export async function loadProjectSearchReplacePreview(render) {
     && state.projectsSearch.status === "ready"
     && state.projectsSearch.replace?.enabled;
   const chapters = chaptersForPreview(team, search.results);
-  updateReplace({ status: "loading", rows: [], readErrors: [], error: "" });
+  updateReplace({
+    status: "loading", rows: [], readErrors: [], error: "",
+    progress: { phase: "preview", completed: 0, total: chapters.size },
+  });
   render?.();
 
   try {
-    const result = chapters.size ? await invoke("load_project_replace_rows", { input: {
+    const result = chapters.size ? await invokeWithSearchProgress("load_project_replace_rows", {
       installationId: team.installationId,
       chapters: [...chapters.values()].map(({ projectId, repoName, chapterId, rowIds }) => ({
         projectId, repoName, chapterId, rowIds,
       })),
-    } }) : [];
+    }, (progress) => {
+      if (!isCurrent()) return;
+      updateReplace({ progress });
+      render?.({ scope: "project-search-progress" });
+    }) : [];
     if (!isCurrent()) return;
     if (!Array.isArray(result)) throw new Error("Could not read the matching project rows.");
 
     updateReplace({
       status: "ready",
+      progress: null,
       rows: buildProjectReplaceRows(search, result),
       readErrors: result.filter((chapter) => chapter.error).map((chapter) => ({
         chapter: displayChapter(chapters.get(projectReplaceChapterKey(chapter)) ?? {}),
@@ -102,7 +111,7 @@ export async function loadProjectSearchReplacePreview(render) {
     });
   } catch (error) {
     if (!isCurrent()) return;
-    updateReplace({ status: "error", error: formatErrorForDisplay(error?.message ?? String(error)) });
+    updateReplace({ status: "error", progress: null, error: formatErrorForDisplay(error?.message ?? String(error)) });
   }
   render?.();
 }
@@ -114,8 +123,8 @@ export function toggleProjectSearchReplace(render, enabled) {
   const { replaceQuery, languageCode } = state.projectsSearch.replace ?? createProjectSearchReplaceState();
   previewVersion += 1;
   updateReplace({ ...createProjectSearchReplaceState(), enabled, replaceQuery, languageCode });
-  if (enabled && state.projectsSearch.status === "ready") {
-    void loadProjectSearchReplacePreview(render);
+  if (state.projectsSearch.query.trim()) {
+    updateProjectSearchQuery(render, state.projectsSearch.query);
   } else {
     render?.();
   }
@@ -132,7 +141,8 @@ export function updateProjectReplaceLanguage(render, languageCode) {
   const replace = state.projectsSearch.replace;
   if (!replace?.enabled || replace.review || replace.languageCode === languageCode) return;
   updateReplace({ languageCode, selectedKeys: new Set(), outcome: null });
-  render?.();
+  if (state.projectsSearch.query.trim()) updateProjectSearchQuery(render, state.projectsSearch.query);
+  else render?.();
 }
 
 export function selectProjectReplaceRows(render, scope, key, selected) {
@@ -201,6 +211,7 @@ async function saveChapterReplacements(team, chapter, query) {
         rows: chapter.updates,
         commitMessage: buildEditorReplaceCommitMessage(query, rowIds.length),
         operation: "editor-replace",
+        summaryOnly: true,
       } });
       if (result?.conflicts?.length) {
         throw new Error("This chapter changed before saving. Review its updated matches and try again.");
@@ -244,19 +255,15 @@ export async function confirmProjectReplaceReview(render) {
   }
 
   const finishedSearch = state.projectsSearch.replace?.review === saving ? state.projectsSearch : null;
-  const finishedPreviewVersion = previewVersion;
   if (finishedSearch) {
     updateReplace({ review: null, selectedKeys: new Set(), rows: [], status: "loading", outcome });
-    render?.();
   }
-  if (outcome.updatedRows > 0) {
-    await refreshProjectSearchIndex(render, team.id).catch(() => {});
-  }
-  if (finishedSearch && state.selectedTeamId === team.id
-    && previewVersion === finishedPreviewVersion
-    && state.projectsSearch.requestId === finishedSearch.requestId
-    && state.projectsSearch.results === finishedSearch.results
-    && state.projectsSearch.replace?.enabled) {
+  const refresh = outcome.updatedRows > 0
+    ? refreshProjectSearchIndex(render, team.id, { afterWrite: true }).catch(() => {})
+    : null;
+  if (finishedSearch && state.selectedTeamId === team.id && state.projectsSearch.replace?.enabled) {
+    // The new search observes the refresh and can show its progress immediately.
     updateProjectSearchQuery(render, state.projectsSearch.query, { preserveReplaceOutcome: true });
   }
+  await refresh;
 }

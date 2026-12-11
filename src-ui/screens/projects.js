@@ -13,6 +13,7 @@ import {
 } from "../lib/ui.js";
 import { formatErrorForDisplay } from "../app/error-display.js";
 import { buildProjectSearchSnippetMarkup } from "../app/project-search-highlighting.js";
+import { renderProjectSearchProgress } from "./project-search-progress.js";
 import {
   projectReplaceChapterKey,
   projectReplaceRowKey,
@@ -180,7 +181,7 @@ function renderProjectSearchResults(state, replace) {
   const matchCount = replace
     ? visibleResults.reduce((sum, row) => sum + row.excerpts.reduce((count, excerpt) => count + excerpt.matches.length, 0), 0)
     : 0;
-  let countLabel = projectsSearchResultCountLabel(search);
+  let countLabel = search.status === "ready" ? projectsSearchResultCountLabel(search) : "";
   if (replace) {
     countLabel = replace.status === "ready"
       ? `${matchCount} ${matchCount === 1 ? "match" : "matches"} in ${visibleResults.length} ${visibleResults.length === 1 ? "row" : "rows"}${search.totalCapped ? " shown" : ""}`
@@ -198,14 +199,7 @@ function renderProjectSearchResults(state, replace) {
   `;
 
   if (search.status === "searching") {
-    return (
-      header +
-      renderStateCard({
-        eyebrow: "SEARCHING",
-        title: "Searching projects...",
-        subtitle: "",
-      })
-    );
+    return header + renderProjectSearchProgress(search.progress);
   }
 
   if (search.status === "error") {
@@ -236,12 +230,14 @@ function renderProjectSearchResults(state, replace) {
   }
 
   if (replace && replace.status !== "ready") {
-    const failed = replace.status === "error";
+    if (replace.status !== "error") {
+      return header + renderProjectSearchProgress(replace.progress ?? { phase: "preview" });
+    }
     return header + renderStateCard({
-      title: failed ? "Could not prepare replacements." : "Preparing replacements…",
-      subtitle: failed ? replace.error : "",
-      tone: failed ? "error" : "",
-    }) + (failed ? secondaryButton("Try again", "retry-project-replace-preview") : "");
+      title: "Could not prepare replacements.",
+      subtitle: replace.error,
+      tone: "error",
+    }) + secondaryButton("Try again", "retry-project-replace-preview");
   }
 
   if (visibleResults.length === 0) {
@@ -459,22 +455,6 @@ export function renderProjectsScreen(state, options = {}) {
       </div>
     `
     : "";
-  const emptyState = renderStateCard({
-    eyebrow: "NO PROJECTS FOUND",
-    title: "This team doesn't have any projects yet.",
-    subtitle: "Click + New Project to create one.",
-  });
-  const loadingState = renderStateCard({
-    eyebrow: "LOADING PROJECTS",
-    title: "Loading projects...",
-    subtitle: recoveryMessage || "",
-  });
-  const errorState = renderStateCard({
-    eyebrow: "PROJECT LOAD FAILED",
-    title: "Could not load this team's projects.",
-    subtitle: formatErrorForDisplay(discovery.error || "Unknown error."),
-    tone: "error",
-  });
   const shouldShowLoadingState =
     discovery.status === "loading"
     || (
@@ -483,26 +463,36 @@ export function renderProjectsScreen(state, options = {}) {
       && discovery.status !== "error"
     );
 
-  const { items: listItems, context: listRenderContext } = buildProjectsScreenListState(state);
-  const projectsBody =
-    shouldShowLoadingState
-      ? loadingState
-      : discovery.status === "error"
-        ? errorState
-        : state.projects.length === 0
-          ? emptyState
-          : renderProjectsVirtualList(
-              listItems,
-              listRenderContext,
-              options.fullList === true ? null : resolveProjectsInitialWindowState(state, listItems),
-            );
+  let projectsBody;
+  if (searchModeActive) {
+    projectsBody = renderProjectSearchResults(state, replace);
+  } else if (shouldShowLoadingState) {
+    projectsBody = renderStateCard({
+      eyebrow: "LOADING PROJECTS", title: "Loading projects...", subtitle: recoveryMessage,
+    });
+  } else if (discovery.status === "error") {
+    projectsBody = renderStateCard({
+      eyebrow: "PROJECT LOAD FAILED", title: "Could not load this team's projects.",
+      subtitle: formatErrorForDisplay(discovery.error || "Unknown error."), tone: "error",
+    });
+  } else if (state.projects.length === 0) {
+    projectsBody = renderStateCard({
+      eyebrow: "NO PROJECTS FOUND", title: "This team doesn't have any projects yet.",
+      subtitle: "Click + New Project to create one.",
+    });
+  } else {
+    const { items, context } = buildProjectsScreenListState(state);
+    projectsBody = renderProjectsVirtualList(
+      items, context, options.fullList === true ? null : resolveProjectsInitialWindowState(state, items),
+    );
+  }
 
   const body = `
     <section class="stack">
       ${renderProjectRepoConflictRecovery(state, selectedTeam)}
       ${recoveryMarkup}
       ${glossaryWarningMarkup}
-      ${searchModeActive ? renderProjectSearchResults(state, replace) : projectsBody}
+      ${projectsBody}
       ${searchModeActive ? "" : renderDeletedProjectsSection(state)}
     </section>
   `;

@@ -10689,6 +10689,8 @@ authorization of the copyright holder.
 ### Unicode License v3
 
 Used by:
+- [icu_casemap 2.1.1](https://github.com/unicode-org/icu4x)
+- [icu_casemap_data 2.1.1](https://github.com/unicode-org/icu4x)
 - [icu_collections 2.1.1](https://github.com/unicode-org/icu4x)
 - [icu_locale_core 2.1.1](https://github.com/unicode-org/icu4x)
 - [icu_normalizer 2.1.1](https://github.com/unicode-org/icu4x)

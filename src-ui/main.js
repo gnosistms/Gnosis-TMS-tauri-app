@@ -3,6 +3,7 @@ import { updateBookRedundancyView } from "./screens/project-book-redundancy.js";
 import { renderProjectBookPreview } from "./app/project-book-preview-render.js";
 import { sizeBookDropcaps } from "./app/project-book-dropcap.js";
 import { commitProjectsPageHtml, deferProjectsBackgroundRender, rememberProjectsExportRender } from "./app/projects-background-render.js";
+import { updateProjectSearchProgressCard } from "./screens/project-search-progress.js";
 import {
   beginStoredBrokerSessionInspection,
   prepareStoredBrokerSessionRestore,
@@ -425,6 +426,12 @@ function skipUnchangedProjectsRender(options) {
 }
 
 function render(options = {}) {
+  if (options?.scope === "project-search-progress") {
+    if (state.screen === "projects" && updateProjectSearchProgressCard(app, state.projectsSearch)) {
+      lastProjectsRenderKey = null;
+    }
+    return;
+  }
   // A footnote batch only advances the meter. The next full mount can read
   // its latest value from state if the dialog isn't currently on screen.
   if (options?.scope === "book-redundancy" && options.progressOnly) {

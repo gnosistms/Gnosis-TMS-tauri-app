@@ -94,6 +94,7 @@ function buildRowUpdate(row, replacement) {
   const fields = { ...row.snapshot.fields };
   const footnotes = { ...row.snapshot.footnotes };
   const changedNotes = new Map();
+  const trimmedFootnotes = [];
   let matchCount = 0;
   for (const excerpt of row.excerpts) {
     const changes = changesForExcerpt(excerpt, replacement);
@@ -105,7 +106,14 @@ function buildRowUpdate(row, replacement) {
       if (!changedNotes.has(languageCode)) {
         changedNotes.set(languageCode, normalizeEditorFootnotes(footnotes[languageCode]));
       }
-      changedNotes.get(languageCode)[noteIndex].text = nextText;
+      const note = changedNotes.get(languageCode)[noteIndex];
+      note.text = nextText;
+      if (/^ +$/.test(replacement) && nextText !== nextText.trim()) {
+        trimmedFootnotes.push({
+          rowId: row.rowId, language: excerpt.languageName, marker: note.marker,
+          emptied: nextText.trim().length === 0,
+        });
+      }
     } else {
       fields[languageCode] = nextText;
     }
@@ -115,6 +123,7 @@ function buildRowUpdate(row, replacement) {
   }
   return {
     matchCount,
+    trimmedFootnotes,
     update: {
       rowId: row.rowId,
       fields,
@@ -130,17 +139,18 @@ export function buildProjectReplaceReview(search) {
   const chapters = new Map();
   for (const row of projectReplaceScopedRows(replace)) {
     if (!replace.selectedKeys.has(projectReplaceRowKey(row))) continue;
-    const { matchCount, update } = buildRowUpdate(row, replace.replaceQuery);
+    const { matchCount, update, trimmedFootnotes } = buildRowUpdate(row, replace.replaceQuery);
     if (!matchCount) continue;
 
     const key = projectReplaceChapterKey(row);
     let chapter = chapters.get(key);
     if (!chapter) {
       const { projectId, projectTitle, chapterId, chapterTitle } = row;
-      chapter = { projectId, projectTitle, chapterId, chapterTitle, updates: [], matchCount: 0 };
+      chapter = { projectId, projectTitle, chapterId, chapterTitle, updates: [], matchCount: 0, trimmedFootnotes: [] };
       chapters.set(key, chapter);
     }
     chapter.updates.push(update);
+    chapter.trimmedFootnotes.push(...trimmedFootnotes);
     chapter.matchCount += matchCount;
   }
   return {

@@ -4,9 +4,10 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use tauri::AppHandle;
 
+use super::progress::{SearchPhase, SearchProgress};
 use super::PROJECT_SEARCH_CONTENT_VERSION;
 use crate::storage_paths::installation_data_dir;
 
@@ -93,22 +94,16 @@ pub(super) fn ensure_project_search_schema(connection: &Connection) -> Result<()
          token TEXT NOT NULL,
          PRIMARY KEY (doc_id, token)
        );
-       CREATE INDEX IF NOT EXISTS search_document_tokens_token_idx
-         ON search_document_tokens(token);
        CREATE TABLE IF NOT EXISTS search_document_bigrams (
          doc_id INTEGER NOT NULL,
          bigram TEXT NOT NULL,
          PRIMARY KEY (doc_id, bigram)
        );
-       CREATE INDEX IF NOT EXISTS search_document_bigrams_bigram_idx
-         ON search_document_bigrams(bigram);
        CREATE TABLE IF NOT EXISTS search_document_trigrams (
          doc_id INTEGER NOT NULL,
          trigram TEXT NOT NULL,
          PRIMARY KEY (doc_id, trigram)
        );
-       CREATE INDEX IF NOT EXISTS search_document_trigrams_trigram_idx
-         ON search_document_trigrams(trigram);
        CREATE TABLE IF NOT EXISTS search_metadata (
          key TEXT PRIMARY KEY,
          value TEXT NOT NULL
@@ -149,6 +144,56 @@ pub(super) fn ensure_project_search_schema(connection: &Connection) -> Result<()
                ON search_documents(repo_key, chapter_dir);",
         )
         .map_err(|error| format!("Could not finalize the project search schema: {error}"))?;
+    Ok(())
+}
+
+// These passages need the editor's parser or locale rules even when a fragment
+// of the visible search term is missing from the raw postings.
+pub(super) const LITERAL_EXCEPTIONS: &str = "instr(plain_text, '<') > 0
+    OR snippet_source = 'footnote' OR lower(substr(language_code, 1, 2)) IN ('tr', 'az', 'lt')";
+pub(super) const LITERAL_EXCEPTION_INDEX: &str = "search_documents_literal_exceptions_idx";
+
+pub(super) fn lookup_index_exists(connection: &Connection, name: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+/// Build the lookup indexes in the refresh transaction, after bulk inserts.
+/// Readers can keep using the previous indexes until the upgrade commits.
+pub(super) fn ensure_search_lookup_indexes(
+    transaction: &Transaction<'_>,
+    progress: &mut SearchProgress<'_>,
+) -> Result<(), String> {
+    let mut indexes = Vec::new();
+    for term in ["token", "bigram", "trigram"] {
+        let table = format!("search_document_{term}s");
+        let name = format!("{table}_lookup_idx");
+        let sql = format!(
+            "DROP INDEX IF EXISTS {table}_{term}_idx;
+                           CREATE INDEX {name} ON {table}({term}, doc_id);"
+        );
+        indexes.push((name, sql));
+    }
+    let name = LITERAL_EXCEPTION_INDEX;
+    indexes.push((
+        name.to_string(),
+        format!("CREATE INDEX {name} ON search_documents(doc_id) WHERE {LITERAL_EXCEPTIONS};"),
+    ));
+    for (index, (name, sql)) in indexes.iter().enumerate() {
+        let exists = lookup_index_exists(transaction, name).map_err(|error| {
+            format!("Could not inspect the project search lookup index: {error}")
+        })?;
+        if !exists {
+            progress.report(SearchPhase::Upgrading, index, indexes.len());
+            transaction.execute_batch(sql).map_err(|error| {
+                format!("Could not build the project search lookup index: {error}")
+            })?;
+            progress.report(SearchPhase::Upgrading, index + 1, indexes.len());
+        }
+    }
     Ok(())
 }
 

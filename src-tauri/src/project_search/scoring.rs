@@ -180,6 +180,7 @@ pub(super) fn empty_search_response(
     SearchProjectsResponse {
         results: Vec::new(),
         total: 0,
+        replace_languages: Default::default(),
         strong_total: 0,
         weaker_total: 0,
         index_status: "ready".to_string(),

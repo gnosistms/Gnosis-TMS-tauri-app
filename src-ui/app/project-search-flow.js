@@ -1,6 +1,6 @@
 import { selectedProjectsTeam } from "./project-chapter-flow.js";
 import { loadProjectSearchReplacePreview } from "./project-search-replace-flow.js";
-import { invoke } from "./runtime.js";
+import { invokeWithSearchProgress } from "./project-search-progress.js";
 import { createProjectSearchReplaceState, createProjectsSearchState, state } from "./state.js";
 import {
   applyProjectSearchToEditor,
@@ -13,6 +13,7 @@ const MIN_PROJECT_SEARCH_QUERY_LENGTH = 2;
 let pendingProjectSearchTimeout = null;
 let activeProjectSearchVersion = 0;
 const pendingProjectSearchIndexRefreshes = new Map();
+const indexesWithSavedChanges = new Set();
 
 function clearPendingProjectSearchTimeout() {
   if (pendingProjectSearchTimeout) {
@@ -37,14 +38,10 @@ function projectSearchRequestIsCurrent(selectedTeam, query, searchVersion) {
   );
 }
 
-function invokeProjectSearch(installationId, query, caseSensitive) {
-  return invoke("search_projects", {
-    input: {
-      installationId,
-      query,
-      caseSensitive,
-    },
-  });
+function waitForSearchIndex(refresh, onProgress) {
+  refresh.onProgress = onProgress;
+  onProgress(refresh.progress);
+  return refresh.promise;
 }
 
 async function runProjectSearch(render, query, searchVersion, caseSensitive) {
@@ -59,47 +56,52 @@ async function runProjectSearch(render, query, searchVersion, caseSensitive) {
     return;
   }
 
-  state.projectsSearch = {
-    ...state.projectsSearch,
-    status: "searching",
-    error: "",
+  const isCurrent = () => projectSearchRequestIsCurrent(selectedTeam, query, searchVersion);
+  const onProgress = (progress) => {
+    if (!isCurrent() || state.projectsSearch.status !== "searching") return;
+    state.projectsSearch = { ...state.projectsSearch, progress };
+    render?.({ scope: "project-search-progress" });
   };
-  render();
+  const searchIndex = () => {
+    onProgress(null);
+    const replace = state.projectsSearch.replace;
+    return invokeWithSearchProgress("search_projects", {
+      installationId: selectedTeam.installationId, query, caseSensitive,
+      ...(replace.enabled ? { replaceLanguage: replace.languageCode } : {}),
+    }, onProgress);
+  };
 
   try {
-    const pendingIndexRefresh = pendingProjectSearchIndexRefreshes.get(selectedTeam.installationId);
+    const installationId = selectedTeam.installationId;
+    const pendingIndexRefresh = pendingProjectSearchIndexRefreshes.get(installationId)
+      ?? (indexesWithSavedChanges.has(installationId) && startProjectSearchIndexRefresh(render, selectedTeam));
     if (pendingIndexRefresh) {
       try {
-        await pendingIndexRefresh;
-      } catch {
+        await waitForSearchIndex(pendingIndexRefresh, onProgress);
+      } catch (error) {
+        if (indexesWithSavedChanges.has(installationId)) throw error;
         // Fall back to whatever index is currently available.
       }
-      if (!projectSearchRequestIsCurrent(selectedTeam, query, searchVersion)) {
+      if (!isCurrent()) {
         return;
       }
     }
 
-    let response = await invokeProjectSearch(selectedTeam.installationId, query, caseSensitive);
+    let response = await searchIndex();
 
-    if (!projectSearchRequestIsCurrent(selectedTeam, query, searchVersion)) {
+    if (!isCurrent()) {
       return;
     }
 
     if (response?.indexStatus === "indexing") {
-      state.projectsSearch = {
-        ...state.projectsSearch,
-        status: "searching",
-        indexStatus: "indexing",
-      };
-      render();
-      await refreshProjectSearchIndex(render, selectedTeam.id);
-      if (!projectSearchRequestIsCurrent(selectedTeam, query, searchVersion)) {
+      await waitForSearchIndex(startProjectSearchIndexRefresh(render, selectedTeam), onProgress);
+      if (!isCurrent()) {
         return;
       }
-      response = await invokeProjectSearch(selectedTeam.installationId, query, caseSensitive);
+      response = await searchIndex();
     }
 
-    if (!projectSearchRequestIsCurrent(selectedTeam, query, searchVersion)) {
+    if (!isCurrent()) {
       return;
     }
 
@@ -112,8 +114,10 @@ async function runProjectSearch(render, query, searchVersion, caseSensitive) {
     state.projectsSearch = {
       ...state.projectsSearch,
       status: response?.queryTooShort === true ? "too-short" : "ready",
+      progress: null,
       error: "",
       results: nextResults,
+      replace: { ...state.projectsSearch.replace, languages: response?.replaceLanguages ?? {} },
       total: Number.isFinite(response?.total) ? response.total : nextResults.length,
       strongTotal: Number.isFinite(response?.strongTotal)
         ? response.strongTotal
@@ -141,28 +145,33 @@ async function runProjectSearch(render, query, searchVersion, caseSensitive) {
       });
     }
   } catch (error) {
-    if (searchVersion !== activeProjectSearchVersion) {
+    if (!isCurrent()) {
       return;
     }
 
     state.projectsSearch = {
       ...state.projectsSearch,
       status: "error",
+      progress: null,
       error: error?.message ?? String(error),
     };
     render();
   }
 }
 
-export function refreshProjectSearchIndex(render, teamId = state.selectedTeamId) {
+export function refreshProjectSearchIndex(render, teamId = state.selectedTeamId, { afterWrite = false } = {}) {
   const selectedTeam = state.teams.find((team) => team.id === teamId) ?? null;
   if (!selectedTeam?.installationId) {
     return Promise.resolve(null);
   }
+  if (afterWrite) indexesWithSavedChanges.add(selectedTeam.installationId);
+  return startProjectSearchIndexRefresh(render, selectedTeam, afterWrite).promise;
+}
 
+function startProjectSearchIndexRefresh(render, selectedTeam, afterWrite = false) {
   const installationId = selectedTeam.installationId;
   const pendingRefresh = pendingProjectSearchIndexRefreshes.get(installationId);
-  if (pendingRefresh) {
+  if (pendingRefresh && (!afterWrite || pendingRefresh.queued)) {
     return pendingRefresh;
   }
 
@@ -179,13 +188,21 @@ export function refreshProjectSearchIndex(render, teamId = state.selectedTeamId)
     render?.();
   }
 
-  const refreshPromise = invoke("refresh_project_search_index", {
-    input: {
-      installationId,
-    },
-  })
+  const refresh = { progress: { phase: "indexing" }, onProgress: null, promise: null, queued: !!pendingRefresh };
+  const isLatest = () => pendingProjectSearchIndexRefreshes.get(installationId) === refresh;
+  const run = () => {
+    refresh.queued = false;
+    return invokeWithSearchProgress("refresh_project_search_index", { installationId }, (progress) => {
+      refresh.progress = progress;
+      refresh.onProgress?.(progress);
+    });
+  };
+  // A pass that has already started may have read the old HEAD. All writes
+  // before the queued pass starts can share that one follow-up.
+  refresh.promise = (pendingRefresh ? pendingRefresh.promise.then(run, run) : run())
     .then((response) => {
-      if (selectedProjectsTeam()?.installationId === installationId) {
+      if (isLatest()) indexesWithSavedChanges.delete(installationId);
+      if (isLatest() && selectedProjectsTeam()?.installationId === installationId) {
         state.projectsSearch = {
           ...state.projectsSearch,
           indexStatus: typeof response?.indexStatus === "string" ? response.indexStatus : "ready",
@@ -195,7 +212,7 @@ export function refreshProjectSearchIndex(render, teamId = state.selectedTeamId)
       return response;
     })
     .catch((error) => {
-      if (selectedProjectsTeam()?.installationId === installationId) {
+      if (isLatest() && selectedProjectsTeam()?.installationId === installationId) {
         state.projectsSearch = {
           ...state.projectsSearch,
           indexStatus: hadUsableIndex ? "stale" : "error",
@@ -205,13 +222,13 @@ export function refreshProjectSearchIndex(render, teamId = state.selectedTeamId)
       throw error;
     })
     .finally(() => {
-      if (pendingProjectSearchIndexRefreshes.get(installationId) === refreshPromise) {
+      if (pendingProjectSearchIndexRefreshes.get(installationId) === refresh) {
         pendingProjectSearchIndexRefreshes.delete(installationId);
       }
     });
 
-  pendingProjectSearchIndexRefreshes.set(installationId, refreshPromise);
-  return refreshPromise;
+  pendingProjectSearchIndexRefreshes.set(installationId, refresh);
+  return refresh;
 }
 
 export function updateProjectSearchQuery(render, query, { preserveReplaceOutcome = false } = {}) {
@@ -226,6 +243,7 @@ export function updateProjectSearchQuery(render, query, { preserveReplaceOutcome
     enabled: previousReplace.enabled,
     replaceQuery: previousReplace.replaceQuery,
     languageCode: previousReplace.languageCode,
+    languages: previousReplace.languages,
     outcome: preserveReplaceOutcome ? previousReplace.outcome : null,
   };
   const normalizedQuery = String(query ?? "").trim();

@@ -13,8 +13,9 @@ use tauri::AppHandle;
 use super::PROJECT_SEARCH_CONTENT_VERSION;
 use super::{
     discovery::{discover_project_repos, load_indexed_repo_states, RepoRecord},
+    progress::{SearchPhase, SearchProgress},
     refresh::{plan_repo_refresh, RepoRefreshPlan},
-    schema::mark_project_search_index_refresh_completed,
+    schema::{ensure_search_lookup_indexes, mark_project_search_index_refresh_completed},
     scoring::{
         collect_unique_bigrams, collect_unique_tokens, collect_unique_trigrams,
         normalize_search_text,
@@ -157,18 +158,39 @@ pub(super) struct RowSearchDocument {
     pub(super) plain_text: String,
 }
 
-pub(super) fn refresh_project_index_current(
+pub(super) fn open_refreshed_project_search_db(
     app: &AppHandle,
     installation_id: i64,
-    connection: &mut Connection,
-) -> Result<ProjectSearchIndexRefreshStats, String> {
+    progress: &mut SearchProgress<'_>,
+) -> Result<(Connection, ProjectSearchIndexRefreshStats), String> {
+    let path = super::schema::project_search_db_path(app, installation_id)?;
+    let _guard = lock_index_refresh(&path)?;
+    let mut connection = super::schema::open_project_search_db(&path)?;
+    super::schema::ensure_project_search_schema(&connection)?;
     let repo_root = installation_data_dir(app, installation_id)?.join("projects");
-    refresh_project_index_at_root(&repo_root, connection)
+    let stats = refresh_project_index_at_root(&repo_root, &mut connection, progress)?;
+    Ok((connection, stats))
+}
+
+// Every native writer takes this per-database lock before touching SQLite.
+// Readers stay on WAL snapshots while another process or Research waits for an upgrade.
+fn lock_index_refresh(database: &Path) -> Result<fs::File, String> {
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(database.with_extension("refresh.lock"))
+        .map_err(|error| format!("Could not open the project search refresh lock: {error}"))?;
+    file.lock()
+        .map_err(|error| format!("Could not acquire the project search refresh lock: {error}"))?;
+    Ok(file)
 }
 
 fn refresh_project_index_at_root(
     repo_root: &Path,
     connection: &mut Connection,
+    progress: &mut SearchProgress<'_>,
 ) -> Result<ProjectSearchIndexRefreshStats, String> {
     fs::create_dir_all(repo_root).map_err(|error| {
         format!(
@@ -183,7 +205,8 @@ fn refresh_project_index_at_root(
     let mut transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| format!("Could not start project search refresh: {error}"))?;
-    let stats = refresh_project_index_in_transaction(repo_root, &mut transaction)?;
+    let stats = refresh_project_index_in_transaction(repo_root, &mut transaction, progress)?;
+    ensure_search_lookup_indexes(&transaction, progress)?;
     mark_project_search_index_refresh_completed(&transaction)?;
     transaction
         .commit()
@@ -194,6 +217,7 @@ fn refresh_project_index_at_root(
 fn refresh_project_index_in_transaction(
     repo_root: &Path,
     connection: &mut Transaction<'_>,
+    progress: &mut SearchProgress<'_>,
 ) -> Result<ProjectSearchIndexRefreshStats, String> {
     let repos = discover_project_repos(repo_root)?;
     let indexed_repos = load_indexed_repo_states(connection)?;
@@ -206,7 +230,8 @@ fn refresh_project_index_in_transaction(
         ..ProjectSearchIndexRefreshStats::default()
     };
 
-    for repo in &repos {
+    for (completed, repo) in repos.iter().enumerate() {
+        progress.report(SearchPhase::Indexing, completed, repos.len());
         let indexed_state = indexed_repos.get(&repo.repo_key);
         let metadata_changed = indexed_state
             .map(|state| {
@@ -261,6 +286,7 @@ fn refresh_project_index_in_transaction(
     for repo_key in missing_repo_keys {
         remove_repo_from_index(connection, &repo_key)?;
     }
+    progress.report(SearchPhase::Indexing, repos.len(), repos.len());
 
     Ok(stats)
 }
@@ -692,6 +718,112 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_native_refresh_waits_before_entering_sqlite() {
+        let fixture = SearchFixture::new();
+        let path = fixture.0.join("search.sqlite3");
+        let first = lock_index_refresh(&path).unwrap();
+        let (started, waiting) = mpsc::channel();
+        let (acquired, second) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            started.send(()).unwrap();
+            let _guard = lock_index_refresh(&path).unwrap();
+            acquired.send(()).unwrap();
+        });
+        waiting.recv().unwrap();
+        assert!(matches!(
+            second.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(first);
+        second.recv_timeout(Duration::from_secs(5)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn committed_batch_of_100_rows_is_searchable_after_one_incremental_refresh() {
+        use crate::project_search::{literal::LiteralSearch, query::search_projects_in_connection};
+        use crate::repo_sync_shared::git_output;
+        let fixture = SearchFixture::new();
+        let projects = fixture.0.join("projects");
+        let repo = projects.join("book");
+        let chapter = repo.join("chapters/chapter");
+        let rows = chapter.join("rows");
+        fs::create_dir_all(&rows).unwrap();
+        fs::write(repo.join("project.json"), r#"{"title":"Book"}"#).unwrap();
+        fs::write(
+            chapter.join("chapter.json"),
+            r#"{"chapter_id":"a","title":"Chapter"}"#,
+        )
+        .unwrap();
+        git_output(&repo, &["init", "-b", "main"], None).unwrap();
+        let commit_rows = |text: &str| {
+            for row_id in 1..=100 {
+                let value = serde_json::json!({"row_id": row_id.to_string(), "fields":{"en":{"plain_text":text}}});
+                fs::write(rows.join(format!("{row_id}.json")), value.to_string()).unwrap();
+            }
+            git_output(&repo, &["add", "."], None).unwrap();
+            git_output(
+                &repo,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-m",
+                    text,
+                ],
+                None,
+            )
+            .unwrap();
+        };
+        let hits = |db: &Connection, term: &str| {
+            let literal = LiteralSearch {
+                query: term,
+                case_sensitive: false,
+                replace_language: Some(""),
+            };
+            search_projects_in_connection(
+                db,
+                term,
+                term.len(),
+                Some(literal),
+                &mut SearchProgress::default(),
+            )
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|row| row.row_id)
+            .collect::<HashSet<_>>()
+        };
+        let all_ids = (1..=100).map(|id| id.to_string()).collect::<HashSet<_>>();
+        let mut db = fixture.open();
+        commit_rows("old term");
+        refresh_project_index_at_root(&projects, &mut db, &mut SearchProgress::default()).unwrap();
+        assert_eq!(hits(&db, "old term"), all_ids);
+        commit_rows("new term");
+        assert!(hits(&db, "new term").is_empty());
+        let stats =
+            refresh_project_index_at_root(&projects, &mut db, &mut SearchProgress::default())
+                .unwrap();
+        assert_eq!(stats.full_reindex_count, 0);
+        assert_eq!(stats.dirty_chapter_count, 1);
+        assert_eq!(hits(&db, "new term"), all_ids);
+        assert!(hits(&db, "old term").is_empty());
+        let ordinary =
+            search_projects_in_connection(&db, "new term", 8, None, &mut SearchProgress::default())
+                .unwrap();
+        assert_eq!(
+            ordinary
+                .results
+                .iter()
+                .filter(|row| row.excerpts.iter().any(|excerpt| excerpt.exact_phrase))
+                .count(),
+            100
+        );
+    }
+
+    #[test]
     fn refresh_waits_for_another_writer_beyond_default_timeout_without_blocking_readers() {
         let fixture = SearchFixture::new();
         let mut writer = fixture.open();
@@ -709,7 +841,11 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             started_tx.send(()).unwrap();
-            let result = refresh_project_index_at_root(&projects, &mut refresher);
+            let result = refresh_project_index_at_root(
+                &projects,
+                &mut refresher,
+                &mut SearchProgress::default(),
+            );
             done_tx.send(result.map(|stats| stats.repo_count)).unwrap();
         });
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -754,9 +890,13 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'fixture completion failure'); END;",
             )
             .unwrap();
-        let error = refresh_project_index_at_root(&fixture.0.join("projects"), &mut connection)
-            .err()
-            .unwrap();
+        let error = refresh_project_index_at_root(
+            &fixture.0.join("projects"),
+            &mut connection,
+            &mut SearchProgress::default(),
+        )
+        .err()
+        .unwrap();
         assert!(error.contains("fixture completion failure"));
         let remaining: i64 = connection
             .query_row("SELECT COUNT(*) FROM indexed_repos", [], |row| row.get(0))
@@ -772,7 +912,12 @@ mod tests {
         connection
             .execute_batch("DROP TRIGGER fail_completion")
             .unwrap();
-        refresh_project_index_at_root(&fixture.0.join("projects"), &mut connection).unwrap();
+        refresh_project_index_at_root(
+            &fixture.0.join("projects"),
+            &mut connection,
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -821,7 +966,9 @@ mod tests {
         }
         let damaged = projects.join("first/chapters/a/rows/two.json");
         fs::write(&damaged, "<<<<<<< incomplete").unwrap();
-        let stats = refresh_project_index_at_root(&projects, &mut db).unwrap();
+        let stats =
+            refresh_project_index_at_root(&projects, &mut db, &mut SearchProgress::default())
+                .unwrap();
         assert_eq!(stats.full_reindex_count, 2);
         assert!(project_search_index_requires_refresh(&db).unwrap());
         let count = || -> i64 {
@@ -832,11 +979,19 @@ mod tests {
         };
         assert_eq!(count(), 2);
         write_row(&damaged, "repaired");
-        let stats = refresh_project_index_at_root(&projects, &mut db).unwrap();
+        let stats =
+            refresh_project_index_at_root(&projects, &mut db, &mut SearchProgress::default())
+                .unwrap();
         assert_eq!(stats.full_reindex_count, 1);
         assert!(!project_search_index_requires_refresh(&db).unwrap());
-        let matches =
-            super::super::query::search_projects_in_connection(&db, "repaired", 8, None).unwrap();
+        let matches = super::super::query::search_projects_in_connection(
+            &db,
+            "repaired",
+            8,
+            None,
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
         assert_eq!(matches.results[0].row_id, "repaired");
     }
 

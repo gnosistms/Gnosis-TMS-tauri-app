@@ -13,6 +13,7 @@ use crate::installation_access::{
 use crate::state::ProjectImportBatchCancelStore;
 use tauri::AppHandle;
 
+pub(crate) use chapter_editor::search_footnote_texts;
 pub(crate) use import_sample::save_project_import_sample;
 
 pub(crate) use self::chapter_editor::{

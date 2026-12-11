@@ -1214,6 +1214,14 @@ a {
   border-top: 0;
 }
 
+.project-search-progress {
+  display: block;
+  width: min(100%, 32rem);
+  height: 0.75rem;
+  margin-top: 0.75rem;
+  accent-color: var(--accent);
+}
+
 .project-search-replace-tools,
 .project-search-replace__selection,
 .project-search-replace__actions {

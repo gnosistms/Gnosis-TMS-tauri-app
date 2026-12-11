@@ -11,12 +11,8 @@ function rowCount(count) {
   return `${count} ${count === 1 ? "row" : "rows"}`;
 }
 
-function matchCount(count) {
-  return `${count} ${count === 1 ? "match" : "matches"}`;
-}
-
 function languagesForResults(replace) {
-  const names = new Map();
+  const names = new Map(Object.entries(replace.languages ?? {}));
   for (const row of replace.rows) {
     for (const { languageCode, languageName } of row.excerpts) names.set(languageCode, languageName);
   }
@@ -78,7 +74,7 @@ export function renderProjectReplaceSelection(replace, rows) {
       </label>
       <div class="project-search-replace__actions">
         <span aria-live="polite">${rowCount(selected.length)} selected · ${changes} ${changes === 1 ? "replacement" : "replacements"}</span>
-        ${primaryButton("Review changes", "review-project-replace", { compact: true, disabled: changes === 0 })}
+        ${primaryButton("Replace selected", "review-project-replace", { compact: true, disabled: changes === 0 })}
       </div>
     </div>
   `;
@@ -123,37 +119,53 @@ export function renderProjectReplaceFeedback(replace) {
   `;
 }
 
+function projectReplaceConfirmationMessage({ query, replacement, chapters }) {
+  const count = chapters.reduce((total, chapter) => total + chapter.matchCount, 0);
+  const occurrences = `${count} ${count === 1 ? "occurrence" : "occurrences"} of “${query}”`;
+  if (replacement === "") {
+    return `This will delete ${occurrences}.`;
+  }
+  if (replacement === " ") {
+    return `You are replacing ${occurrences} with a single space character.`;
+  }
+  if (/^ +$/.test(replacement)) {
+    return `You are replacing ${occurrences} with ${replacement.length} space characters. THIS IS LIKELY A MISTAKE. Are you sure you want to replace this word with multiple space characters?`;
+  }
+  return `This will batch replace ${occurrences} with “${replacement}”.`;
+}
+
 export function renderProjectReplaceReviewModal(replace) {
   const review = replace?.review;
   if (!review) return "";
   const saving = review.status === "saving";
-  const rows = review.chapters.reduce((total, chapter) => total + chapter.updates.length, 0);
-  const matches = review.chapters.reduce((total, chapter) => total + chapter.matchCount, 0);
-  const projects = new Set(review.chapters.map(({ projectId }) => projectId)).size;
-  const verb = review.replacement ? "Replace" : "Remove";
-  const language = languagesForResults(replace).find(([code]) => code === review.languageCode)?.[1] ?? "All languages";
+  const trimmedNotes = review.chapters.flatMap((chapter) => (chapter.trimmedFootnotes ?? []).map((note) => ({
+    ...note, chapter: [chapter.projectTitle, chapter.chapterTitle].filter(Boolean).join(" › "),
+  })));
+  const emptied = trimmedNotes.filter((note) => note.emptied).length;
+  const footnoteWarning = trimmedNotes.length
+    ? ` Footnotes trim leading and trailing spaces.${emptied ? ` ${emptied} selected ${emptied === 1 ? "footnote will" : "footnotes will"} be empty.` : ""}`
+    : "";
   return `
     <div class="modal-backdrop">
       <section class="card modal-card modal-card--compact" role="dialog" aria-modal="true"
-        aria-labelledby="project-replace-review-title" data-modal-dialog="project-replace-review" tabindex="-1">
+        aria-labelledby="project-replace-review-title" aria-describedby="project-replace-confirmation-message"
+        data-modal-dialog="project-replace-review" tabindex="-1">
         <div class="card__body modal-card__body">
-          <h2 class="modal__title" id="project-replace-review-title">Review replacements</h2>
-          <p class="project-search-replace__review-text">
-            <del class="project-search-replace__before">${escapeHtml(review.query)}</del>
-            ${review.replacement ? ` → <ins class="project-search-replace__after">${escapeHtml(review.replacement)}</ins>` : ""}
+          <h2 class="modal__title" id="project-replace-review-title">Confirm Replace</h2>
+          <p class="modal__supporting modal__supporting--please-check project-search-replace__review-text"
+            id="project-replace-confirmation-message">
+            ${escapeHtml(projectReplaceConfirmationMessage(review) + footnoteWarning)}
+            This action can not be undone. If you are not sure, cancel and check carefully before continuing.
           </p>
-          <p class="modal__supporting">${escapeHtml(language)} · ${review.caseSensitive ? "Case sensitive" : "Case insensitive"}</p>
-          <p class="modal__supporting">
-            ${verb} ${matchCount(matches)} in ${rowCount(rows)} across ${review.chapters.length}
-            ${review.chapters.length === 1 ? "chapter" : "chapters"} in ${projects} ${projects === 1 ? "project" : "projects"}.
-          </p>
-          <ul class="project-search-replace__issues">
-            ${review.chapters.map((chapter) => `<li>${escapeHtml(chapter.projectTitle)} › ${escapeHtml(chapter.chapterTitle)} · ${rowCount(chapter.updates.length)}</li>`).join("")}
-          </ul>
+          ${trimmedNotes.length ? `<details class="modal__supporting modal__supporting--please-check">
+            <summary>Affected footnotes (${trimmedNotes.length})</summary>
+            <ul class="project-search-replace__issues">${trimmedNotes.map((note) =>
+              `<li>${escapeHtml(note.chapter)} · ${escapeHtml(note.language)} [${note.marker}] · Row ${escapeHtml(note.rowId)} · ${note.emptied ? "Will be empty" : "Edge spaces will be trimmed"}</li>`
+            ).join("")}</ul></details>` : ""}
           <div class="modal__actions">
             ${secondaryButton("Cancel", "cancel-project-replace", { disabled: saving, modalCancel: true, modalDefault: true })}
             ${loadingPrimaryButton({
-              label: `${verb} ${matchCount(matches)}`,
+              label: "Replace selected",
               loadingLabel: "Replacing…",
               action: "confirm-project-replace",
               isLoading: saving,
