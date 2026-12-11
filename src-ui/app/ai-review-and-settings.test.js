@@ -5879,7 +5879,7 @@ test("the local fluency tone survives chapter reloads and team switches for the 
     };
   };
   invokeHandler = loadPayload;
-  assert.equal(loadEditorFluencyTone().id, "standard");
+  assert.equal(loadEditorFluencyTone().id, "direct");
 
   assert.ok(await reloadSelectedChapterEditorData());
   saveEditorFluencyTone("poetic");
@@ -5911,7 +5911,7 @@ test("the local fluency tone survives chapter reloads and team switches for the 
   assert.equal(loadEditorFluencyTone().id, "formal");
 
   setActiveStorageLogin("another-tone-user");
-  assert.equal(loadEditorFluencyTone().id, "standard");
+  assert.equal(loadEditorFluencyTone().id, "direct");
   setActiveStorageLogin("tone-user");
   assert.equal(loadEditorFluencyTone().id, "formal");
 });

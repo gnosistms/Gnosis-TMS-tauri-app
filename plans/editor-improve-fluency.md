@@ -24,7 +24,7 @@
 
 ## Remember the last tone locally
 
-1. Save the selected tone in the existing local app settings under the active login. Use Standard for a new user or an unrecognized value.
+1. Save the selected tone in the existing local app settings under the active login. Use Direct when there is no saved choice or the saved value is unrecognized. Preserve every recognized choice, including Standard.
 2. Read that preference for the menu and capture it when starting a fluency review. Keep it across chapter, project, and team changes.
 3. Test a chapter refresh, a switch to another chapter, and a fresh app session. Verify that choosing Standard replaces a previous choice.
 

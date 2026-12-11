@@ -631,8 +631,8 @@ for (const tone of ["Standard", "Direct", "Conversational", "Formal", "Poetic"])
   await target(page).click();
   const fluency = page.getByRole("button", { name: "Fluency", exact: true });
   const apply = page.locator('[data-action="apply-editor-ai-review"]');
-  if (tone !== "Standard") {
-    await page.getByRole("button", { name: "Fluency tone: Standard", exact: true }).click();
+  if (tone !== "Direct") {
+    await page.getByRole("button", { name: "Fluency tone: Direct", exact: true }).click();
     await page.getByRole("button", { name: tone, exact: true }).click();
   }
   await fluency.click();

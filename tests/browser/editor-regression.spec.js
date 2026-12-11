@@ -8198,7 +8198,7 @@ test("Fluency restores the last locally selected tone on a fresh app launch", as
   }
 
   await openReview();
-  await expect(trigger).toHaveAccessibleName("Fluency tone: Standard");
+  await expect(trigger).toHaveAccessibleName("Fluency tone: Direct");
   for (const tone of ["Poetic", "Standard"]) {
     await trigger.click();
     await page.getByRole("button", { name: tone, exact: true }).click();
@@ -8264,9 +8264,9 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await activateMainEditorField(page, rowId, "en");
   await page.evaluate(() => document.fonts.ready);
   await expect(modes.getByRole("button")).toHaveText(["Full review", "Grammar", "Fluency", ""]);
-  await expect(toneTrigger).toHaveAttribute("aria-label", "Fluency tone: Standard");
+  await expect(toneTrigger).toHaveAttribute("aria-label", "Fluency tone: Direct");
   await toneTrigger.click();
-  await expect(tones.getByRole("button")).toHaveText(["Standard✓", "Direct", "Conversational", "Formal", "Poetic"]);
+  await expect(tones.getByRole("button")).toHaveText(["Standard", "Direct✓", "Conversational", "Formal", "Poetic"]);
   const poetic = tones.locator('[data-fluency-tone="poetic"]');
   await poetic.hover();
   await expect.poll(() => poetic.evaluate((button) => getComputedStyle(button, "::before").content))
@@ -8276,12 +8276,14 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await expect(tones).toBeVisible();
   const standard = tones.locator('[data-fluency-tone="standard"]');
   const direct = tones.locator('[data-fluency-tone="direct"]');
-  await expect(standard).toHaveAttribute("aria-pressed", "true");
-  await expect(standard).toBeFocused();
-  await standard.press("Escape");
+  await expect(direct).toHaveAttribute("aria-pressed", "true");
+  await expect(direct).toBeFocused();
+  await direct.press("Escape");
   await expect(toneTrigger).toBeFocused();
   await expect(tones).toBeHidden();
   await toneTrigger.press("Enter");
+  await direct.press("Shift+Tab");
+  await expect(standard).toBeFocused();
   await standard.press("Tab");
   await expect(direct).toBeFocused();
   await expect(direct).toHaveAttribute("data-tooltip", "Simple, clear, direct, modern");
@@ -8367,8 +8369,7 @@ test("Direct discards the draft if the translator edits during confirmation", as
   }, { mockTauri: true });
   await activateMainEditorField(page, rowId, "en");
   await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
-  await page.getByRole("button", { name: "Fluency tone: Standard", exact: true }).click();
-  await page.getByRole("button", { name: "Direct", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Fluency tone: Direct", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Fluency", exact: true }).click();
   await page.waitForFunction(() => typeof window.__finishDirectReview === "function");
   await page.evaluate(async (id) => {
