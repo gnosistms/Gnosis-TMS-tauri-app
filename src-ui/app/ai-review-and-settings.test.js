@@ -219,7 +219,8 @@ const {
 const {
   buildEditorGlossaryRevisionKey,
 } = await import("./editor-derived-glossary-state.js");
-const { editorFluencyTone, normalizeEditorAiReviewMode } = await import("./editor-ai-review-request.js");
+const { loadEditorFluencyTone, saveEditorFluencyTone } = await import("./editor-fluency-tone.js");
+const { normalizeEditorAiReviewMode } = await import("./editor-ai-review-request.js");
 const { currentEditorAiReviewForSelection, editorAiReviewStorageKey, setEditorAiReview, resolveVisibleEditorAiReview } = await import("./editor-ai-review-state.js");
 const { resolveVisibleEditorAiTranslateAction } = await import("./editor-ai-translate-state.js");
 
@@ -5848,9 +5849,9 @@ test("loadSelectedChapterEditorData applies cached team action preferences witho
   );
 });
 
-test("chapter reloads keep the latest fluency tone within the same chapter and team", async () => {
+test("the local fluency tone survives chapter reloads and team switches for the same login", async () => {
   resetSessionState();
-  installSelectedTeam();
+  installSelectedTeam({ login: "tone-user" });
   state.screen = "translate";
   state.selectedChapterId = "chapter-1";
   const chapters = [{ id: "chapter-1" }, { id: "chapter-2" }];
@@ -5864,12 +5865,12 @@ test("chapter reloads keep the latest fluency tone within the same chapter and t
     };
   };
   invokeHandler = loadPayload;
-  const selectedTone = () => editorFluencyTone(state.editorChapter.fluencyTone).id;
+  assert.equal(loadEditorFluencyTone().id, "standard");
 
   assert.ok(await reloadSelectedChapterEditorData());
-  state.editorChapter = { ...state.editorChapter, fluencyTone: "poetic" };
+  saveEditorFluencyTone("poetic");
   assert.ok(await reloadSelectedChapterEditorData());
-  assert.equal(selectedTone(), "poetic");
+  assert.equal(loadEditorFluencyTone().id, "poetic");
 
   const started = createDeferred();
   const resume = createDeferred();
@@ -5880,20 +5881,25 @@ test("chapter reloads keep the latest fluency tone within the same chapter and t
   };
   const refresh = reloadSelectedChapterEditorData(undefined, { preserveVisibleRows: true });
   await started.promise;
-  state.editorChapter = { ...state.editorChapter, fluencyTone: "direct" };
+  saveEditorFluencyTone("direct");
   resume.resolve();
   assert.ok(await refresh);
-  assert.equal(selectedTone(), "direct");
+  assert.equal(loadEditorFluencyTone().id, "direct");
 
   invokeHandler = loadPayload;
   state.selectedChapterId = "chapter-2";
   assert.ok(await reloadSelectedChapterEditorData());
-  assert.equal(selectedTone(), "standard");
+  assert.equal(loadEditorFluencyTone().id, "direct");
 
-  state.editorChapter = { ...state.editorChapter, fluencyTone: "formal" };
-  installSelectedTeam({ teamId: "team-2", installationId: 43 });
+  saveEditorFluencyTone("formal");
+  installSelectedTeam({ login: "tone-user", teamId: "team-2", installationId: 43 });
   assert.ok(await reloadSelectedChapterEditorData());
-  assert.equal(selectedTone(), "standard");
+  assert.equal(loadEditorFluencyTone().id, "formal");
+
+  setActiveStorageLogin("another-tone-user");
+  assert.equal(loadEditorFluencyTone().id, "standard");
+  setActiveStorageLogin("tone-user");
+  assert.equal(loadEditorFluencyTone().id, "formal");
 });
 
 test("loadSelectedChapterEditorData does not carry preview language from the previously opened chapter", async () => {

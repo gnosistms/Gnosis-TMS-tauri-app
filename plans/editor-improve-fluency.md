@@ -18,11 +18,12 @@
 
 ## Tone selector
 
-1. Add a chevron to the Fluency button. Show the five requested tones with hover and keyboard-focus descriptions, and keep the selected tone in the chapter editor session.
+1. Add a chevron to the Fluency button. Show the five requested tones with hover and keyboard-focus descriptions.
 2. Send the selection only on Fluency checks for rows and grouped subtitles. Standard adds no tone guidance. Apply the requested guidance for the other choices while retaining the review's meaning, glossary, and output requirements.
 3. Verify the selector, request routing, and prompt wording for both entry points.
 
-## Chapter reloads
+## Remember the last tone locally
 
-1. Exercise a same-chapter refresh through the editor loader, including a tone change while the request is in flight.
-2. Keep the latest selection when rebuilding the current chapter. Start a different chapter or team with Standard.
+1. Save the selected tone in the existing local app settings under the active login. Use Standard for a new user or an unrecognized value.
+2. Read that preference for the menu and capture it when starting a fluency review. Keep it across chapter, project, and team changes.
+3. Test a chapter refresh, a switch to another chapter, and a fresh app session. Verify that choosing Standard replaces a previous choice.

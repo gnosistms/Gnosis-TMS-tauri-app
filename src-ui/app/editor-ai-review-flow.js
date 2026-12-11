@@ -39,6 +39,7 @@ import {
 } from "./editor-ai-review-request.js";
 import { loadAssistantTargetLanguageHistory } from "./editor-ai-assistant-flow.js";
 import { loadEditorAiReviewQaHints } from "./editor-ai-qa.js";
+import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
 import { invoke } from "./runtime.js";
 import { state } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
@@ -95,7 +96,7 @@ function activeEditorReviewContext(chapterState = state.editorChapter) {
   };
 }
 
-export async function runEditorAiReview(render, reviewMode = "grammar", fluencyTone = state.editorChapter?.fluencyTone) {
+export async function runEditorAiReview(render, reviewMode = "grammar", fluencyTone = loadEditorFluencyTone().id) {
   if (state.offline?.isEnabled === true) {
     showNoticeBadge("This operation is not supported in offline mode", render);
     return;

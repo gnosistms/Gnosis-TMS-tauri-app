@@ -60,6 +60,7 @@ import {
   runEditorAiReview as runEditorAiReviewFlow,
 } from "./editor-ai-review-flow.js";
 import { applyEditorAiReviewLoaded, currentEditorAiReviewForSelection } from "./editor-ai-review-state.js";
+import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
 import { normalizeEditorRowAiReviewMode } from "./editor-ai-review-request.js";
 import {
   cancelEditorAiReviewAllModal as cancelEditorAiReviewAllModalFlow,
@@ -540,7 +541,7 @@ export function toggleEditorReviewSectionExpanded(sectionKey) {
 }
 
 export async function runEditorAiReview(render, reviewMode) {
-  const fluencyTone = state.editorChapter?.fluencyTone;
+  const fluencyTone = loadEditorFluencyTone().id;
   if (await runSrtGroupAi(render, normalizeEditorRowAiReviewMode(reviewMode), null, {
     flushDirtyEditorRows, updateEditorRowFieldValue, fluencyTone,
   })) return;

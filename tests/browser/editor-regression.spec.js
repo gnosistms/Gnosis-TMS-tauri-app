@@ -709,13 +709,15 @@ async function mountEditorFixture(page, options = {}, setup = {}) {
     await installMockTauri(page);
   }
 
-  await page.addInitScript(() => {
-    try {
-      globalThis.localStorage?.clear();
-    } catch {
-      // Ignore local-storage access restrictions in the browser harness.
-    }
-  });
+  if (!setup.preserveLocalSettings) {
+    await page.addInitScript(() => {
+      try {
+        globalThis.localStorage?.clear();
+      } catch {
+        // Ignore local-storage access restrictions in the browser harness.
+      }
+    });
+  }
 
   await page.goto(setup.path ?? "/", { timeout: EDITOR_FIXTURE_BOOTSTRAP_TIMEOUT_MS });
   await page.waitForFunction(
@@ -8185,6 +8187,27 @@ test("connected row remains selected when soft deletion joins an expanded sectio
   await expect.poll(() => page.evaluate(() => window.__gnosisDebug.readEditorState().activeRowId)).toBe(rowId);
   await page.locator("[data-editor-deleted-group] .section-separator").click();
   await expect.poll(() => page.evaluate(() => window.__gnosisDebug.readEditorState().activeRowId)).toBeNull();
+});
+
+test("Fluency restores the last locally selected tone on a fresh app launch", async ({ page }) => {
+  const review = page.locator('[data-action="switch-editor-sidebar-tab:review"]');
+  const trigger = page.locator("[data-fluency-tone-trigger]");
+  async function openReview() {
+    await mountEditorFixture(page, { rowCount: 1, chapterStatus: "ready" }, { preserveLocalSettings: true });
+    await review.click();
+  }
+
+  await openReview();
+  await expect(trigger).toHaveAccessibleName("Fluency tone: Standard");
+  for (const tone of ["Poetic", "Standard"]) {
+    await trigger.click();
+    await page.getByRole("button", { name: tone, exact: true }).click();
+    await openReview();
+    await expect(trigger).toHaveAccessibleName(`Fluency tone: ${tone}`);
+    await trigger.click();
+    await expect(page.getByRole("button", { name: tone, exact: true })).toHaveAttribute("aria-pressed", "true");
+    await trigger.click();
+  }
 });
 
 test("Fluency keeps review modes on one line and shows Apply above them", async ({ page }) => {
