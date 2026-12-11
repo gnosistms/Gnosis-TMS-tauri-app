@@ -3,6 +3,8 @@ use std::collections::{HashMap, HashSet};
 use tauri::AppHandle;
 
 use super::{
+    literal::{matching_documents, LiteralSearch},
+    progress::{SearchPhase, SearchProgress},
     schema::{
         ensure_project_search_schema, open_project_search_db, project_search_db_path,
         project_search_index_has_documents, project_search_index_requires_refresh,
@@ -37,12 +39,15 @@ pub(super) fn search_projects_sync(
     }
 
     let db_path = project_search_db_path(app, input.installation_id)?;
-    let connection = open_project_search_db(&db_path)?;
-    ensure_project_search_schema(&connection)?;
+    let mut db = open_project_search_db(&db_path)?;
+    ensure_project_search_schema(&db)?;
+    // Candidate selection and excerpt reads must see the same committed row IDs.
+    let connection = db
+        .transaction()
+        .map_err(|error| format!("Could not start project search: {error}"))?;
     let requires_refresh = project_search_index_requires_refresh(&connection)?;
-    let has_documents = project_search_index_has_documents(&connection)?;
     if requires_refresh
-        && !has_documents
+        && !project_search_index_has_documents(&connection)?
         && !super::schema::project_search_index_refresh_completed(&connection)?
     {
         let mut response = empty_search_response(false, false);
@@ -54,7 +59,8 @@ pub(super) fn search_projects_sync(
         &connection,
         &normalized_query,
         query_character_count,
-        input.case_sensitive.then_some(input.query.trim()),
+        LiteralSearch::from_input(&input),
+        &mut SearchProgress::new(app, input.progress_id.as_deref()),
     )?;
     if requires_refresh {
         response.index_status = "stale".to_string();
@@ -66,28 +72,34 @@ pub(super) fn search_projects_in_connection(
     connection: &rusqlite::Connection,
     normalized_query: &str,
     query_character_count: usize,
-    case_sensitive_query: Option<&str>,
+    literal: Option<LiteralSearch<'_>>,
+    progress: &mut SearchProgress<'_>,
 ) -> Result<SearchProjectsResponse, String> {
     let use_bigram_index = query_character_count == MIN_SEARCH_QUERY_LENGTH;
-    let query_tokens = if use_bigram_index {
+    let replace = literal.is_some_and(|search| search.replace_language.is_some());
+    let query_tokens = if use_bigram_index || replace {
         Vec::new()
     } else {
         collect_unique_tokens(normalized_query)
     };
-    let query_ngrams = if use_bigram_index {
+    let query_ngrams = if replace {
+        Vec::new()
+    } else if use_bigram_index {
         collect_unique_bigrams(normalized_query)
     } else {
         collect_unique_trigrams(normalized_query)
     };
     let query_ngram_count = query_ngrams.len();
     let query_token_count = query_tokens.len();
+    let lookups = query_token_count + query_ngram_count;
+    progress.report(SearchPhase::Lookup, 0, lookups);
 
     let mut token_hits_by_doc_id = HashMap::<i64, usize>::new();
     if !query_tokens.is_empty() {
         let mut statement = connection
             .prepare("SELECT doc_id FROM search_document_tokens WHERE token = ?1")
             .map_err(|error| format!("Could not prepare project search token query: {error}"))?;
-        for token in &query_tokens {
+        for (index, token) in query_tokens.iter().enumerate() {
             let rows = statement
                 .query_map([token.as_str()], |row| row.get::<_, i64>(0))
                 .map_err(|error| format!("Could not run project search token query: {error}"))?;
@@ -97,6 +109,7 @@ pub(super) fn search_projects_in_connection(
                 })?;
                 *token_hits_by_doc_id.entry(doc_id).or_insert(0) += 1;
             }
+            progress.report(SearchPhase::Lookup, index + 1, lookups);
         }
     }
 
@@ -115,7 +128,7 @@ pub(super) fn search_projects_in_connection(
                     format!("Could not prepare project search trigram query: {error}")
                 })?
         };
-        for ngram in &query_ngrams {
+        for (index, ngram) in query_ngrams.iter().enumerate() {
             let rows = statement
                 .query_map([ngram.as_str()], |row| row.get::<_, i64>(0))
                 .map_err(|error| {
@@ -135,6 +148,7 @@ pub(super) fn search_projects_in_connection(
                 })?;
                 *ngram_hits_by_doc_id.entry(doc_id).or_insert(0) += 1;
             }
+            progress.report(SearchPhase::Lookup, query_token_count + index + 1, lookups);
         }
     }
 
@@ -146,29 +160,31 @@ pub(super) fn search_projects_in_connection(
         *preliminary_candidates.entry(*doc_id).or_insert(0) += count.saturating_mul(10);
     }
 
-    // Match original text before the row cap so differently cased rows cannot
-    // crowd out valid matches. SQLite instr is literal and case-sensitive.
-    if let Some(query) = case_sensitive_query {
-        let mut statement = connection
-            .prepare("SELECT doc_id FROM search_documents WHERE instr(plain_text, ?1) > 0")
-            .map_err(|error| format!("Could not prepare case-sensitive project search: {error}"))?;
-        let rows = statement
-            .query_map([query], |row| row.get::<_, i64>(0))
-            .map_err(|error| format!("Could not run case-sensitive project search: {error}"))?;
-        let mut matching_candidates = HashMap::new();
-        for row in rows {
-            let doc_id = row.map_err(|error| {
-                format!("Could not decode a case-sensitive project search hit: {error}")
-            })?;
-            matching_candidates.insert(doc_id, *preliminary_candidates.get(&doc_id).unwrap_or(&0));
-        }
-        preliminary_candidates = matching_candidates;
+    let mut visible_excerpts = HashMap::new();
+    let mut replace_languages = std::collections::BTreeMap::new();
+    if let Some(search) = literal {
+        let matched = matching_documents(connection, search, normalized_query, progress)?;
+        preliminary_candidates = matched
+            .document_ids
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    preliminary_candidates.get(&id).copied().unwrap_or_default(),
+                )
+            })
+            .collect();
+        visible_excerpts = matched.visible_excerpts;
+        replace_languages = matched.languages;
     }
 
     if preliminary_candidates.is_empty() {
-        return Ok(empty_search_response(false, false));
+        let mut response = empty_search_response(false, false);
+        response.replace_languages = replace_languages;
+        return Ok(response);
     }
 
+    progress.report(SearchPhase::Ranking, 0, 0);
     let mut candidate_ids = preliminary_candidates.into_iter().collect::<Vec<_>>();
     candidate_ids.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     let (candidate_ids, total_capped) =
@@ -183,8 +199,10 @@ pub(super) fn search_projects_in_connection(
     .map_err(|error| format!("Could not prepare project search document lookup: {error}"))?;
 
     let mut ranked_results = Vec::<ProjectSearchDocumentMatch>::new();
-    for doc_id in candidate_ids {
-        let Some(document) = by_id_statement
+    let candidate_count = candidate_ids.len();
+    for (completed, doc_id) in candidate_ids.into_iter().enumerate() {
+        progress.report(SearchPhase::Ranking, completed, candidate_count);
+        let Some(mut document) = by_id_statement
             .query_row([doc_id], |row| {
                 Ok(IndexedDocument {
                     result_id: row.get(0)?,
@@ -211,6 +229,10 @@ pub(super) fn search_projects_in_connection(
             continue;
         };
 
+        if let Some(visible) = visible_excerpts.remove(&doc_id) {
+            document.search_text = normalize_search_text(&visible);
+            document.plain_text = visible;
+        }
         let candidate = CandidateDocument {
             token_hits: *token_hits_by_doc_id.get(&doc_id).unwrap_or(&0),
             ngram_hits: *ngram_hits_by_doc_id.get(&doc_id).unwrap_or(&0),
@@ -221,12 +243,15 @@ pub(super) fn search_projects_in_connection(
             },
             document,
         };
-        let score = compute_search_score(
+        let mut score = compute_search_score(
             &candidate,
             normalized_query,
             query_token_count,
             query_ngram_count,
         );
+        if literal.is_some() {
+            score.exact_phrase = true;
+        }
         if score.exact_phrase || score.token_coverage > 0.0 || score.ngram_dice > 0.0 {
             let match_band = score.match_band();
             ranked_results.push(ProjectSearchDocumentMatch {
@@ -244,7 +269,9 @@ pub(super) fn search_projects_in_connection(
                 snippet: build_plain_text_snippet(
                     &candidate.document.plain_text,
                     normalized_query,
-                    case_sensitive_query,
+                    literal
+                        .filter(|search| search.case_sensitive)
+                        .map(|search| search.query),
                 ),
                 exact_phrase: score.exact_phrase,
                 score: score_to_number(score),
@@ -253,6 +280,7 @@ pub(super) fn search_projects_in_connection(
         }
     }
 
+    progress.report(SearchPhase::Ranking, candidate_count, candidate_count);
     ranked_results.sort_by(|left, right| {
         right
             .score
@@ -277,6 +305,7 @@ pub(super) fn search_projects_in_connection(
         weaker_total: total.saturating_sub(strong_total),
         index_status: "ready".to_string(),
         total_capped,
+        replace_languages,
         query_too_short: false,
         minimum_query_length: MIN_SEARCH_QUERY_LENGTH,
     })

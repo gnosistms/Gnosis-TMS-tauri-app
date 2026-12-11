@@ -13,8 +13,11 @@ globalThis.document = {
 
 const invokedCommands = [];
 const searchInputs = [];
+const refreshInputs = [];
+const progressListeners = new Set();
 let searchResponses = [];
 let refreshError = null;
+let refreshResponse = null;
 const readySearchResponse = () => ({
   results: [{
     projectId: "project-1",
@@ -36,6 +39,13 @@ const readySearchResponse = () => ({
 });
 globalThis.window = {
   __TAURI__: {
+    event: {
+      async listen(name, handler) {
+        assert.equal(name, "project-search-progress");
+        progressListeners.add(handler);
+        return () => progressListeners.delete(handler);
+      },
+    },
     core: {
       async invoke(command, args) {
         invokedCommands.push(command);
@@ -44,10 +54,11 @@ globalThis.window = {
           return searchResponses.length > 0 ? searchResponses.shift() : readySearchResponse();
         }
         if (command === "refresh_project_search_index") {
+          refreshInputs.push(args.input);
           if (refreshError) {
             throw refreshError;
           }
-          return { indexStatus: "ready" };
+          return refreshResponse ?? { indexStatus: "ready" };
         }
         return null;
       },
@@ -65,6 +76,7 @@ globalThis.window = {
 const {
   openProjectSearchChapter,
   clearProjectSearch,
+  refreshProjectSearchIndex,
   resetProjectSearchState,
   toggleProjectSearchCaseSensitive,
   toggleProjectSearchChapter,
@@ -236,6 +248,51 @@ test("a failed stale-index refresh preserves usable search results", async () =>
     state.projectsSearch = previousSearch;
     state.teams = previousTeams;
     state.selectedTeamId = previousSelectedTeamId;
+  }
+});
+
+test("a search joining an index refresh shows its latest counts and ignores superseded work", async () => {
+  const previous = { teams: state.teams, selectedTeamId: state.selectedTeamId, projectsSearch: state.projectsSearch };
+  const pending = Promise.withResolvers();
+  const render = () => {};
+  const emit = (payload) => progressListeners.forEach((handler) => handler({ payload }));
+  try {
+    state.teams = [{ id: "team", installationId: 42 }];
+    state.selectedTeamId = "team";
+    state.projectsSearch = createProjectsSearchState();
+    refreshResponse = pending.promise;
+    invokedCommands.length = 0;
+    const refresh = refreshProjectSearchIndex(render);
+    await new Promise(setImmediate);
+    const { progressId } = refreshInputs.at(-1);
+    const indexing = { progressId, phase: "indexing", completed: 4, total: 10 };
+    emit(indexing);
+    assert.equal(state.projectsSearch.progress, null);
+
+    updateProjectSearchQuery(render, "first");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.deepEqual(state.projectsSearch.progress, indexing);
+    updateProjectSearchQuery(render, "second");
+    emit({ ...indexing, completed: 5 });
+    assert.equal(state.projectsSearch.progress, null);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(state.projectsSearch.progress.completed, 5);
+    emit({ progressId, phase: "upgrading", completed: 1, total: 3 });
+    assert.equal(state.projectsSearch.progress.phase, "upgrading");
+    pending.resolve({ indexStatus: "ready" });
+    await refresh;
+    await new Promise(setImmediate);
+    emit(indexing);
+    assert.deepEqual(invokedCommands, ["refresh_project_search_index", "search_projects"]);
+    assert.equal(searchInputs.at(-1).query, "second");
+    assert.equal(state.projectsSearch.status, "ready");
+    assert.equal(state.projectsSearch.progress, null);
+    assert.equal(progressListeners.size, 0);
+  } finally {
+    pending.resolve({ indexStatus: "ready" });
+    refreshResponse = null;
+    resetProjectSearchState();
+    Object.assign(state, previous);
   }
 });
 

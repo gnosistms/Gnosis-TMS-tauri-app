@@ -17,8 +17,8 @@ use tauri::AppHandle;
 
 use super::scoring::collect_unique_tokens;
 use super::{
-    ensure_project_search_schema, open_project_search_db, project_search_db_path,
-    refresh_project_index_current,
+    ensure_project_search_schema, open_project_search_db, open_refreshed_project_search_db,
+    progress::SearchProgress, project_search_db_path,
 };
 
 #[derive(Debug, Deserialize)]
@@ -126,12 +126,18 @@ fn research_passages_sync(
     app: &AppHandle,
     input: ResearchPassagesInput,
 ) -> Result<ResearchPassagesResponse, String> {
-    let db_path = project_search_db_path(app, input.installation_id)?;
-    let mut connection = open_project_search_db(&db_path)?;
-    ensure_project_search_schema(&connection)?;
-    if input.refresh_index {
-        refresh_project_index_current(app, input.installation_id, &mut connection)?;
-    }
+    let connection = if input.refresh_index {
+        open_refreshed_project_search_db(
+            app,
+            input.installation_id,
+            &mut SearchProgress::default(),
+        )?
+        .0
+    } else {
+        let db = open_project_search_db(&project_search_db_path(app, input.installation_id)?)?;
+        ensure_project_search_schema(&db)?;
+        db
+    };
     research_passages(&connection, &input)
 }
 
@@ -204,10 +210,11 @@ pub(crate) async fn glossary_research_list_projects(
     input: ResearchProjectsInput,
 ) -> Result<Vec<ResearchProjectOption>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let db_path = project_search_db_path(&app, input.installation_id)?;
-        let mut connection = open_project_search_db(&db_path)?;
-        ensure_project_search_schema(&connection)?;
-        refresh_project_index_current(&app, input.installation_id, &mut connection)?;
+        let (connection, _) = open_refreshed_project_search_db(
+            &app,
+            input.installation_id,
+            &mut SearchProgress::default(),
+        )?;
         research_projects(&connection, &input.language_code)
     })
     .await

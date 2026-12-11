@@ -6,6 +6,8 @@ use tauri::AppHandle;
 
 mod discovery;
 mod indexer;
+mod literal;
+pub(crate) mod progress;
 mod query;
 mod refresh;
 mod research;
@@ -13,7 +15,7 @@ pub(crate) mod research_sample;
 mod schema;
 mod scoring;
 
-use indexer::refresh_project_index_current;
+use indexer::open_refreshed_project_search_db;
 use query::search_projects_sync;
 use schema::{ensure_project_search_schema, open_project_search_db, project_search_db_path};
 #[cfg(test)]
@@ -43,12 +45,16 @@ pub(crate) struct SearchProjectsInput {
     query: String,
     #[serde(default)]
     case_sensitive: bool,
+    // Present only for Replace. An empty code includes all languages.
+    replace_language: Option<String>,
+    progress_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RefreshProjectSearchIndexInput {
     installation_id: i64,
+    progress_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -56,6 +62,8 @@ pub(crate) struct RefreshProjectSearchIndexInput {
 pub(crate) struct SearchProjectsResponse {
     results: Vec<ProjectSearchRowResult>,
     total: usize,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    replace_languages: std::collections::BTreeMap<String, String>,
     strong_total: usize,
     weaker_total: usize,
     index_status: String,
@@ -190,10 +198,9 @@ fn refresh_project_search_index_sync(
     app: &AppHandle,
     input: RefreshProjectSearchIndexInput,
 ) -> Result<RefreshProjectSearchIndexResponse, String> {
-    let db_path = project_search_db_path(app, input.installation_id)?;
-    let mut connection = open_project_search_db(&db_path)?;
-    ensure_project_search_schema(&connection)?;
-    let stats = refresh_project_index_current(app, input.installation_id, &mut connection)?;
+    let mut progress = progress::SearchProgress::new(app, input.progress_id.as_deref());
+    let (connection, stats) =
+        open_refreshed_project_search_db(app, input.installation_id, &mut progress)?;
     Ok(RefreshProjectSearchIndexResponse {
         repo_count: stats.repo_count,
         updated_repo_count: stats.updated_repo_count,
@@ -297,6 +304,8 @@ mod tests {
         ProjectSearchMatchBand, ProjectSearchQualityTier, RepoRefreshPlan, MIN_SEARCH_QUERY_LENGTH,
         PROJECT_SEARCH_CONTENT_VERSION, PROJECT_SEARCH_SNIPPET_CHAR_LIMIT,
     };
+
+    use super::progress::SearchProgress;
 
     const PROJECT_SEARCH_QUALITY_GOLDEN_JSON: &str =
         include_str!("../../../tests/fixtures/project-search-quality/golden.json");
@@ -485,6 +494,14 @@ mod tests {
                 )
                 .unwrap();
         }
+        for bigram in collect_unique_bigrams(&normalized) {
+            connection
+                .execute(
+                    "INSERT INTO search_document_bigrams VALUES (?1, ?2)",
+                    rusqlite::params![id, bigram],
+                )
+                .unwrap();
+        }
         for trigram in trigrams {
             connection
                 .execute(
@@ -503,18 +520,198 @@ mod tests {
             insert_case_search_document(&connection, id, "drukpa");
         }
         insert_case_search_document(&connection, 502, "Drukpa");
-        let insensitive = search_projects_in_connection(&connection, "drukpa", 6, None).unwrap();
+        let insensitive = search_projects_in_connection(
+            &connection,
+            "drukpa",
+            6,
+            None,
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
         assert_eq!(insensitive.total, 500);
         assert!(insensitive.total_capped);
-        let sensitive =
-            search_projects_in_connection(&connection, "drukpa", 6, Some("Drukpa")).unwrap();
+        let sensitive = search_projects_in_connection(
+            &connection,
+            "drukpa",
+            6,
+            Some(super::literal::LiteralSearch::case_sensitive("Drukpa")),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
         assert_eq!(sensitive.total, 1);
         assert_eq!(sensitive.results[0].row_id, "502");
         assert!(!sensitive.total_capped);
         assert_eq!(sensitive.strong_total, 1);
-        let no_match =
-            search_projects_in_connection(&connection, "drukpa", 6, Some("DRUKPA")).unwrap();
+        let no_match = search_projects_in_connection(
+            &connection,
+            "drukpa",
+            6,
+            Some(super::literal::LiteralSearch::case_sensitive("DRUKPA")),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
         assert_eq!(no_match.total, 0);
+    }
+
+    #[test]
+    fn replace_selects_literal_visible_rows_before_the_cap() {
+        use super::literal::LiteralSearch;
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        ensure_project_search_schema(&db).unwrap();
+        for id in 1..=500 {
+            insert_case_search_document(&db, id, "red sand sun");
+        }
+        insert_case_search_document(&db, 501, "RED <em>sun</em>");
+        insert_case_search_document(&db, 502, "red sun");
+        db.execute(
+            "UPDATE search_documents SET snippet_source='image-caption' WHERE doc_id=502",
+            [],
+        )
+        .unwrap();
+        let search = LiteralSearch {
+            query: "red sun",
+            case_sensitive: false,
+            replace_language: Some(""),
+        };
+        let result = search_projects_in_connection(
+            &db,
+            "red sun",
+            7,
+            Some(search),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.results[0].row_id, "501");
+        assert!(!result.total_capped);
+        let tx = db.transaction().unwrap();
+        super::schema::ensure_search_lookup_indexes(&tx, &mut SearchProgress::default()).unwrap();
+        tx.commit().unwrap();
+        let upgraded = search_projects_in_connection(
+            &db,
+            "red sun",
+            7,
+            Some(search),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(upgraded).unwrap(),
+            serde_json::to_value(result).unwrap()
+        );
+        for id in 1..=500 {
+            db.execute("UPDATE search_documents SET plain_text='red sun', search_text='red sun' WHERE doc_id=?1", [id]).unwrap();
+        }
+        db.execute("UPDATE search_documents SET language_code='vi', language_name='Vietnamese' WHERE doc_id=501", []).unwrap();
+        let all = search_projects_in_connection(
+            &db,
+            "red sun",
+            7,
+            Some(search),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
+        assert_eq!(all.total, 500);
+        assert!(all.total_capped);
+        assert_eq!(
+            all.replace_languages.get("vi").map(String::as_str),
+            Some("Vietnamese")
+        );
+        let scoped = LiteralSearch {
+            replace_language: Some("vi"),
+            ..search
+        };
+        let result = search_projects_in_connection(
+            &db,
+            "red sun",
+            7,
+            Some(scoped),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.results[0].row_id, "501");
+    }
+
+    #[test]
+    fn case_sensitive_search_matches_visible_text_in_fields_and_individual_footnotes() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        ensure_project_search_schema(&db).unwrap();
+        for (id, text) in [
+            (1, "Dru<EM>kpa</EM>"),
+            (2, "<a href='https://example.com/Drukpa'>School</a>"),
+            (3, "[1] Other note\n\n[2] Dr<u>uk</u>pa"),
+            (4, "dru<em>kpa</em>"),
+        ] {
+            insert_case_search_document(&db, id, text);
+        }
+        db.execute(
+            "UPDATE search_documents SET snippet_source='footnote' WHERE doc_id=3",
+            [],
+        )
+        .unwrap();
+        let result = search_projects_in_connection(
+            &db,
+            "drukpa",
+            6,
+            Some(super::literal::LiteralSearch::case_sensitive("Drukpa")),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
+        assert_eq!(result.total, 2);
+        for row in result.results {
+            assert!(matches!(row.row_id.as_str(), "1" | "3"));
+            assert_eq!(row.excerpts[0].snippet, "Drukpa");
+        }
+    }
+
+    #[test]
+    fn indexed_literal_candidates_include_new_markup_and_language_specific_matches() {
+        use super::{literal::LiteralSearch, schema::LITERAL_EXCEPTIONS};
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        ensure_project_search_schema(&db).unwrap();
+        insert_case_search_document(&db, 1, "plain");
+        insert_case_search_document(&db, 2, "AB");
+        insert_case_search_document(&db, 3, "KIR");
+        let tx = db.transaction().unwrap();
+        super::schema::ensure_search_lookup_indexes(&tx, &mut SearchProgress::default()).unwrap();
+        tx.commit().unwrap();
+        let plan: String = db.query_row(
+            &format!("EXPLAIN QUERY PLAN SELECT doc_id FROM search_documents WHERE {LITERAL_EXCEPTIONS}"),
+            [], |row| row.get(3)
+        ).unwrap();
+        assert!(
+            plan.contains("search_documents_literal_exceptions_idx"),
+            "{plan}"
+        );
+        let matches = |query: &str| {
+            let response = search_projects_in_connection(
+                &db,
+                &normalize_search_text(query),
+                query.chars().count(),
+                Some(LiteralSearch {
+                    query,
+                    case_sensitive: false,
+                    replace_language: Some(""),
+                }),
+                &mut SearchProgress::default(),
+            )
+            .unwrap();
+            response
+                .results
+                .into_iter()
+                .map(|row| row.row_id)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(matches("ab"), ["2".to_string()].into());
+        db.execute("UPDATE search_documents SET plain_text='A<em>B</em>', search_text='a em b em' WHERE doc_id=1", []).unwrap();
+        db.execute(
+            "UPDATE search_documents SET language_code='tr' WHERE doc_id=3",
+            [],
+        )
+        .unwrap();
+        assert_eq!(matches("ab"), ["1".to_string(), "2".to_string()].into());
+        assert_eq!(matches("kır"), ["3".to_string()].into());
     }
 
     #[test]
@@ -529,8 +726,14 @@ mod tests {
                 [],
             )
             .unwrap();
-        let response =
-            search_projects_in_connection(&connection, "école", 5, Some("École")).unwrap();
+        let response = search_projects_in_connection(
+            &connection,
+            "école",
+            5,
+            Some(super::literal::LiteralSearch::case_sensitive("École")),
+            &mut SearchProgress::default(),
+        )
+        .unwrap();
         assert_eq!(response.total, 1);
         assert_eq!(response.results[0].excerpts.len(), 1);
         assert_eq!(response.results[0].excerpts[0].snippet, "École école");
@@ -643,6 +846,56 @@ mod tests {
 
         assert!(!project_search_index_requires_refresh(&connection).unwrap());
         assert!(!project_search_index_has_documents(&connection).unwrap());
+    }
+
+    #[test]
+    fn upgrade_covers_document_id_lookups_and_preserves_search_results() {
+        use super::schema::ensure_search_lookup_indexes;
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        ensure_project_search_schema(&db).unwrap();
+        let terms = ["token", "bigram", "trigram"];
+        for term in terms {
+            db.execute_batch(&format!("CREATE INDEX search_document_{term}s_{term}_idx ON search_document_{term}s({term})")).unwrap();
+        }
+        insert_case_search_document(&db, 1, "Bản thể");
+        insert_case_search_document(&db, 2, "bản sao");
+        let results = |db: &rusqlite::Connection| {
+            let response = search_projects_in_connection(
+                db,
+                "bản thể",
+                7,
+                None,
+                &mut SearchProgress::default(),
+            )
+            .unwrap();
+            serde_json::to_value(response).unwrap()
+        };
+        let original = results(&db);
+        assert_eq!(original["total"], 2);
+        let tx = db.transaction().unwrap();
+        ensure_search_lookup_indexes(&tx, &mut SearchProgress::default()).unwrap();
+        ensure_search_lookup_indexes(&tx, &mut SearchProgress::default()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(results(&db), original);
+        for term in terms {
+            let table = format!("search_document_{term}s");
+            let plan: String = db
+                .query_row(
+                    &format!("EXPLAIN QUERY PLAN SELECT doc_id FROM {table} WHERE {term} = ?1"),
+                    ["bản"],
+                    |row| row.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains("COVERING INDEX"), "{plan}");
+            let legacy: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                    [format!("{table}_{term}_idx")],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!legacy);
+        }
     }
 
     #[test]
@@ -771,6 +1024,8 @@ mod tests {
             .expect("GNOSIS_PROJECT_SEARCH_CALIBRATION_DB must point to a search index");
         let queries = std::env::var("GNOSIS_PROJECT_SEARCH_CALIBRATION_QUERIES")
             .unwrap_or_else(|_| "Drukpa|cuerpo astral|đức phật".to_string());
+        let replace_language =
+            std::env::var("GNOSIS_PROJECT_SEARCH_CALIBRATION_REPLACE_LANGUAGE").ok();
         let include_details = std::env::var("GNOSIS_PROJECT_SEARCH_CALIBRATION_DETAILS")
             .is_ok_and(|value| value == "1");
         let database_uri = format!(
@@ -796,9 +1051,19 @@ mod tests {
                 &connection,
                 &normalized_query,
                 normalized_query.chars().count(),
-                None,
+                replace_language
+                    .as_deref()
+                    .map(|code| super::literal::LiteralSearch {
+                        query,
+                        case_sensitive: false,
+                        replace_language: Some(code),
+                    }),
+                &mut SearchProgress::default(),
             )
             .unwrap();
+            let elapsed_ms = started_at.elapsed().as_millis();
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(serde_json::to_vec(&response).unwrap());
             let mut band_counts = std::collections::BTreeMap::<String, usize>::new();
             for row in &response.results {
                 *band_counts
@@ -806,8 +1071,7 @@ mod tests {
                     .or_insert(0) += 1;
             }
             eprintln!(
-                "CALIBRATION query={query:?} elapsed_ms={} total={} strong={} weaker={} capped={} bands={band_counts:?}",
-                started_at.elapsed().as_millis(),
+                "CALIBRATION query={query:?} elapsed_ms={elapsed_ms} total={} strong={} weaker={} capped={} bands={band_counts:?} digest={digest:x}",
                 response.total,
                 response.strong_total,
                 response.weaker_total,

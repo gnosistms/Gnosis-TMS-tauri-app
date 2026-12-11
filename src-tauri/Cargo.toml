@@ -1,6 +1,6 @@
 [package]
 name = "gnosis-tms"
-version = "0.8.169"
+version = "0.8.170"
 description = "Gnosis TMS"
 license = "GPL-3.0-only"
 authors = ["you"]
@@ -53,6 +53,8 @@ plist = "1.8"
 tokio = { version = "1", features = ["sync", "time"] }
 ttf-parser = "0.25"
 unicode-normalization = "0.1"
+icu_casemap = "~2.1"
+icu_locale_core = "2"
 unicode-segmentation = "1.12"
 
 [target.'cfg(windows)'.dependencies]

@@ -1,3 +1,4 @@
+import { runEditorAiReviewPasses } from "./editor-ai-review-passes.js";
 import { state } from "./state.js";
 import { invoke } from "./runtime.js";
 import { srtGroupingEnabled, srtGroupForRow, combineSrtRows } from "./editor-srt-grouping.js";
@@ -75,6 +76,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   }
   const combined = combineSrtRows(members, chapter.languages, chapter);
   const captured = srtGroupSnapshot(members);
+  const installationId = selectedProjectsTeamInstallationId();
   const first = members[0].rowId;
   const requestKey = `${first}:${Date.now()}`;
   const edit = beginSrtGroupEdit(first, target.code);
@@ -86,6 +88,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   const reviewRequest = { rowId: first, languageCode: target.code, requestKey, reviewMode: kind,
     sourceText: originalText, sourceFootnote: footnote, sourceImageCaption: caption, group };
   const current = () => state.editorChapter?.chapterId === chapter.chapterId
+    && selectedProjectsTeamInstallationId() === installationId
     && state.editorChapter.srtAiOperation?.requestKey === requestKey
     && srtGroupingEnabled(state.editorChapter)
     && state.editorChapter.selectedSourceLanguageCode === source.code
@@ -118,54 +121,62 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
     }
     const fluency = kind === EDITOR_AI_REVIEW_MODE_FLUENCY;
     const hints = kind === "grammar" || fluency ? null : await groupHints(chapter, combined, source, target, provider);
-    const results = [];
-    let promptText = "";
-    // Bound requests, but validate the entire captured sentence before applying.
-    for (let offset = 0; offset < members.length; offset += 30) {
-      if (!current()) throw new Error("The sentence changed while AI was running. Run the action again.");
-      const rows = members.slice(offset, offset + 30);
-      let request;
-      if (kind === "translate") {
-        request = { ...provider, installationId: selectedProjectsTeamInstallationId(),
-          sourceLanguage: source.name, targetLanguage: target.name,
-          sourceLanguageCode: source.code, targetLanguageCode: target.code,
-          glossaryHints: hints, subtitleCues: true, sentenceGroup: true,
-          sentenceSourceText: combined.fields[source.code],
-          ...buildBatchSourceContext(chapter, rows[0].rowId, rows.at(-1).rowId, source.code, target.code),
-          rows: rows.map((row) => ({ rowId: row.rowId, sourceText: row.fields[source.code] ?? "",
-            sourceFootnote: editorFootnotesPlainText(row.footnotes?.[source.code]),
-            sourceImageCaption: row.imageCaptions?.[source.code] ?? "",
-            targetFootnote: editorFootnotesPlainText(row.footnotes?.[target.code]),
-            targetImageCaption: row.imageCaptions?.[target.code] ?? "" })),
-        };
-      } else {
-        const qaHintsByRowId = fluency ? new Map() : await loadEditorAiReviewQaHints({
-          targetLanguageCode: target.code,
-          rows: rows.map((row) => ({ rowId: row.rowId, text: row.fields[target.code] ?? "", footnote: editorFootnotesPlainText(row.footnotes?.[target.code]), imageCaption: row.imageCaptions?.[target.code] ?? "" })),
-        });
-        request = buildEditorAiReviewBatchRequest({
-          chapterState: chapter,
-          rows,
-          sourceLanguageCode: source.code,
-          targetLanguageCode: target.code,
-          ...provider,
-          reviewMode: kind,
-          fluencyTone: operations.fluencyTone,
-          qaHintsByRowId,
-          installationId: selectedProjectsTeamInstallationId(),
-          sentenceGroupRow: combined,
-        });
-        if (hints) request.glossaryHints = hints;
-        request.subtitleCues = true;
-        request.sentenceGroup = true;
-        request.sentenceSourceText = combined.fields[source.code];
-        request.sentenceTargetText = combined.fields[target.code];
+    const requestPass = async (passMembers) => {
+      const sentence = passMembers === members ? combined : combineSrtRows(passMembers, chapter.languages);
+      const results = [];
+      let promptText = "";
+      // Bound requests, but validate the entire captured sentence before applying.
+      for (let offset = 0; offset < passMembers.length; offset += 30) {
+        if (!current()) throw new Error("The sentence changed while AI was running. Run the action again.");
+        const rows = passMembers.slice(offset, offset + 30);
+        let request;
+        if (kind === "translate") {
+          request = { ...provider, installationId,
+            sourceLanguage: source.name, targetLanguage: target.name,
+            sourceLanguageCode: source.code, targetLanguageCode: target.code,
+            glossaryHints: hints, subtitleCues: true, sentenceGroup: true,
+            sentenceSourceText: sentence.fields[source.code],
+            ...buildBatchSourceContext(chapter, rows[0].rowId, rows.at(-1).rowId, source.code, target.code),
+            rows: rows.map((row) => ({ rowId: row.rowId, sourceText: row.fields[source.code] ?? "",
+              sourceFootnote: editorFootnotesPlainText(row.footnotes?.[source.code]),
+              sourceImageCaption: row.imageCaptions?.[source.code] ?? "",
+              targetFootnote: editorFootnotesPlainText(row.footnotes?.[target.code]),
+              targetImageCaption: row.imageCaptions?.[target.code] ?? "" })),
+          };
+        } else {
+          const qaHintsByRowId = fluency ? new Map() : await loadEditorAiReviewQaHints({
+            targetLanguageCode: target.code,
+            rows: rows.map((row) => ({ rowId: row.rowId, text: row.fields[target.code] ?? "", footnote: editorFootnotesPlainText(row.footnotes?.[target.code]), imageCaption: row.imageCaptions?.[target.code] ?? "" })),
+          });
+          if (!current()) throw new Error("The sentence changed while AI was running. Run the action again.");
+          request = buildEditorAiReviewBatchRequest({
+            chapterState: chapter,
+            rows,
+            sourceLanguageCode: source.code,
+            targetLanguageCode: target.code,
+            ...provider,
+            reviewMode: kind,
+            fluencyTone: operations.fluencyTone,
+            qaHintsByRowId,
+            installationId,
+            sentenceGroupRow: sentence,
+          });
+          if (hints) request.glossaryHints = hints;
+          request.subtitleCues = true;
+          request.sentenceGroup = true;
+          request.sentenceSourceText = combined.fields[source.code];
+          request.sentenceTargetText = sentence.fields[target.code];
+        }
+        const payload = await invoke(kind === "translate" ? "run_ai_translation_batch" : "run_ai_review_batch", { request });
+        if (!validSrtGroupAiResults(rows, payload, kind)) throw new Error("AI did not return every subtitle exactly once. Nothing was applied; retry the group.");
+        results.push(...rows.map((row) => payload.rows.find((result) => result.rowId === row.rowId)));
+        promptText += payload.promptText ?? "";
       }
-      const payload = await invoke(kind === "translate" ? "run_ai_translation_batch" : "run_ai_review_batch", { request });
-      if (!validSrtGroupAiResults(rows, payload, kind)) throw new Error("AI did not return every subtitle exactly once. Nothing was applied; retry the group.");
-      results.push(...rows.map((row) => payload.rows.find((result) => result.rowId === row.rowId)));
-      promptText += payload.promptText ?? "";
-    }
+      return { rows: results, promptText };
+    };
+    const { rows: results, promptText } = kind === "translate"
+      ? await requestPass(members)
+      : await runEditorAiReviewPasses({ rows: members, code: target.code, mode: kind, sentenceGroup: true }, requestPass);
     if (!current()) throw new Error("The sentence changed while AI was running. Nothing was applied.");
     if (kind === "translate") {
       const text = composeSrtGroupText(results.map((result) => result.translatedText ?? ""), edit.markers);

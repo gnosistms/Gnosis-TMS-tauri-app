@@ -219,7 +219,8 @@ const {
 const {
   buildEditorGlossaryRevisionKey,
 } = await import("./editor-derived-glossary-state.js");
-const { editorFluencyTone, normalizeEditorAiReviewMode } = await import("./editor-ai-review-request.js");
+const { loadEditorFluencyTone, saveEditorFluencyTone } = await import("./editor-fluency-tone.js");
+const { normalizeEditorAiReviewMode } = await import("./editor-ai-review-request.js");
 const { currentEditorAiReviewForSelection, editorAiReviewStorageKey, setEditorAiReview, resolveVisibleEditorAiReview } = await import("./editor-ai-review-state.js");
 const { resolveVisibleEditorAiTranslateAction } = await import("./editor-ai-translate-state.js");
 
@@ -437,6 +438,10 @@ test("runEditorAiReview uses the configured provider and model", async () => {
       return "gm-key";
     }
     if (command === "run_ai_review") {
+      if (payload.request.latestTranslation === "Texto revisado") {
+        assert.equal(payload.request.text, "Texto revisado");
+        return { reviewed: true, suggestedText: "" };
+      }
       assert.deepEqual(payload, {
         request: {
           providerId: "gemini",
@@ -525,8 +530,8 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
     terms: [],
   }];
 
-  let matchedInput = null;
-  let reviewRequest = null;
+  const matches = [];
+  const reviews = [];
   invokeHandler = async (command, payload = {}) => {
     if (command === "load_team_ai_settings" || command === "load_team_ai_secrets_metadata") {
       return null;
@@ -535,7 +540,8 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
       return "oa-key";
     }
     if (command === "match_gtms_qa_list_terms") {
-      matchedInput = payload.input;
+      matches.push(payload.input);
+      if (payload.input.rows[0].footnote !== "Footnote 123") return { rows: [{ rowId: "row-1", hints: [] }] };
       return {
         rows: [{
           rowId: "row-1",
@@ -550,7 +556,10 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
       };
     }
     if (command === "run_ai_review") {
-      reviewRequest = payload.request;
+      reviews.push(payload.request);
+      if (payload.request.qaHints.length) {
+        return { reviewed: false, suggestedFootnotes: [{ marker: 1, text: "Footnote one hundred twenty-three" }] };
+      }
       return { suggestedText: "", reviewed: true };
     }
     throw new Error(`Unexpected command: ${command}`);
@@ -558,7 +567,13 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
 
   await runEditorAiReview(() => {}, "grammar");
 
-  assert.ok(matchedInput, JSON.stringify(invokeLog));
+  assert.equal(matches.length, 2);
+  assert.equal(reviews.length, 2);
+  const [matchedInput] = matches;
+  const [reviewRequest] = reviews;
+  assert.equal(matches[1].rows[0].footnote, "Footnote one hundred twenty-three");
+  assert.deepEqual(reviews[1].qaHints, []);
+  assert.deepEqual(rowOneReview().suggestedFootnotes, [{ marker: 1, text: "Footnote one hundred twenty-three" }]);
   assert.equal(matchedInput.qaListId, "qa-vi");
   assert.equal(matchedInput.rows[0].text, "Texto original");
   assert.equal(matchedInput.rows[0].footnote, "Footnote 123");
@@ -5848,9 +5863,9 @@ test("loadSelectedChapterEditorData applies cached team action preferences witho
   );
 });
 
-test("chapter reloads keep the latest fluency tone within the same chapter and team", async () => {
+test("the local fluency tone survives chapter reloads and team switches for the same login", async () => {
   resetSessionState();
-  installSelectedTeam();
+  installSelectedTeam({ login: "tone-user" });
   state.screen = "translate";
   state.selectedChapterId = "chapter-1";
   const chapters = [{ id: "chapter-1" }, { id: "chapter-2" }];
@@ -5864,12 +5879,12 @@ test("chapter reloads keep the latest fluency tone within the same chapter and t
     };
   };
   invokeHandler = loadPayload;
-  const selectedTone = () => editorFluencyTone(state.editorChapter.fluencyTone).id;
+  assert.equal(loadEditorFluencyTone().id, "direct");
 
   assert.ok(await reloadSelectedChapterEditorData());
-  state.editorChapter = { ...state.editorChapter, fluencyTone: "poetic" };
+  saveEditorFluencyTone("poetic");
   assert.ok(await reloadSelectedChapterEditorData());
-  assert.equal(selectedTone(), "poetic");
+  assert.equal(loadEditorFluencyTone().id, "poetic");
 
   const started = createDeferred();
   const resume = createDeferred();
@@ -5880,20 +5895,25 @@ test("chapter reloads keep the latest fluency tone within the same chapter and t
   };
   const refresh = reloadSelectedChapterEditorData(undefined, { preserveVisibleRows: true });
   await started.promise;
-  state.editorChapter = { ...state.editorChapter, fluencyTone: "direct" };
+  saveEditorFluencyTone("direct");
   resume.resolve();
   assert.ok(await refresh);
-  assert.equal(selectedTone(), "direct");
+  assert.equal(loadEditorFluencyTone().id, "direct");
 
   invokeHandler = loadPayload;
   state.selectedChapterId = "chapter-2";
   assert.ok(await reloadSelectedChapterEditorData());
-  assert.equal(selectedTone(), "standard");
+  assert.equal(loadEditorFluencyTone().id, "direct");
 
-  state.editorChapter = { ...state.editorChapter, fluencyTone: "formal" };
-  installSelectedTeam({ teamId: "team-2", installationId: 43 });
+  saveEditorFluencyTone("formal");
+  installSelectedTeam({ login: "tone-user", teamId: "team-2", installationId: 43 });
   assert.ok(await reloadSelectedChapterEditorData());
-  assert.equal(selectedTone(), "standard");
+  assert.equal(loadEditorFluencyTone().id, "formal");
+
+  setActiveStorageLogin("another-tone-user");
+  assert.equal(loadEditorFluencyTone().id, "direct");
+  setActiveStorageLogin("tone-user");
+  assert.equal(loadEditorFluencyTone().id, "formal");
 });
 
 test("loadSelectedChapterEditorData does not carry preview language from the previously opened chapter", async () => {
@@ -6469,6 +6489,11 @@ test("runEditorAiReview loads shared team action preferences before choosing the
       };
     }
     if (command === "run_ai_review") {
+      if (payload.request.latestTranslation === "Texto revisado") {
+        assert.equal(payload.request.providerId, "openai");
+        assert.equal(payload.request.modelId, "gpt-5.4-mini");
+        return { reviewed: true, suggestedText: "" };
+      }
       assert.deepEqual(payload, {
         request: {
           providerId: "openai",

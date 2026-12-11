@@ -606,7 +606,7 @@ test("a new footnote belongs to the fragment containing the cursor", async ({ pa
   })).toBe("target1");
 });
 
-test("Improve fluency applies grouped edits to the suggested cue, numbered footnote, and caption", async ({ page }) => {
+for (const tone of ["Standard", "Direct", "Conversational", "Formal", "Poetic"]) test(`Improve fluency applies grouped edits to the suggested cue, numbered footnote, and caption in ${tone}`, async ({ page }) => {
   await mount(page, 6, 0, {
     glossaryTerms: [{ sourceTerms: ["fragment sentence"], targetTerms: ["target3"], notesToTranslators: "Keep the approved term." }],
   });
@@ -631,16 +631,26 @@ test("Improve fluency applies grouped edits to the suggested cue, numbered footn
   await target(page).click();
   const fluency = page.getByRole("button", { name: "Fluency", exact: true });
   const apply = page.locator('[data-action="apply-editor-ai-review"]');
-  await page.getByRole("button", { name: "Fluency tone: Standard", exact: true }).click();
-  await page.getByRole("button", { name: "Poetic", exact: true }).click();
+  if (tone !== "Direct") {
+    await page.getByRole("button", { name: "Fluency tone: Direct", exact: true }).click();
+    await page.getByRole("group", { name: "Fluency tone", exact: true }).getByRole("button", { name: tone, exact: true }).click();
+  }
   await fluency.click();
   await expect(apply).toBeVisible();
-  const request = await page.evaluate(() => window.__srtCalls.find((call) => call.command === "run_ai_review_batch").args.request);
+  const requests = await page.evaluate(() => window.__srtCalls.filter((call) => call.command === "run_ai_review_batch").map((call) => call.args.request));
+  const [request] = requests;
   expect(request).toMatchObject({
-    reviewMode: "fluency", fluencyTone: "poetic", sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
+    reviewMode: "fluency", ...(tone === "Standard" ? {} : { fluencyTone: tone.toLowerCase() }), sentenceGroup: true, sentenceSourceText: "fragment fragment sentence.",
     sentenceTargetText: "target1 target2[2][7] target3",
     glossaryHints: [{ sourceTerm: "fragment sentence", targetVariants: [{ text: "target3" }], globalNotes: ["Keep the approved term."] }],
     glossaryTerms: [{ sourceTerm: "fragment sentence", targetTerm: "target3" }],
+  });
+  expect(requests).toHaveLength(2);
+  expect(requests[1].sentenceTargetText).toBe("Revised first cue target2[2][7] target3");
+  expect(requests[1].rows[1]).toMatchObject({
+    latestTranslation: "target2[2][7]",
+    footnotes: [{ marker: 2, text: "Keep this note." }, { marker: 7, text: "A clearer note." }],
+    imageCaption: "The river.",
   });
   expect(await storedTargets(page)).toEqual(["target1", "target2[2][7]", "target3"]);
   const review = page.locator('[data-editor-review-section="ai-review"]');

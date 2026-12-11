@@ -1,6 +1,5 @@
 import { closestEventTarget } from "./event-target.js";
-import { editorFluencyTone } from "./editor-ai-review-request.js";
-import { state } from "./state.js";
+import { saveEditorFluencyTone } from "./editor-fluency-tone.js";
 
 const splitSelector = "[data-fluency-split]";
 const triggerSelector = "[data-fluency-tone-trigger]";
@@ -48,10 +47,10 @@ export function registerEditorFluencyToneMenu(app, render) {
     }
 
     const option = closestEventTarget(event.target, optionSelector);
-    if (!option || !state.editorChapter) return;
+    if (!option) return;
     const restoreFocus = option === document.activeElement;
     dismiss();
-    state.editorChapter = { ...state.editorChapter, fluencyTone: editorFluencyTone(option.dataset.fluencyTone).id };
+    saveEditorFluencyTone(option.dataset.fluencyTone);
     render?.({ scope: "translate-sidebar" });
     if (restoreFocus) app.querySelector(triggerSelector)?.focus({ preventScroll: true });
   });

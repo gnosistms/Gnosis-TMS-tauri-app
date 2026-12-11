@@ -155,6 +155,9 @@ async function installProjectsMockTauri(page, searchRows = []) {
       core: {
         async invoke(command, payload = {}) {
           invokeLog.push({ command, payload });
+          if (window.__heldProjectSearchCommands?.includes(command)) {
+            await new Promise((resolve) => window.addEventListener(`resume-${command}`, resolve, { once: true }));
+          }
           if (command === "search_projects" && searchRows.length) {
             return {
               indexStatus: "ready",
@@ -189,7 +192,12 @@ async function installProjectsMockTauri(page, searchRows = []) {
         },
       },
       event: {
-        listen: async () => () => {},
+        async listen(name, handler) {
+          if (name !== "project-search-progress") return () => {};
+          const listener = (event) => handler({ payload: event.detail });
+          window.addEventListener(name, listener);
+          return () => window.removeEventListener(name, listener);
+        },
       },
       opener: {
         openUrl() {},
@@ -197,6 +205,46 @@ async function installProjectsMockTauri(page, searchRows = []) {
     };
   }, searchRows);
 }
+
+test("Projects search shows progress for the active query and replacement preview", async ({ page }) => {
+  await installProjectsMockTauri(page, [{
+    projectId: "fixture-project-001", projectTitle: "Fixture Project 001",
+    chapterId: "fixture-chapter-0-0", chapterTitle: "File 001",
+    rowId: "row-1", rowOrderKey: "a1", fields: { en: "Bản thể" },
+  }]);
+  await mountProjectsFixture(page, { projectCount: 1, filesPerProject: 1 });
+  await page.evaluate(() => { window.__heldProjectSearchCommands = ["search_projects", "load_project_replace_rows"]; });
+  const find = page.getByRole("textbox", { name: "Search all project files" });
+  await page.getByRole("checkbox", { name: "Replace", exact: true }).check();
+  await find.fill("Bản thể");
+  const bar = page.getByRole("progressbar");
+  await expect(bar).toHaveAccessibleName("Searching projects…");
+  await expect(bar).not.toHaveAttribute("value", /.+/);
+
+  async function report(command, phase, completed, total) {
+    await page.waitForFunction((name) => window.__projectsInvokeLog.some((call) => call.command === name), command);
+    await page.evaluate(({ command, phase, completed, total }) => {
+      const { payload } = window.__projectsInvokeLog.findLast((call) => call.command === command);
+      window.dispatchEvent(new CustomEvent("project-search-progress", {
+        detail: { progressId: payload.input.progressId, phase, completed, total },
+      }));
+    }, { command, phase, completed, total });
+  }
+  await report("search_projects", "ranking", 30, 100);
+  await expect(bar).toHaveAccessibleName("Ranking matching passages…");
+  await expect(bar).toHaveAttribute("value", "30");
+  await expect(bar).toHaveAttribute("max", "100");
+  await expect(find).toBeFocused();
+  await page.evaluate(() => window.dispatchEvent(new Event("resume-search_projects")));
+
+  await report("load_project_replace_rows", "preview", 0, 1);
+  await report("search_projects", "ranking", 100, 100);
+  await expect(bar).toHaveAccessibleName("Preparing replacements…");
+  await expect(bar).toHaveAttribute("aria-valuetext", "0 of 1 file");
+  await page.evaluate(() => window.dispatchEvent(new Event("resume-load_project_replace_rows")));
+  await expect(page.getByText("1 match in 1 row")).toBeVisible();
+  await expect(bar).toHaveCount(0);
+});
 
 test("Projects replace starts off and cascades selections through collapsed results", async ({ page }) => {
   const searchRow = (project, file, rowId, en) => ({
@@ -220,11 +268,14 @@ test("Projects replace starts off and cascades selections through collapsed resu
   const toggle = page.getByRole("checkbox", { name: "Replace", exact: true });
   const find = page.getByRole("textbox", { name: "Search all project files" });
   const replacement = page.getByRole("textbox", { name: "Replace with" });
+  const lastSearch = () => page.evaluate(() => window.__projectsInvokeLog
+    .findLast(({ command }) => command === "search_projects")?.payload.input);
   await expect(toggle).not.toBeChecked();
   await expect(replacement).toHaveCount(0);
   await page.getByRole("button", { name: "Enable case-sensitive search" }).click();
   await find.fill("Drukpa");
   await expect(page.getByText("5 strong matching rows")).toBeVisible();
+  expect(await lastSearch()).not.toHaveProperty("replaceLanguage");
   await toggle.check();
   await replacement.fill("Kagyu");
   const findBox = await find.boundingBox();
@@ -234,13 +285,14 @@ test("Projects replace starts off and cascades selections through collapsed resu
 
   await page.getByRole("combobox", { name: "Replacement language" }).selectOption("en");
   await expect(page.getByText("4 matches in 4 rows")).toBeVisible();
+  expect(await lastSearch()).toMatchObject({ caseSensitive: true, replaceLanguage: "en" });
   await expect(page.getByText("0 rows selected · 0 replacements")).toBeVisible();
   const all = page.getByRole("checkbox", { name: "Select all listed rows" });
   const firstProject = page.getByRole("checkbox", { name: "Select all matching rows in Fixture Project 001" });
   const firstFile = page.getByRole("checkbox", { name: "Select all matching rows in File 001" });
   const secondFile = page.getByRole("checkbox", { name: "Select all matching rows in File 002" });
-  const review = page.getByRole("button", { name: "Review changes" });
-  await expect(review).toBeDisabled();
+  const replaceSelected = page.getByRole("button", { name: "Replace selected", exact: true });
+  await expect(replaceSelected).toBeDisabled();
 
   // The project and its files are collapsed when the selection is made.
   await firstProject.check();
@@ -264,32 +316,51 @@ test("Projects replace starts off and cascades selections through collapsed resu
   await all.check();
   await expect(page.getByText("4 rows selected · 4 replacements")).toBeVisible();
   await all.uncheck();
-  await expect(review).toBeDisabled();
+  await expect(replaceSelected).toBeDisabled();
 
-  await firstFile.check();
-  await visibleRows.last().uncheck();
-  await expect(firstFile).toHaveJSProperty("indeterminate", true);
-  await review.click();
-  let dialog = page.getByRole("dialog", { name: "Review replacements" });
-  await expect(dialog.getByText("Replace 1 match in 1 row across 1 chapter in 1 project.")).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Confirm Replace" });
+  const warning = "This action can not be undone. If you are not sure, cancel and check carefully before continuing.";
   const writes = () => page.evaluate(() => window.__projectsInvokeLog
     .filter(({ command }) => command === "update_gtms_editor_row_fields_batch").map(({ payload }) => payload.input));
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await firstFile.check();
+  for (const [value, message] of [
+    ["", "This will delete 2 occurrences of “Drukpa”."],
+    [" ", "You are replacing 2 occurrences of “Drukpa” with a single space character."],
+    ["   ", "You are replacing 2 occurrences of “Drukpa” with 3 space characters. THIS IS LIKELY A MISTAKE. Are you sure you want to replace this word with multiple space characters?"],
+  ]) {
+    await replacement.fill(value);
+    await replaceSelected.click();
+    await expect(dialog).toHaveAccessibleDescription(`${message} ${warning}`);
+    await cancel.click();
+    await expect(dialog).toBeHidden();
+  }
   expect(await writes()).toEqual([]);
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await replacement.fill("Kagyu");
+  await visibleRows.last().uncheck();
+  await expect(firstFile).toHaveJSProperty("indeterminate", true);
+  await replaceSelected.click();
+  await expect(dialog).toHaveAccessibleDescription(`This will batch replace 1 occurrence of “Drukpa” with “Kagyu”. ${warning}`);
+  await expect(dialog.getByText(warning, { exact: false })).toHaveClass(/modal__supporting--please-check/);
+  expect(await writes()).toEqual([]);
+  await cancel.click();
   await expect(visibleRows.first()).toBeChecked();
-  await review.click();
-  dialog = page.getByRole("dialog", { name: "Review replacements" });
-  await dialog.getByRole("button", { name: "Replace 1 match", exact: true }).click();
+  await replaceSelected.click();
+  await dialog.getByRole("button", { name: "Replace selected", exact: true }).click();
   await expect(page.getByText("Replaced text in 1 row across 1 chapter.")).toBeVisible();
   await expect(page.getByText("3 matches in 3 rows")).toBeVisible();
   expect(await writes()).toEqual([expect.objectContaining({
     chapterId: "fixture-chapter-0-0",
+    summaryOnly: true,
     rows: [expect.objectContaining({
       rowId: "row-1",
       fields: { en: "Kagyu one", es: "Drukpa en español" },
       baseFields: { en: "Drukpa one", es: "Drukpa en español" },
     })],
   })]);
+  await toggle.uncheck();
+  await expect.poll(lastSearch).not.toHaveProperty("replaceLanguage");
 });
 
 test.describe("projects page virtualization", () => {

@@ -1,4 +1,4 @@
-use super::schema::{ensure_project_search_schema, open_project_search_db, project_search_db_path};
+use super::{open_refreshed_project_search_db, progress::SearchProgress};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
@@ -7,9 +7,8 @@ pub(crate) fn population(
     installation_id: i64,
     payload: &Value,
 ) -> Result<Value, String> {
-    let mut connection = open_project_search_db(&project_search_db_path(app, installation_id)?)?;
-    ensure_project_search_schema(&connection)?;
-    super::indexer::refresh_project_index_current(app, installation_id, &mut connection)?;
+    let (connection, _) =
+        open_refreshed_project_search_db(app, installation_id, &mut SearchProgress::default())?;
     let language = payload["language"]
         .as_str()
         .ok_or("Select a source language.")?;

@@ -136,6 +136,12 @@ pub(crate) use self::pdf_export::{
     start_project_book_preview_fonts, BookPagePreviewInput, BookPreviewFontsInput,
     PdfChapterExportInput, PdfFontInspection, PdfFontInspectionInput,
 };
+pub(crate) fn search_footnote_texts(value: &str) -> impl Iterator<Item = String> {
+    row_fields::parse_editor_footnote_entries(value)
+        .into_iter()
+        .map(|entry| entry.text)
+}
+
 pub(super) use self::project_replace::{
     load_project_replace_rows_sync, LoadProjectReplaceRowsInput, ProjectReplaceChapterRows,
 };
@@ -420,6 +426,8 @@ pub(crate) struct UpdateEditorRowFieldsBatchInput {
     rows: Vec<UpdateEditorRowFieldsBatchRowInput>,
     commit_message: String,
     operation: String,
+    #[serde(default)]
+    summary_only: bool,
     #[serde(default)]
     ai_model: String,
 }
@@ -1027,7 +1035,7 @@ pub(crate) struct ChapterLanguage {
     base_code: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SaveEditorRowWithConcurrencyResponse {
     row_id: String,

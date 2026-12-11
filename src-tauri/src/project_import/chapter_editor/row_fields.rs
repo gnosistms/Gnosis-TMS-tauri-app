@@ -1303,10 +1303,6 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
         }
         let edit = load_editable_row_file(&repo_path, &chapter_path, row_id)?;
         let remote = row_plain_text_map(&edit.original_file);
-        let base = batch_row
-            .base_fields
-            .clone()
-            .unwrap_or_else(|| remote.clone());
         if edit.original_file.lifecycle.state != "active" {
             return Err("A subtitle in the group was deleted. Refresh before saving.".into());
         }
@@ -1349,6 +1345,12 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
             batch_row.footnotes = footnotes;
             batch_row.image_captions = captions;
             batch_row.attributions = attributions;
+        } else if input.summary_only {
+            conflicts.push(SaveEditorRowWithConcurrencyResponse {
+                row_id: row_id.clone(),
+                status: "conflict".into(),
+                ..Default::default()
+            });
         } else {
             conflicts.push(SaveEditorRowWithConcurrencyResponse {
                 row_id: row_id.clone(),
@@ -1363,7 +1365,7 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
                     )?),
                 )?,
                 word_counts: word_counts.clone(),
-                base_fields: base.clone(),
+                base_fields: batch_row.base_fields.clone().unwrap_or(remote),
                 base_footnotes: batch_row.base_footnotes.clone().unwrap_or_default(),
                 base_image_captions: batch_row.base_image_captions.clone().unwrap_or_default(),
                 base_attributions: batch_row.base_attributions.clone().unwrap_or_default(),
@@ -1432,7 +1434,7 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
             &mut prepared_writes,
             &mut changed_row_ids,
         )?;
-        if batch_row.base_fields.is_some() {
+        if batch_row.base_fields.is_some() && !input.summary_only {
             saved_rows.push(saved_row);
         }
     }

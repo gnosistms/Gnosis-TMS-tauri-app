@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -180,10 +181,11 @@ struct ChapterPathScan {
 /// Scan the chapter folders for the chapter with the given id. A chapter.json that
 /// cannot be read or parsed is skipped (and counted) instead of failing the scan, so one
 /// corrupt chapter cannot wedge every chapter operation in the repo.
-fn scan_chapter_path_by_id(
+fn scan_chapter_paths(
     chapters_root: &Path,
-    chapter_id: &str,
-) -> Result<ChapterPathScan, String> {
+    ids: &BTreeSet<&str>,
+) -> Result<(BTreeMap<String, PathBuf>, usize), String> {
+    let mut paths = BTreeMap::new();
     let entries = fs::read_dir(chapters_root).map_err(|error| {
         format!(
             "Could not read chapters folder '{}': {error}",
@@ -209,18 +211,39 @@ fn scan_chapter_path_by_id(
             skipped_chapter_files += 1;
             continue;
         };
-        if chapter_value.get("chapter_id").and_then(Value::as_str) == Some(chapter_id) {
-            return Ok(ChapterPathScan {
-                path: Some(path),
-                skipped_chapter_files,
-            });
+        if let Some(id) = chapter_value.get("chapter_id").and_then(Value::as_str) {
+            if ids.contains(id) {
+                paths.entry(id.to_owned()).or_insert(path);
+                if paths.len() == ids.len() {
+                    break;
+                }
+            }
         }
     }
 
+    Ok((paths, skipped_chapter_files))
+}
+
+fn scan_chapter_path_by_id(
+    chapters_root: &Path,
+    chapter_id: &str,
+) -> Result<ChapterPathScan, String> {
+    let (mut paths, skipped_chapter_files) =
+        scan_chapter_paths(chapters_root, &BTreeSet::from([chapter_id]))?;
     Ok(ChapterPathScan {
-        path: None,
+        path: paths.remove(chapter_id),
         skipped_chapter_files,
     })
+}
+
+pub(super) fn find_chapter_paths_by_id(
+    app: &AppHandle,
+    root: &Path,
+    ids: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let (paths, skipped) = scan_chapter_paths(root, ids)?;
+    report_skipped_chapter_files(app, skipped);
+    Ok(paths)
 }
 
 /// A skipped chapter file means a corrupt/unreadable chapter.json degraded to one
@@ -318,6 +341,27 @@ mod tests {
         assert_eq!(scan.skipped_chapter_files, 1);
 
         let _ = fs::remove_dir_all(&chapters_root);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_chapter_lookup_returns_requested_ids_and_skips_corrupt_siblings() -> Result<(), String>
+    {
+        let root = create_test_chapters_root()?;
+        for (folder, id) in [("first", "a"), ("second", "b"), ("other", "c")] {
+            write_test_chapter(&root, folder, &json!({ "chapter_id": id }).to_string())?;
+        }
+        write_test_chapter(&root, "broken", "{")?;
+        let (paths, skipped) = scan_chapter_paths(&root, &BTreeSet::from(["a", "b", "missing"]))?;
+        assert_eq!(
+            paths,
+            BTreeMap::from([
+                ("a".into(), root.join("first")),
+                ("b".into(), root.join("second"))
+            ])
+        );
+        assert_eq!(skipped, 1);
+        let _ = fs::remove_dir_all(root);
         Ok(())
     }
 }

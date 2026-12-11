@@ -1,5 +1,5 @@
 import { resolveVisibleEditorAiReview } from "../app/editor-ai-review-state.js";
-import { EDITOR_FLUENCY_TONES, editorFluencyTone } from "../app/editor-ai-review-request.js";
+import { EDITOR_FLUENCY_TONES, loadEditorFluencyTone } from "../app/editor-fluency-tone.js";
 import { editorAiReviewFieldChanges } from "../app/editor-ai-review-diff.js";
 import { buildEditorLastUpdate } from "../app/editor-review-last-update.js";
 import { buildSrtGroupLastUpdate } from "../app/editor-srt-review-history.js";
@@ -91,8 +91,8 @@ function renderAiReviewModeButton({ label, action, reviewMode, tooltip, tooltipA
   `;
 }
 
-function renderFluencySplitButton(button, selectedTone, disabled) {
-  const tone = editorFluencyTone(selectedTone);
+function renderFluencySplitButton(button, disabled) {
+  const tone = loadEditorFluencyTone();
   const label = `Fluency tone: ${tone.label}`;
   return `
     <div class="fluency-split" data-fluency-split>
@@ -342,7 +342,7 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
       disabled: reviewDisabled,
     });
     return mode === "fluency"
-      ? renderFluencySplitButton(button, editorChapter.fluencyTone, reviewDisabled)
+      ? renderFluencySplitButton(button, reviewDisabled)
       : button;
   }).join("");
   const applyButton = secondaryButton(
