@@ -8215,17 +8215,19 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   const original = "She gave a nod of her head.";
   const revision = "She nodded.";
   await page.setViewportSize({ width: 1003, height: 720 });
-  await page.addInitScript((revision) => {
+  const intermediate = "She gave a nod.";
+  await page.addInitScript(([original, intermediate, revision]) => {
     const reviewReady = new Promise((resolve) => { globalThis.__resolveFluencyReview = resolve; });
     globalThis.__gnosisMockTauriHandlers = {
       load_ai_provider_secret: () => "mock-key",
       async run_ai_review({ request }) {
         const reviewed = request.latestTranslation === revision;
-        if (!reviewed) await reviewReady;
-        return { reviewed, suggestedText: reviewed ? "" : revision, suggestedFootnotes: [], suggestedImageCaption: "" };
+        if (request.latestTranslation === original) await reviewReady;
+        const suggestedText = request.latestTranslation === original ? intermediate : revision;
+        return { reviewed, suggestedText: reviewed ? "" : suggestedText, suggestedFootnotes: [], suggestedImageCaption: "" };
       },
     };
-  }, revision);
+  }, [original, intermediate, revision]);
   await mountEditorFixture(page, {
     rowCount: 1, chapterStatus: "ready",
     languages: [{ code: "es", name: "Spanish", role: "source" }, { code: "en", name: "English", role: "target" }],
@@ -8314,7 +8316,9 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await showDiff.press("Enter");
   await expect(hideDiff).toBeFocused();
   await expect(review.locator("[data-ai-review-diff-part]").first()).toBeVisible();
-  const [call] = await calls("run_ai_review");
+  const reviewCalls = await calls("run_ai_review");
+  expect(reviewCalls.map(({ payload }) => payload.request.latestTranslation)).toEqual([original, intermediate, revision]);
+  const [call] = reviewCalls;
   expect(call.payload.request).toMatchObject({
     reviewMode: "fluency", fluencyTone: "direct", targetLanguage: "English", sourceText: "Asintió.", latestTranslation: original,
     glossaryHints: [{
@@ -8323,6 +8327,10 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
     glossaryTerms: [{ sourceTerm: "Asintió", targetTerm: "nod" }],
   });
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(0);
+  expect(await page.evaluate(async (id) => {
+    const { state } = await import("/app/state.js");
+    return state.editorChapter.rows.find((row) => row.rowId === id).fields.en;
+  }, rowId)).toBe(original);
   await apply.click();
   await expect.poll(async () => (await readMockTauriState(page)).histories[`fixture-chapter::${rowId}::en`]?.[0]?.plainText).toBe(revision);
   await expect(apply).toHaveCount(0);
@@ -8338,17 +8346,57 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   expect(await calls("update_gtms_editor_row_fields")).toHaveLength(1);
 });
 
+test("Direct discards the draft if the translator edits during confirmation", async ({ page }) => {
+  const rowId = "fixture-row-0001";
+  await page.addInitScript(() => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      async run_ai_review({ request }) {
+        if (request.latestTranslation === "She nodded.") {
+          await new Promise((resolve) => { window.__finishDirectReview = resolve; });
+          return { reviewed: true, suggestedText: "" };
+        }
+        return { reviewed: false, suggestedText: "She nodded." };
+      },
+    };
+  });
+  await mountEditorFixture(page, {
+    rowCount: 1, chapterStatus: "ready",
+    languages: [{ code: "es", name: "Spanish", role: "source" }, { code: "en", name: "English", role: "target" }],
+    fieldsByRowId: { [rowId]: { es: "Asintió.", en: "She gave a nod of her head." } },
+  }, { mockTauri: true });
+  await activateMainEditorField(page, rowId, "en");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  await page.getByRole("button", { name: "Fluency tone: Standard", exact: true }).click();
+  await page.getByRole("button", { name: "Direct", exact: true }).click();
+  await page.getByRole("button", { name: "Fluency", exact: true }).click();
+  await page.waitForFunction(() => typeof window.__finishDirectReview === "function");
+  await page.evaluate(async (id) => {
+    await window.__gnosisDebug.patchFixtureRow(id, { fields: { en: "She nodded in agreement." } });
+    window.__finishDirectReview();
+  }, rowId);
+  const review = page.locator('[data-editor-review-section="ai-review"]');
+  await expect(review.getByText("The text changed during review. Run the review again.")).toBeVisible();
+  await expect(review.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  expect((await readMockTauriState(page)).invocations.filter(({ command }) => command === "update_gtms_editor_row_fields")).toHaveLength(0);
+});
+
 for (const [label, mode] of [["Full review", "meaning"], ["Grammar", "grammar"], ["Fluency", "fluency"]]) {
   test(`${label} applies paired review edits from either color`, async ({ page }) => {
     const rowId = "fixture-row-0001";
     const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";
     const revision = "She noticed a cyan book on the desk. Later, a huge bird flew to the doorway.";
-    await page.addInitScript((suggestedText) => {
+    const intermediate = original.replace("red book", "cyan book");
+    await page.addInitScript(([original, intermediate, revision]) => {
       globalThis.__gnosisMockTauriHandlers = {
         load_ai_provider_secret: () => "mock-key",
-        run_ai_review: () => ({ suggestedText }),
+        run_ai_review: ({ request }) => {
+          const reviewed = request.latestTranslation === revision;
+          const suggestion = request.latestTranslation === original ? intermediate : revision;
+          return { reviewed, suggestedText: reviewed ? "" : suggestion };
+        },
       };
-    }, revision);
+    }, [original, intermediate, revision]);
     await mountEditorFixture(page, {
       rowCount: 1, chapterStatus: "ready",
       fieldsByRowId: { [rowId]: { es: "Vio un libro. Luego, llegó un pájaro.", vi: original } },
@@ -8384,7 +8432,8 @@ for (const [label, mode] of [["Full review", "meaning"], ["Grammar", "grammar"],
     await expect(parts).toHaveCount(0);
     await expect(apply).toHaveCount(0);
     const modelCalls = (await readMockTauriState(page)).invocations.filter(({ command }) => command === "run_ai_review");
-    expect(modelCalls.map(({ payload }) => payload.request.reviewMode)).toEqual([mode]);
+    expect(modelCalls.map(({ payload }) => payload.request.reviewMode)).toEqual([mode, mode, mode]);
+    expect(modelCalls.map(({ payload }) => payload.request.latestTranslation)).toEqual([original, intermediate, revision]);
   });
 }
 

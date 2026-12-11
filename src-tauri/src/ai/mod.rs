@@ -7,6 +7,8 @@ pub(crate) mod glossary_matcher;
 pub mod providers;
 pub(crate) mod research;
 mod review_comments;
+#[cfg(test)]
+mod review_eval;
 pub mod types;
 
 use regex::Regex;
@@ -34,6 +36,8 @@ use crate::project_import::unescaped_footnote_marker_sequence;
 
 const MEANING_COMMENT_REVIEW_MODE: &str = "meaning-comments";
 const FLUENCY_REVIEW_MODE: &str = "fluency";
+const CORRECTION_REVIEW_RULE: &str = "Check the entire passage for errors within the requested review before returning it. Correct all specific errors you find, keeping the smallest edits that resolve them. Preserve valid alternatives in spelling, punctuation, grammar, and phrasing. If the current text already satisfies this review, return a clean verdict.";
+const DIRECT_FLUENCY_RULE: &str = "If the passage already reads naturally and directly in the target language, return an empty suggestion. Edit only when you can identify a specific phrase that sounds awkward, overly literal, or needlessly roundabout. Make the smallest change that fixes it. When two phrasings work equally well, keep the current wording.";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,11 +185,14 @@ fn fluency_review_prompt(
         AiFluencyTone::Formal => Some("Use a formal, traditional tone, from an older time but don't exaggerate the complexity beyond what's found in the source language."),
         AiFluencyTone::Poetic => Some("Translate in a poetic or literary style. If the source uses archaic language, use an equivalently older style in the translation."),
     };
-    let decision_rule = if let Some(guidance) = guidance {
+    if let Some(guidance) = guidance {
         sections.push(guidance.to_string());
-        "Make a change only where it clearly improves fluency or fits the requested tone better. If no edit would do either, return an empty suggestion."
-    } else {
-        "Make a change only where it clearly helps the translation read more naturally. If no edit would clearly improve fluency, return an empty suggestion."
+    }
+    let decision_rule = match tone {
+        AiFluencyTone::Direct => DIRECT_FLUENCY_RULE,
+        AiFluencyTone::Standard => "Read as a native-language editor deciding whether this passage is acceptable as written. If it is, return an empty suggestion. Only correct a phrase a reader would stumble over because of its wording, word order, or a literal rendering. Fix all such spots in one pass. Accept ordinary variations in verbs, synonyms, particles, and sentence rhythm. If your reason for changing a phrase is that another expression sounds slightly smoother to you, keep the original.",
+        AiFluencyTone::Poetic => "Read as a literary editor. If the passage reads naturally in a literary register appropriate to the source, return an empty suggestion. Plain verbs and quiet sentences can belong in literary prose. Preserve the translator's imagery, rhythm, and word choices wherever they work. Change only a specific phrase that interrupts the reading or clearly breaks the source's register. Resolve those problems in a single revision. If another expression would merely be more evocative, keep the existing one.",
+        _ => "If the passage reads naturally and is consistent with the requested tone, return an empty suggestion. Change only a specific awkward phrase or a clear mismatch with that tone. Make the smallest edit that resolves it. A passage can fit the requested tone in many ways. Keep equally suitable wording as written; increasing formality, informality, or poetic effect is not a reason to revise it again.",
     };
     sections.extend([
         decision_rule.to_string(),
@@ -346,6 +353,7 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
                 sections.extend([
                     "Task:\nReview the latest target-language sections against the source-language sections for translation accuracy, spelling, and grammar, and apply any relevant matched QA-entry notes. When evaluating translation accuracy, respect the user's choice of words unless there is a real error in the translation. Pay attention to the target-language history. Notice which edits are from humans and which are from AI. If a human has edited an AI translation, do not revert those human changes unless they introduced a real translation, spelling, grammar, or QA-note error."
                         .to_string(),
+                    CORRECTION_REVIEW_RULE.to_string(),
                     "Decision rule:\n- If every reviewed section is correct and complies with relevant QA notes: set all suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field. Keep unchanged sections as empty strings."
                         .to_string(),
                 ]);
@@ -389,6 +397,7 @@ pub(crate) fn build_review_prompt(request: &AiReviewRequest) -> String {
         let mut sections = vec![
             review_response_contract().to_string(),
             "Task:\nReview the target-language sections for spelling and grammar errors and apply any relevant matched QA-entry notes. Do not otherwise review translation accuracy or compare against source text.".to_string(),
+            CORRECTION_REVIEW_RULE.to_string(),
             "Decision rule:\n- If every reviewed section is correct and complies with relevant QA notes: set all suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field. Keep unchanged sections as empty strings.".to_string(),
             review_target_language_punctuation_guidance().to_string(),
             review_footnote_marker_guidance().to_string(),
@@ -886,6 +895,7 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
         let mut sections = vec![
             review_batch_response_contract().to_string(),
             "Task:\nReview each row's target-language sections for spelling and grammar errors and apply any relevant matched QA-entry notes. Do not otherwise review translation accuracy or compare against source text.".to_string(),
+            CORRECTION_REVIEW_RULE.to_string(),
             "Decision rule (per row):\n- If every section is correct and complies with relevant QA notes: set that row's suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field; keep unchanged sections as empty strings.".to_string(),
             review_target_language_punctuation_guidance().to_string(),
             review_footnote_marker_guidance().to_string(),
@@ -938,6 +948,7 @@ pub(crate) fn build_review_batch_prompt(request: &AiReviewBatchRequest) -> Strin
         sections.extend([
             "Task:\nReview each row's latest target-language sections against its source-language sections for translation accuracy, spelling, and grammar, and apply any relevant matched QA-entry notes. Respect the user's word choices unless there is a real error. Pay attention to each row's target-language history: notice which edits are human and which are AI. If a human edited an AI translation, do not revert those human changes unless they introduced a real translation, spelling, grammar, or QA-note error."
                 .to_string(),
+            CORRECTION_REVIEW_RULE.to_string(),
             "Decision rule (per row):\n- If every reviewed section is correct and complies with relevant QA notes: set that row's suggested fields to empty strings and reviewed to true.\n- If any section has errors or violates a relevant QA note: set reviewed to false and put corrected content only in the matching suggested field; keep unchanged sections as empty strings."
                 .to_string(),
         ]);
@@ -5098,11 +5109,11 @@ mod tests {
         for prompt in [single_prompt, batch_prompt] {
             for expected in [
                 "Edit the current translation for fluency in Vietnamese.",
-                "Make a change only where it clearly helps the translation read more naturally.",
+                "Only correct a phrase a reader would stumble over",
                 "same idea with the same nuance and emphasis",
                 "Preserve established terminology.",
                 "Keep formatting, links, and footnote markers intact.",
-                "If no edit would clearly improve fluency, return an empty suggestion.",
+                "If it is, return an empty suggestion.",
                 "Keep applicable approved terms and variants already used in the translation.",
                 "<glossary_info format=\"json\">",
                 "<glossary_terms format=\"json\">",
@@ -5118,6 +5129,18 @@ mod tests {
             ] {
                 assert!(prompt.contains(expected), "Missing {expected}");
             }
+        }
+    }
+
+    #[test]
+    fn correction_reviews_use_the_same_acceptance_rule_for_rows_and_sentences() {
+        for mode in ["grammar", "meaning"] {
+            let mut single = review_request();
+            single.review_mode = Some(mode.into());
+            let mut batch = review_batch_request(mode, vec![review_batch_row("cue-1")]);
+            batch.sentence_group = true;
+            assert!(build_review_prompt(&single).contains(super::CORRECTION_REVIEW_RULE));
+            assert!(build_review_batch_prompt(&batch).contains(super::CORRECTION_REVIEW_RULE));
         }
     }
 
@@ -5144,7 +5167,14 @@ mod tests {
             assert!(!standard_batch.contains(guidance));
             for prompt in [build_review_prompt(&single), build_review_batch_prompt(&batch)] {
                 assert!(prompt.contains(guidance));
-                assert!(prompt.contains("fits the requested tone better"));
+                if tone == AiFluencyTone::Direct {
+                    assert!(prompt.contains(super::DIRECT_FLUENCY_RULE));
+                    assert!(!prompt.contains("fits the requested tone better"));
+                } else if tone == AiFluencyTone::Poetic {
+                    assert!(prompt.contains("Plain verbs and quiet sentences can belong in literary prose."));
+                } else {
+                    assert!(prompt.contains("Change only a specific awkward phrase or a clear mismatch"));
+                }
                 assert!(prompt.contains("same idea with the same nuance and emphasis"));
             }
         }

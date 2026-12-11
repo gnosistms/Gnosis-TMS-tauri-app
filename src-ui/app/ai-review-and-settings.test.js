@@ -438,6 +438,10 @@ test("runEditorAiReview uses the configured provider and model", async () => {
       return "gm-key";
     }
     if (command === "run_ai_review") {
+      if (payload.request.latestTranslation === "Texto revisado") {
+        assert.equal(payload.request.text, "Texto revisado");
+        return { reviewed: true, suggestedText: "" };
+      }
       assert.deepEqual(payload, {
         request: {
           providerId: "gemini",
@@ -526,8 +530,8 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
     terms: [],
   }];
 
-  let matchedInput = null;
-  let reviewRequest = null;
+  const matches = [];
+  const reviews = [];
   invokeHandler = async (command, payload = {}) => {
     if (command === "load_team_ai_settings" || command === "load_team_ai_secrets_metadata") {
       return null;
@@ -536,7 +540,8 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
       return "oa-key";
     }
     if (command === "match_gtms_qa_list_terms") {
-      matchedInput = payload.input;
+      matches.push(payload.input);
+      if (payload.input.rows[0].footnote !== "Footnote 123") return { rows: [{ rowId: "row-1", hints: [] }] };
       return {
         rows: [{
           rowId: "row-1",
@@ -551,7 +556,10 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
       };
     }
     if (command === "run_ai_review") {
-      reviewRequest = payload.request;
+      reviews.push(payload.request);
+      if (payload.request.qaHints.length) {
+        return { reviewed: false, suggestedFootnotes: [{ marker: 1, text: "Footnote one hundred twenty-three" }] };
+      }
       return { suggestedText: "", reviewed: true };
     }
     throw new Error(`Unexpected command: ${command}`);
@@ -559,7 +567,13 @@ test("runEditorAiReview matches the default QA list and sends advisory QA hints"
 
   await runEditorAiReview(() => {}, "grammar");
 
-  assert.ok(matchedInput, JSON.stringify(invokeLog));
+  assert.equal(matches.length, 2);
+  assert.equal(reviews.length, 2);
+  const [matchedInput] = matches;
+  const [reviewRequest] = reviews;
+  assert.equal(matches[1].rows[0].footnote, "Footnote one hundred twenty-three");
+  assert.deepEqual(reviews[1].qaHints, []);
+  assert.deepEqual(rowOneReview().suggestedFootnotes, [{ marker: 1, text: "Footnote one hundred twenty-three" }]);
   assert.equal(matchedInput.qaListId, "qa-vi");
   assert.equal(matchedInput.rows[0].text, "Texto original");
   assert.equal(matchedInput.rows[0].footnote, "Footnote 123");
@@ -6475,6 +6489,11 @@ test("runEditorAiReview loads shared team action preferences before choosing the
       };
     }
     if (command === "run_ai_review") {
+      if (payload.request.latestTranslation === "Texto revisado") {
+        assert.equal(payload.request.providerId, "openai");
+        assert.equal(payload.request.modelId, "gpt-5.4-mini");
+        return { reviewed: true, suggestedText: "" };
+      }
       assert.deepEqual(payload, {
         request: {
           providerId: "openai",
