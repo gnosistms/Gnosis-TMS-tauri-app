@@ -1,7 +1,7 @@
 import { expect, test } from "./test.js";
 
 const start = new Date("2026-01-01T12:00:00Z").getTime();
-const week = 7 * 24 * 60 * 60 * 1000;
+const threeDays = 3 * 24 * 60 * 60 * 1000;
 const storageKey = "gnosis-tms-gnosis-tms-ai-model-history:owner";
 
 test.beforeEach(async ({ page }) => {
@@ -16,7 +16,7 @@ test.beforeEach(async ({ page }) => {
       }));
     }
     window.availableModels = ["old-model", "new-model"];
-    window.weeklyListings = 0;
+    window.backgroundListings = 0;
     window.__TAURI__ = {
       core: { invoke: async (command, payload = {}) => {
         if (command === "check_internet_connection") return true;
@@ -33,7 +33,7 @@ test.beforeEach(async ({ page }) => {
         if (command === "load_team_ai_secrets_metadata") return { providers: {} };
         if (command === "load_team_ai_provider_cache") return { apiKey: "fixture", keyVersion: null };
         if (command === "list_ai_provider_models") {
-          if (payload.noticeKnownIds) window.weeklyListings += 1;
+          if (payload.noticeKnownIds) window.backgroundListings += 1;
           return window.availableModels.filter((id) => !payload.noticeKnownIds?.includes(id))
             .map((id) => ({ id, label: id }));
         }
@@ -47,10 +47,10 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('[data-nav-target="aiKey"]')).toBeVisible();
 });
 
-async function runWeek(page, number) {
-  await page.clock.setFixedTime(start + week * number);
+async function runScheduledCheck(page, number) {
+  await page.clock.setFixedTime(start + threeDays * number);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect.poll(() => page.evaluate(() => window.weeklyListings)).toBe(number);
+  await expect.poll(() => page.evaluate(() => window.backgroundListings)).toBe(number);
 }
 
 function providerHistory(page) {
@@ -60,7 +60,7 @@ function providerHistory(page) {
 test("a model loaded on the settings page still gets a notice if the picker was never opened", async ({ page }) => {
   await page.locator('[data-nav-target="aiKey"]').click();
   await expect(page.locator('[data-ai-settings-model-select] option[value="new-model"]')).toHaveCount(1);
-  await runWeek(page, 1);
+  await runScheduledCheck(page, 1);
   const notice = page.getByRole("dialog", { name: "New AI models from OpenAI" });
   await expect(notice.getByRole("listitem")).toHaveText(["new-model"]);
 });
@@ -75,20 +75,20 @@ test("only opening the model dropdown acknowledges the options loaded by AI Sett
   await model.click();
   await model.press("Escape");
   expect((await providerHistory(page)).knownIds).toEqual(["old-model", "new-model"]);
-  await runWeek(page, 1);
+  await runScheduledCheck(page, 1);
   await expect(page.locator('[data-modal-dialog="ai-model-notification"]')).toHaveCount(0);
 });
 
 test("Ignore and AI Settings each consume a discovery once, including across a reload", async ({ page }) => {
   await page.evaluate(() => window.availableModels.push("another-model"));
-  await runWeek(page, 1);
+  await runScheduledCheck(page, 1);
   const dialog = page.getByRole("dialog", { name: "New AI models from OpenAI" });
   await expect(dialog.getByRole("listitem")).toHaveText(["new-model", "another-model"]);
   await expect(dialog.getByText("Click AI Settings to change your AI model settings.")).toBeVisible();
   await dialog.getByRole("button", { name: "Ignore" }).click();
   await expect(dialog).toHaveCount(0);
   await page.evaluate(() => window.availableModels.push("latest-model"));
-  await runWeek(page, 2);
+  await runScheduledCheck(page, 2);
   await expect(dialog.getByRole("listitem")).toHaveText(["latest-model"]);
   await dialog.getByRole("button", { name: "AI Settings" }).click();
   await expect(page.locator("[data-ai-settings-model-select]")).toBeVisible();
