@@ -11,7 +11,7 @@ import { classifySyncError } from "./sync-error.js";
 import { isTransientAiProviderError } from "./editor-ai-batch-pool.js";
 import { ensureOwnedTeamAiModelCheckKey } from "./team-ai-flow.js";
 
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const MODEL_CHECK_INTERVAL_MS = 3 * 24 * 60 * 60 * 1000;
 const NOTICE_SELECTOR = '[data-modal-dialog="ai-model-notification"]';
 let activeNotice = null;
 let settingsVisit = null;
@@ -32,7 +32,7 @@ function localProviders(login, installationId) {
 
 function providersForSource(login, team, source) {
   const local = localProviders(login, team.installationId);
-  // A settings edit or metadata sync since the weekly lookup takes precedence.
+  // A settings edit or metadata sync since the last lookup takes precedence.
   return source && local.join() === source.local.join() ? source.selected : local;
 }
 
@@ -40,10 +40,10 @@ export async function checkForNewAiModels(onDiscovery, now = Date.now()) {
   const login = onlineLogin();
   if (!invoke || !login || state.orgDiscovery.status !== "ready" || state.teamsPage.isRefreshing) return;
   const history = aiModelHistory(login);
-  if (history.checkedAt && now >= history.checkedAt && now - history.checkedAt < WEEK_MS) return;
+  if (history.checkedAt && now >= history.checkedAt && now - history.checkedAt < MODEL_CHECK_INTERVAL_MS) return;
   const teams = state.teams.filter(isOwnedTeam).sort((a, b) => a.installationId - b.installationId);
   if (!teams.length) return;
-  // Reserve the weekly attempt before the first await, including across restarts.
+  // Record the attempt before the first await to avoid duplicates across restarts.
   startAiModelHistoryCheck(login, now);
   const generation = authSessionGeneration;
   const checkIsCurrent = () => generation === authSessionGeneration && login === onlineLogin()
@@ -95,8 +95,8 @@ export async function checkForNewAiModels(onDiscovery, now = Date.now()) {
         recordAiModelList(login, providerId, models);
         break;
       } catch (error) {
-        // A different team's key can fix an account error. An outage can wait
-        // for next week without repeating the failed request for every team.
+        // A different team's key can fix an account error. During an outage,
+        // wait for the next check instead of retrying for every team.
         if (isTransientAiProviderError(error) || classifySyncError(error).type === "connection_unavailable") break;
       }
     }
@@ -111,7 +111,7 @@ export function startAiModelNotifications(syncNotice) {
     void checkForNewAiModels(syncNotice);
   };
   // The minute tick only checks the local deadline. It also covers sign-in
-  // after startup and machines that sleep through the weekly deadline.
+  // after startup and machines that sleep through the deadline.
   window.setTimeout(wake, 15_000);
   window.setInterval(wake, 60_000);
   window.addEventListener("focus", wake);

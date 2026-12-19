@@ -18,7 +18,7 @@ const { saveStoredAiActionPreferences } = await import("./ai-action-preferences.
 const { readPersistentValue } = await import("./persistent-store.js");
 const { encryptTeamAiPlaintext } = await import("./team-ai-crypto.js");
 
-const week = 7 * 24 * 60 * 60 * 1000;
+const threeDays = 72 * 60 * 60 * 1000;
 const team = (installationId, membershipRole = "owner") =>
   ({ id: String(installationId), githubOrg: `org-${installationId}`, installationId, membershipRole });
 const unified = (providerId) => ({ unified: { providerId } });
@@ -62,8 +62,8 @@ function noticeSurface() {
   };
 }
 
-test("weekly checks use only effective selections of owned teams, once per provider and account", async () => {
-  const login = "weekly-owner";
+test("every three days, check the selected providers of owned teams once per provider and account", async () => {
+  const login = "model-owner";
   signIn(login, [team(1), team(2), team(3, "admin"), team(4, "viewer"), { ...team(5), syncState: "unconfirmed" }]);
   let available = models("first");
   mockProviders({
@@ -73,17 +73,18 @@ test("weekly checks use only effective selections of owned teams, once per provi
     } },
     3: unified("gemini"),
   }, () => available);
-  await Promise.all([checkForNewAiModels(null, week), checkForNewAiModels(null, week)]);
+  await Promise.all([checkForNewAiModels(null, threeDays), checkForNewAiModels(null, threeDays)]);
   assert.deepEqual(calls.filter((c) => c.command === "load_team_ai_settings").map((c) => c.installationId), [1, 2]);
   assert.ok(calls.filter((c) => c.command === "load_team_ai_settings").every((c) => c.ownerOnly === true));
   assert.deepEqual(calls.filter((c) => c.command === "list_ai_provider_models").map((c) => c.providerId), ["openai", "claude"]);
   assert.deepEqual(aiModelHistory(login).providers.claude.pending, []);
   calls.length = 0;
-  await checkForNewAiModels(null, 2 * week - 1);
+  await checkForNewAiModels(null, 2 * threeDays - 1);
   assert.equal(calls.length, 0);
 
   available = models("first", "new");
-  await checkForNewAiModels(null, 2 * week);
+  await checkForNewAiModels(null, 2 * threeDays);
+  assert.equal(aiModelHistory(login).checkedAt, 2 * threeDays);
   const surface = noticeSurface();
   state.selectedTeamId = "3";
   surface.sync();
@@ -104,13 +105,13 @@ test("weekly checks use only effective selections of owned teams, once per provi
   surface.sync();
   assert.equal(surface.notice().providerId, "claude"); // Selected only by the other owned team.
   assert.deepEqual(surface.notice().models, models("new"));
-  assert.deepEqual(readPersistentValue("gnosis-tms-ai-model-history:weekly-owner").providers.claude.pending, []);
+  assert.deepEqual(readPersistentValue(`gnosis-tms-ai-model-history:${login}`).providers.claude.pending, []);
   state.selectedTeamId = "4";
   assert.equal(currentAiModelNotice(), null);
   surface.sync();
   assert.equal(surface.notice(), null);
   state.selectedTeamId = "2";
-  await checkForNewAiModels(null, 3 * week);
+  await checkForNewAiModels(null, 3 * threeDays);
   surface.sync();
   assert.equal(surface.notice(), null);
   assert.equal(aiModelHistory("another-login").providers.claude, undefined);
@@ -123,7 +124,7 @@ test("opening the model list during a lookup suppresses only IDs actually viewed
   const started = Promise.withResolvers();
   const response = Promise.withResolvers();
   mockProviders({ 1: unified("openai") }, () => { started.resolve(); return response.promise; });
-  const check = checkForNewAiModels(null, week);
+  const check = checkForNewAiModels(null, threeDays);
   await started.promise;
   recordAiModelList(login, "openai", models("old", "viewed"), { viewed: true });
   response.resolve(models("old", "viewed", "unseen"));
@@ -145,13 +146,20 @@ test("failed credentials fall back to another owned team and failed lists preser
     if (installation === 1) throw new Error("No models available for this account");
     return models("baseline");
   });
-  await checkForNewAiModels(null, week);
+  await checkForNewAiModels(null, threeDays);
   assert.deepEqual(aiModelHistory(login).providers.gemini.knownIds, ["baseline"]);
   calls.length = 0;
   mockProviders(prefs, () => { throw new Error("Could not reach the provider"); });
-  await checkForNewAiModels(null, 2 * week);
+  await checkForNewAiModels(null, 2 * threeDays);
   assert.equal(calls.filter((call) => call.command === "list_ai_provider_models").length, 1);
   assert.deepEqual(aiModelHistory(login).providers.gemini, { knownIds: ["baseline"], pending: [] });
+
+  calls.length = 0;
+  mockProviders(prefs, () => models("baseline", "new"));
+  await checkForNewAiModels(null, 3 * threeDays - 1);
+  assert.equal(calls.length, 0);
+  await checkForNewAiModels(null, 3 * threeDays);
+  assert.deepEqual(aiModelHistory(login).providers.gemini.pending, models("new"));
 });
 
 test("a shared key can be issued for an inactive owned team without selecting that team", async () => {
@@ -180,7 +188,7 @@ test("a shared key can be issued for an inactive owned team without selecting th
       assert.fail(`Unexpected command ${command}`);
     }
   };
-  await checkForNewAiModels(null, week);
+  await checkForNewAiModels(null, threeDays);
   assert.equal(state.selectedTeamId, "1");
   assert.deepEqual(aiModelHistory(login).providers.claude.knownIds, ["baseline"]);
 });
@@ -193,7 +201,7 @@ test("discard a result if its source team loses ownership, changes provider or s
     const started = Promise.withResolvers();
     const response = Promise.withResolvers();
     mockProviders({ 7: unified("openai") }, () => { started.resolve(); return response.promise; });
-    const checking = checkForNewAiModels(null, week);
+    const checking = checkForNewAiModels(null, threeDays);
     await started.promise;
     if (change === "role") state.teams[0].membershipRole = "translator";
     if (change === "selection") saveStoredAiActionPreferences(unified("claude"), login, 7);
