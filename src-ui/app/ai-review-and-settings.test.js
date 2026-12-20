@@ -3709,6 +3709,44 @@ test("applyEditorAiReview does not wait for durable row persistence", async () =
   assert.equal(rowOneReview().status, "idle");
 });
 
+test("a partial review apply renders pending history with the remaining diff and forwards later updates", async () => {
+  const before = "Take the red book and the small bag.";
+  const after = "Take the blue book and the big bag.";
+  installTranslateFixture({ fields: { vi: before } });
+  const review = {
+    status: "ready", rowId: "row-1", languageCode: "vi", requestKey: "req-1",
+    sourceText: before, suggestedText: after,
+  };
+  state.editorChapter = setEditorAiReview(state.editorChapter, review);
+  const renders = [];
+  let renderSave;
+  const render = ({ scope }) => renders.push([scope, rowOneReview().status]);
+  await applyEditorAiReview(render, {
+    updateEditorRowFieldValue(_rowId, languageCode, value) {
+      state.editorChapter.rows[0].fields[languageCode] = value;
+    },
+    async persistEditorRowOnBlur(callback) {
+      renderSave = callback;
+      callback({ scope: "translate-sidebar" });
+      callback({ scope: "translate-body" });
+      await Promise.resolve();
+      callback({ scope: "translate-sidebar" });
+      return true;
+    },
+  }, { ...review, kind: "field", marker: null, before, after, index: 1 });
+
+  assert.equal(state.editorChapter.rows[0].fields.vi, "Take the blue book and the small bag.");
+  assert.equal(rowOneReview().suggestedText, after);
+  assert.deepEqual(renders, [
+    ["translate-sidebar", "applying"],
+    ["translate-visible-rows", "applying"],
+    ["translate-body", "applying"],
+    ["translate-sidebar", "ready"],
+  ]);
+  renderSave({ scope: "translate-sidebar" });
+  assert.equal(renders.length, 5);
+});
+
 test("applyEditorAiReview applies footnote and image caption suggestions separately", async () => {
   installTranslateFixture({
     footnotes: {

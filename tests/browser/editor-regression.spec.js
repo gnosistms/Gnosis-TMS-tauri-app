@@ -8210,7 +8210,7 @@ test("Fluency restores the last locally selected tone on a fresh app launch", as
   }
 });
 
-test("Fluency keeps review modes on one line and shows Apply above them", async ({ page }) => {
+test("Fluency keeps review modes on one line and shows Apply above them", async ({ page, browserName }) => {
   const rowId = "fixture-row-0001";
   const original = "She gave a nod of her head.";
   const revision = "She nodded.";
@@ -8282,9 +8282,11 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await expect(toneTrigger).toBeFocused();
   await expect(tones).toBeHidden();
   await toneTrigger.press("Enter");
-  await direct.press("Shift+Tab");
+  // macOS WebKit includes buttons in keyboard navigation with Option+Tab.
+  const tabKey = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await direct.press(`Shift+${tabKey}`);
   await expect(standard).toBeFocused();
-  await standard.press("Tab");
+  await standard.press(tabKey);
   await expect(direct).toBeFocused();
   await expect(direct).toHaveAttribute("data-tooltip", "Simple, clear, direct, modern");
   await direct.press("Enter");
@@ -8437,6 +8439,53 @@ for (const [label, mode] of [["Full review", "meaning"], ["Grammar", "grammar"],
     expect(modelCalls.map(({ payload }) => payload.request.latestTranslation)).toEqual([original, intermediate, revision]);
   });
 }
+
+test("Fluency accepts another change while the first save is pending", async ({ page }) => {
+  const rowId = "fixture-row-0001";
+  const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";
+  const revision = "She noticed a blue book on the desk. Later, a huge bird flew to the doorway.";
+  await page.addInitScript((revision) => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      run_ai_review: ({ request }) => request.latestTranslation === revision
+        ? { reviewed: true } : { suggestedText: revision },
+      async update_gtms_editor_row_fields({ input }) {
+        // Hold just the first write. The next one uses the fixture's normal history.
+        delete globalThis.__gnosisMockTauriHandlers.update_gtms_editor_row_fields;
+        await new Promise((resolve) => { globalThis.__finishFirstReviewSave = resolve; });
+        return { status: "saved", row: {
+          rowId: input.rowId, lifecycleState: "active", textStyle: "paragraph",
+          fields: input.fields, footnotes: input.footnotes, imageCaptions: input.imageCaptions,
+          images: {}, fieldStates: {},
+        } };
+      },
+    };
+  }, revision);
+  await mountEditorFixture(page, {
+    rowCount: 100, chapterStatus: "ready", fieldsByRowId: { [rowId]: { vi: original } },
+  }, { mockTauri: true });
+  const field = await activateMainEditorField(page, rowId, "vi");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  await page.getByRole("button", { name: "Fluency", exact: true }).click();
+  const parts = page.locator("[data-ai-review-diff-part]");
+  const pending = page.locator('[data-editor-review-section="last-update"] .history-group__spinner');
+  await parts.filter({ hasText: "blue" }).click();
+  await page.waitForFunction(() => typeof globalThis.__finishFirstReviewSave === "function");
+  await expect(pending).toBeVisible();
+  await expect(parts).toHaveCount(2);
+  await parts.filter({ hasText: "huge" }).click();
+  const accepted = revision.replace("doorway", "window");
+  await expect(field).toHaveValue(accepted);
+  await expect(field).toBeFocused();
+  await expect(parts).toHaveCount(1);
+  await expect(pending).toBeVisible();
+
+  await page.evaluate(() => globalThis.__finishFirstReviewSave());
+  await expect.poll(async () => (await readMockTauriState(page))
+    .histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText).toBe(accepted);
+  await expect(pending).toHaveCount(0);
+  await expect(parts).toHaveText(/doorway/);
+});
 
 test("AI review remains visible after editing, replacing the review, and reopening the file", async ({ page }) => {
   await page.addInitScript(() => {
