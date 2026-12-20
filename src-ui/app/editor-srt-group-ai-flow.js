@@ -64,7 +64,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   if (state.offline?.isEnabled) { showNoticeBadge("This operation is not supported in offline mode", render); return true; }
   if (chapter.srtAiOperation?.status === "loading") return true;
   const requestKey = `${members[0].rowId}:${Date.now()}`;
-  if (kind !== "translate") beginEditorReview(requestKey);
+  if (kind !== "translate") beginEditorReview(requestKey, kind);
   if (!(await operations.flushDirtyEditorRows(render))) return true;
   chapter = state.editorChapter;
   members = srtGroupForRow(chapter, chapter.activeRowId);

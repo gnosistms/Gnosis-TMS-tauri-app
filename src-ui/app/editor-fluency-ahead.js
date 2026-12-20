@@ -128,11 +128,17 @@ async function prepareNext(options, request, generation) {
 
 // Capture the click before saves or provider checks can yield. A background
 // failure that predates the click gets one fresh attempt on demand.
-export function beginEditorReview(requestKey) {
+export function beginEditorReview(requestKey, mode) {
   latestRequestKey = requestKey;
   const cache = queryClient.getQueryCache();
   const ahead = cache.find({ queryKey });
-  if (ahead?.state.status === "error" && !ahead.meta.foregroundCheck) cache.remove(ahead);
+  if (!ahead || ahead.meta.foregroundCheck) return;
+  if (ahead.state.status === "error") {
+    cache.remove(ahead);
+  } else if (mode !== EDITOR_AI_REVIEW_MODE_FLUENCY) {
+    // An outstanding provider call may finish, but it must not start another pass.
+    ahead.meta.obsolete = true;
+  }
 }
 
 export async function runRequestedEditorReview(options, request, checkCurrent) {

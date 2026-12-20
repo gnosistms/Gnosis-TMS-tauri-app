@@ -137,7 +137,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
     openAiReviewMissingKeyModal();
     render?.({ scope: "translate-sidebar" });
   };
-  beginEditorReview(reviewRequest.requestKey);
+  beginEditorReview(reviewRequest.requestKey, mode);
   state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, reviewRequest);
   render?.({ scope: "translate-sidebar" });
 

@@ -46,3 +46,10 @@ browser tests across WebKit and Chromium passed. Browser coverage included
 filtered rows, in-flight reuse, one-time consumption and grouped subtitles.
 The unused-code audit reported the same 348 files and 31 exports outside the
 changes. No live provider calls were made.
+
+For the PR 473 follow-up, the production build, 3,628 frontend tests, 26
+workflow tests and 36 selected browser tests passed. With a delayed mock
+provider, a fourth-pass failure after a click stopped at four calls and showed
+the error. Switching to Grammar or Full review stopped the skipped row before
+its next pass. Both cases also passed on grouped subtitles in WebKit and
+Chromium.
