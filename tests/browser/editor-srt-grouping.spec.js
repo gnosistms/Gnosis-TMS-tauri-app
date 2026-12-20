@@ -13,7 +13,8 @@ async function mount(page, count = 6, gapMs = 0, fixtureOptions = {}) {
         if (command === "load_ai_provider_secret") return "mock-key-for-tests";
         if (command === "run_ai_translation_batch" || command === "run_ai_review_batch") {
           if (window.__srtAiDelay) await new Promise((resolve) => setTimeout(resolve, window.__srtAiDelay));
-          return { rows: window.__srtAiResults, unknownRowIds: [], promptText: "Mock sentence request" };
+          const rows = typeof window.__srtAiResults === "function" ? window.__srtAiResults(args.request) : window.__srtAiResults;
+          return { rows, unknownRowIds: [], promptText: "Mock sentence request" };
         }
         if (command === "load_gtms_editor_field_history") {
           const key = `${args.input.rowId}:${args.input.languageCode}`;
@@ -606,8 +607,35 @@ test("a new footnote belongs to the fragment containing the cursor", async ({ pa
   })).toBe("target1");
 });
 
+test("Fluency prepares one grouped sentence without opening an edit or showing a review", async ({ page }) => {
+  await mount(page, 6);
+  await page.evaluate(() => {
+    window.__srtAiResults = ({ rows }) => rows.map(({ rowId }) => ({ rowId, reviewed: true, suggestedText: "" }));
+  });
+  await page.getByRole("button", { name: "Group fragments", exact: true }).click();
+  await target(page).click();
+  const fluency = page.getByRole("button", { name: "Fluency", exact: true });
+  const clean = page.getByText("The translation reads naturally.", { exact: true });
+  const calls = () => page.evaluate(() => window.__srtCalls.filter(({ command }) => command === "run_ai_review_batch")
+    .map(({ args }) => args.request.sentenceTargetText));
+  await fluency.click();
+  await expect(clean).toBeVisible();
+  const expected = ["target1 target2 target3", "target4 target5 target6"];
+  await expect.poll(calls).toEqual(expected);
+  expect(await page.evaluate(async () => {
+    const { state } = await import("/app/state.js");
+    return Object.values(state.editorChapter.srtGroupEdits).map((edit) => edit.firstRowId);
+  })).not.toContain("fixture-row-0004");
+  await page.locator('[data-editor-display-field][data-row-id="fixture-row-0004"][data-language-code="vi"]').click();
+  await expect(clean).toHaveCount(0);
+  await fluency.click();
+  await expect(clean).toBeVisible();
+  expect(await calls()).toEqual(expected);
+  expect(await page.evaluate(() => window.__srtCalls.some(({ command }) => command.startsWith("update_gtms")))).toBe(false);
+});
+
 for (const tone of ["Standard", "Direct", "Conversational", "Formal", "Poetic"]) test(`Improve fluency applies grouped edits to the suggested cue, numbered footnote, and caption in ${tone}`, async ({ page }) => {
-  await mount(page, 6, 0, {
+  await mount(page, 3, 0, {
     glossaryTerms: [{ sourceTerms: ["fragment sentence"], targetTerms: ["target3"], notesToTranslators: "Keep the approved term." }],
   });
   await page.evaluate(async () => {

@@ -847,7 +847,7 @@ test("review sidebar renders full, grammar, and fluency actions with tooltips", 
   assert.match(html, /Check only for spelling and grammar errors\./);
   assert.match(html, />Fluency<\/span>/);
   assert.match(html, /data-ai-review-mode="fluency"/);
-  assert.match(html, /Suggest more natural wording where the translation could read more smoothly, while expressing the same idea in the target language\./);
+  assert.match(html, /Suggest more natural wording while keeping the same meaning\. Fluency may also send the next row to the AI provider for review\./);
   assert.ok(
     html.indexOf('data-action="review-editor-text-now:meaning"')
       < html.indexOf('data-action="review-editor-text-now:grammar"'),

@@ -1,0 +1,38 @@
+# Fluency review ahead
+
+1. Keep the existing provider checks, review passes and validation for explicit clicks.
+   Share the model work for single rows and grouped subtitle sentences with a
+   short-lived, in-memory lookahead limited to the next displayed row. A grouped
+   subtitle sentence counts as one row. Never chain from a background result.
+2. Start background work only after a successful Fluency click. Reuse matching
+   in-flight or finished work once, discard obsolete work and allow foreground
+   misses to start immediately. Keep speculative results out of editor state,
+   storage, progress indicators and error notices.
+3. Test the bound, visibility, request reuse, failures and stale inputs with
+   controlled providers. Run the relevant editor regressions and unit suites.
+
+## Behavior
+
+The current review finishes first. One temporary TanStack query prepares the
+next row in display order. An empty or unsafe next row ends the lookahead.
+The Fluency tooltip mentions that this can send the next row to the provider.
+Stopping early can spend one unused review, including its confirmation passes.
+An already submitted provider call may overlap a click elsewhere. The clicked
+review starts immediately and the abandoned review stops before another pass.
+
+## Timing
+
+In a 500-row WebKit fixture, each review made two simulated 500 ms requests.
+The first diff appeared 1,047 ms after the click. With a pause to accept an
+edit and let each next review finish, the following four diffs appeared in
+11, 26, 21 and 21 ms. The provider received ten requests for the five rows
+and no duplicate calls. These measurements cover UI and request overlap with
+a mock provider. Live latency depends on the model and the time spent editing.
+
+## Verification
+
+The production build, 3,622 frontend tests, 26 workflow tests and 154 selected
+browser tests across WebKit and Chromium passed. Browser coverage included
+filtered rows, in-flight reuse, one-time consumption and grouped subtitles.
+The unused-code audit reported the same 348 files and 31 exports outside the
+changes. No live provider calls were made.
