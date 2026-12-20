@@ -411,10 +411,10 @@ export function registerTranslateEditorDomEvents(app, render) {
   });
 
   app.addEventListener("mousedown", (event) => {
-    // Refresh preserves the draft. Do not let its button first blur the textarea
-    // and submit that draft through the ordinary focusout save handler.
+    // Refresh preserves the draft. Glossary and QA save it on click. A blur
+    // on mousedown could submit a write that fails before that same click.
     if (
-      closestEventTarget(event.target, '[data-action="refresh-page"]')
+      closestEventTarget(event.target, '[data-action="refresh-page"], [data-action="open-editor-glossary"], [data-action="open-editor-qa"]')
       && document.activeElement instanceof HTMLTextAreaElement
       && document.activeElement.matches("[data-editor-row-field]")
     ) {

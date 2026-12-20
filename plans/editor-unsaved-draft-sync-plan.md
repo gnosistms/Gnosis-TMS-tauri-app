@@ -9,6 +9,12 @@
 3. Run the new regressions in WebKit and Chromium, then check the related
    editor flows, unit tests, production build and unused-code report.
 
+The three new cases failed in both browsers before the fixes and passed
+afterward. Saving the footnote and editing two cues now produces one row
+write followed by one sentence batch. Holding the glossary or QA button
+keeps the textarea focused until the click, so a quick failure leaves the
+draft available for retry after a single write attempt.
+
 ## WebKit glossary navigation follow-up
 
 1. Reproduce the unsaved translation when double-clicking a source term on

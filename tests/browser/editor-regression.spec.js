@@ -3468,6 +3468,34 @@ test.describe("editor regressions", () => {
     });
   }
 
+  for (const action of ["open-editor-glossary", "open-editor-qa"]) {
+    test(`a held ${action} click does not retry a fast save failure`, async ({ page }) => {
+      await mountEditorFixture(page, { rowCount: 6, glossary: true }, { mockTauri: true });
+      await page.evaluate(() => {
+        globalThis.__gnosisMockTauriHandlers = {
+          update_gtms_editor_row_fields() {
+            delete globalThis.__gnosisMockTauriHandlers.update_gtms_editor_row_fields;
+            throw new Error("Could not write the translation");
+          },
+        };
+      });
+      const field = await activateMainEditorField(page, "fixture-row-0001", "vi");
+      await field.fill("Keep this draft");
+      await page.locator(`[data-action="${action}"]`).hover();
+      await page.mouse.down();
+      // A blur save could finish before the user releases the mouse.
+      await page.evaluate(async () => {
+        for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      });
+      await page.mouse.up();
+      await expect(page.getByText(/Local save is still pending or failed/)).toBeVisible();
+      const writes = (await readMockTauriState(page)).invocations
+        .filter(({ command }) => command === "update_gtms_editor_row_fields");
+      expect(writes).toHaveLength(1);
+      await expect(field).toHaveValue("Keep this draft");
+    });
+  }
+
   test("active search highlights keep the textarea text geometry after resize", async ({ page }) => {
     const targetText = [
       "Một samyama bao gồm ba bước: quán tưởng, thiền và định.[1] Đầu tiên, người yogi chú tâm vào cơ thể vật chất của mình.",
