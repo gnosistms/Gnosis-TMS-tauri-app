@@ -64,7 +64,8 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   if (state.offline?.isEnabled) { showNoticeBadge("This operation is not supported in offline mode", render); return true; }
   if (chapter.srtAiOperation?.status === "loading") return true;
   const requestKey = `${members[0].rowId}:${Date.now()}`;
-  if (kind !== "translate") beginEditorReview(requestKey, kind);
+  const reserved = kind === "translate" ? null
+    : beginEditorReview(requestKey, kind, members[0].rowId, chapter.activeLanguageCode);
   if (!(await operations.flushDirtyEditorRows(render))) return true;
   chapter = state.editorChapter;
   members = srtGroupForRow(chapter, chapter.activeRowId);
@@ -146,7 +147,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
         chapterState: chapter, rows: members, installationId, ...provider, reviewMode: kind,
         sourceLanguageCode: source.code, targetLanguageCode: target.code,
         fluencyTone: operations.fluencyTone, glossaryHints: hints, sentenceGroupRow: combined,
-      }, reviewRequest, checkCurrent);
+      }, reviewRequest, checkCurrent, reserved);
     if (!current()) throw new Error("The sentence changed while AI was running. Nothing was applied.");
     if (kind === "translate") {
       const text = composeSrtGroupText(results.map((result) => result.translatedText ?? ""), edit.markers);

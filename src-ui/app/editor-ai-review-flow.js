@@ -137,7 +137,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
     openAiReviewMissingKeyModal();
     render?.({ scope: "translate-sidebar" });
   };
-  beginEditorReview(reviewRequest.requestKey, mode);
+  const reserved = beginEditorReview(reviewRequest.requestKey, mode, context.rowId, context.languageCode);
   state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, reviewRequest);
   render?.({ scope: "translate-sidebar" });
 
@@ -189,7 +189,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
     const result = await runRequestedEditorReview({
       chapterState: chapter, rows: [context.row], installationId, providerId, modelId, reviewMode: mode, fluencyTone,
       sourceLanguageCode: context.sourceLanguageCode, targetLanguageCode: context.languageCode, targetLanguageHistory,
-    }, reviewRequest, checkSnapshot);
+    }, reviewRequest, checkSnapshot, reserved);
     if (!isCurrent()) return;
     const [payload] = result.rows;
     const suggestedText = String(payload?.suggestedText ?? "");

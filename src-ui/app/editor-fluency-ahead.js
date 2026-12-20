@@ -104,9 +104,11 @@ async function prepareNext(options, request, generation) {
   if (review.requestKey !== request.requestKey || review.status !== "ready") return;
   const next = nextReview(options);
   if (!next) return;
-  const meta = { ...reviewIdentity(next), fromRowId: request.rowId };
+  const meta = { ...reviewIdentity(next), fromRowId: request.rowId,
+    rowId: next.rows[0].rowId, languageCode: next.targetLanguageCode };
   if (previous) {
-    if (previous.state.status === "success" && !previous.meta.obsolete && matches(previous.meta, meta)) return;
+    if (previous.state.status === "success" && !previous.meta.reserved
+      && !previous.meta.obsolete && matches(previous.meta, meta)) return;
     queryClient.getQueryCache().remove(previous);
   }
   await queryClient.fetchQuery({
@@ -126,40 +128,46 @@ async function prepareNext(options, request, generation) {
   });
 }
 
-// Capture the click before saves or provider checks can yield. A background
-// failure that predates the click gets one fresh attempt on demand.
-export function beginEditorReview(requestKey, mode) {
+// Reserve the promise before saves or provider checks can yield. A later click
+// can replace the cache entry without losing this click's result or error.
+export function beginEditorReview(requestKey, mode, rowId, languageCode) {
   latestRequestKey = requestKey;
   const cache = queryClient.getQueryCache();
   const ahead = cache.find({ queryKey });
-  if (!ahead || ahead.meta.foregroundCheck) return;
+  if (!ahead || ahead.meta.reserved || ahead.meta.obsolete) return;
   if (ahead.state.status === "error") {
+    // A failure that predates the click gets one fresh attempt on demand.
     cache.remove(ahead);
-  } else if (mode !== EDITOR_AI_REVIEW_MODE_FLUENCY) {
-    // An outstanding provider call may finish, but it must not start another pass.
-    ahead.meta.obsolete = true;
+    return;
   }
+  const { meta, promise } = ahead;
+  const sameMode = mode === EDITOR_AI_REVIEW_MODE_FLUENCY && languageCode === meta.languageCode;
+  // Rechecking the same row can still use the same lookahead.
+  if (sameMode && rowId === meta.fromRowId) return;
+  if (!sameMode || rowId !== meta.rowId) {
+    meta.obsolete = true;
+    return;
+  }
+  meta.reserved = true;
+  // Removing a pending query cancels it. Release it after settlement even
+  // when a missing key or a failed save ends the click early.
+  const release = () => cache.remove(ahead);
+  promise.then(release, release);
+  return { meta, promise };
 }
 
-export async function runRequestedEditorReview(options, request, checkCurrent) {
+export async function runRequestedEditorReview(options, request, checkCurrent, reserved) {
   if (options.reviewMode !== EDITOR_AI_REVIEW_MODE_FLUENCY) return runEditorAiReviewModel(options, checkCurrent);
 
   checkCurrent();
   const generation = authSessionGeneration;
-  const ahead = queryClient.getQueryCache().find({ queryKey });
   let result;
-  if (ahead && !ahead.meta.foregroundCheck) {
-    if (!ahead.meta.obsolete && matches(ahead.meta, reviewIdentity(options))) {
-      // Once claimed, this review belongs to the click even if the user
-      // immediately starts reviewing another row.
-      ahead.meta.foregroundCheck = checkCurrent;
-      try {
-        result = await ahead.promise;
-      } finally {
-        queryClient.getQueryCache().remove(ahead);
-      }
-    } else if (ahead.meta.fromRowId !== request.rowId) {
-      ahead.meta.obsolete = true;
+  if (reserved) {
+    if (matches(reserved.meta, reviewIdentity(options))) {
+      reserved.meta.foregroundCheck = checkCurrent;
+      result = await reserved.promise;
+    } else {
+      reserved.meta.obsolete = true;
     }
   }
   result ??= await runEditorAiReviewModel(options, checkCurrent);

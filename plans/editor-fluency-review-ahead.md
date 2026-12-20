@@ -1,5 +1,12 @@
 # Fluency review ahead
 
+## Second PR 473 follow-up
+
+1. Reproduce skipped and overlapping review clicks while provider checks are delayed. Reserve a matching background request at click time, stop skipped work before another pass, and validate the full input before using a result. Cover both ordinary rows and grouped subtitles.
+2. Remove the special save-time redraw suppression. Keep the shared sidebar rendering path and check that quick successive diff clicks still work.
+3. Release completed editor payloads and separate waiting for idle from reading a diagnostic snapshot. Check that pending writes, cancellation and error reporting still work.
+4. Run the focused and full test suites, the production build and the unused-code audit. Verify the browser scenarios with mocked provider calls, then push the tested changes to the PR branch and check Windows and Linux.
+
 1. Keep the existing provider checks, review passes and validation for explicit clicks.
    Share the model work for single rows and grouped subtitle sentences with a
    short-lived, in-memory lookahead limited to the next displayed row. A grouped
