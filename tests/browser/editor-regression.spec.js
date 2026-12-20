@@ -7752,7 +7752,7 @@ test.describe("editor regressions", () => {
       await page.evaluate(() => {
         globalThis.__gnosisMockTauriHandlers = {
           async save_gtms_editor_language_image_url() {
-            await new Promise((resolve) => window.setTimeout(resolve, 900));
+            await new Promise((resolve) => { window.releaseImageSave = resolve; });
             return null;
           },
         };
@@ -7768,7 +7768,8 @@ test.describe("editor regressions", () => {
       );
       await expect(urlInput).toBeVisible();
       await urlInput.fill("https://example.com/pending.png");
-      await urlInput.press("Enter");
+      await urlInput.press(await editorSaveShortcut(page));
+      await page.waitForFunction(() => typeof window.releaseImageSave === "function");
 
       // The user scrolls away with the wheel while the save is in flight.
       const containerBox = await page.locator(".translate-main-scroll").boundingBox();
@@ -7784,14 +7785,28 @@ test.describe("editor regressions", () => {
       const scrolledTo = await readTranslateScrollTop(page);
       expect(scrolledTo).toBeGreaterThan(0);
 
-      await expect.poll(async () => {
-        const mockState = await readMockTauriState(page);
-        return mockState?.invocations?.some(
-          (entry) => entry.command === "save_gtms_editor_language_image_url",
-        ) ?? false;
-      }).toBe(true);
-      // Let the delayed save resolve and any (buggy) viewport restore fire.
-      await page.waitForTimeout(1400);
+      // Turn over the recent history in another repo while this save is held.
+      const pending = await page.evaluate(async () => {
+        const { requestEditorOperation, getEditorOperationQueueSnapshot, waitForEditorOperationQueueIdle } =
+          await import("/app/editor-operation-queue.js");
+        for (let i = 0; i < 1000; i += 1) {
+          await requestEditorOperation({
+            repoScope: "other-project",
+            kind: "marker",
+            value: { row: i },
+          }, { run: async () => {} }).promise;
+        }
+        const snapshot = getEditorOperationQueueSnapshot();
+        window.releaseImageSave();
+        await waitForEditorOperationQueueIdle();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {
+          retained: snapshot.operations.length,
+          running: snapshot.operations.filter((op) => op.status === "running").map((op) => op.kind),
+        };
+      });
+      expect(pending.running).toEqual(["imageUrl"]);
+      expect(pending.retained).toBeLessThan(1000);
 
       expect(Math.abs((await readTranslateScrollTop(page)) - scrolledTo)).toBeLessThan(48);
     });
