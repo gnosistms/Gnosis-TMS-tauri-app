@@ -71,13 +71,17 @@ test("queued editor operations with the same coalesce key run only the latest co
     kind: "marker",
     value: { pleaseCheck: false },
   }, {
-    applyOptimistic: (operation) => optimisticValues.push(operation.value.pleaseCheck),
+    applyOptimistic: (operation, previous) => {
+      assert.equal(previous.value.pleaseCheck, true);
+      optimisticValues.push(operation.value.pleaseCheck);
+    },
     run: async (operation) => {
       events.push(`run:${operation.value.pleaseCheck}`);
     },
   });
 
   assert.equal(queue.getOperation("marker-1").status, "cancelled");
+  assert.equal(queue.getOperation("marker-1").value, null);
   assert.deepEqual(optimisticValues, [true, false]);
 
   releaseBlocker.resolve();
@@ -304,6 +308,7 @@ test("ordinary saves and idle checks do not copy unrelated editor operations", a
     },
   });
   await started.promise;
+  assert.equal(queue.anyActive((operation) => operation.value?.unrelated), true);
   const copies = t.mock.method(globalThis, "structuredClone");
   const save = () => queue.requestOperation({
     repoScope: "project",
@@ -313,6 +318,7 @@ test("ordinary saves and idle checks do not copy unrelated editor operations", a
   let idle;
   try {
     await save();
+    await queue.waitForIdle((operation) => operation.repoScope === "project");
     idle = queue.waitForIdle();
     await save();
     assert.equal(queue.anyActive(), true);
@@ -322,6 +328,29 @@ test("ordinary saves and idle checks do not copy unrelated editor operations", a
     release.resolve();
     await Promise.all([held.promise, idle]);
   }
+});
+
+test("completed uploads release their payloads and idle waits skip the diagnostic history", async (t) => {
+  const queue = createEditorOperationQueue();
+  const upload = { input: { dataBase64: "a".repeat(1024) } };
+  const write = queue.requestOperation({
+    repoScope: "other",
+    kind: "imageUpload",
+    value: upload,
+    metadata: { chapterId: "previous" },
+  }, {
+    run: ({ value }) => value.input.dataBase64.length,
+    onSuccess: (_result, operation) => assert.deepEqual(operation.value, upload),
+  });
+  assert.equal(await write.promise, 1024);
+  const record = queue.getOperation(write.operationId);
+  assert.equal(record.value, null);
+  assert.equal(record.status, "succeeded");
+  assert.equal(record.metadata.chapterId, "previous");
+
+  const copies = t.mock.method(globalThis, "structuredClone");
+  await queue.waitForIdle((op) => op.metadata?.chapterId === "current");
+  assert.equal(copies.mock.callCount(), 0);
 });
 
 test("a long session keeps pending saves and only recent completed operations", async () => {
@@ -385,18 +414,20 @@ test("evicting cancelled writes never runs them or loses the latest edit", async
   assert.equal(queue.activeCount(), 0);
 });
 
-test("subscribers see save failures and idle waits still resolve with the final snapshot", async () => {
+test("subscribers see save failures and idle waits resolve after the error is recorded", async () => {
   const queue = createEditorOperationQueue();
   const states = [];
   const unsubscribe = queue.subscribe((snapshot) => states.push(snapshot.operations.at(-1)?.status));
-  const write = queue.requestOperation({ repoScope: "project" }, {
+  const write = queue.requestOperation({ repoScope: "project", value: { text: "draft" } }, {
     run: async () => { throw new Error("save failed"); },
   });
   const idle = queue.waitForIdle();
   await assert.rejects(write.promise, /save failed/);
-  const snapshot = await idle;
+  await idle;
+  const snapshot = queue.getSnapshot();
   assert.equal(snapshot.activeCount, 0);
   assert.equal(snapshot.operations[0].error, "save failed");
+  assert.equal(snapshot.operations[0].value, null);
   unsubscribe();
   queue.reset();
   assert.deepEqual(states, ["queued", "running", "failed"]);

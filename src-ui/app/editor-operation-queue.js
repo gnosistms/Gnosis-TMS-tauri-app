@@ -35,7 +35,10 @@ function permissionDeniedError(result) {
   return error;
 }
 
-function snapshotEditorOperation(operation) {
+// Chapter and repo predicates usually only need IDs. Don't copy an upload
+// unless the predicate actually reads its value.
+function editorOperationDetails(operation) {
+  const value = operation.value;
   return {
     operationId: operation.operationId,
     repoScope: operation.repoScope,
@@ -44,7 +47,7 @@ function snapshotEditorOperation(operation) {
     coalesceKey: operation.coalesceKey,
     kind: operation.kind,
     status: operation.status,
-    value: cloneEditorOperationValue(operation.value),
+    get value() { return cloneEditorOperationValue(value); },
     metadata: cloneEditorOperationValue(operation.metadata),
     queuedAt: operation.queuedAt,
     startedAt: operation.startedAt,
@@ -53,6 +56,10 @@ function snapshotEditorOperation(operation) {
     supersededBy: operation.supersededBy,
     stale: operation.stale === true,
   };
+}
+
+function snapshotEditorOperation(operation) {
+  return { ...editorOperationDetails(operation) };
 }
 
 function normalizePermissionResult(result) {
@@ -93,7 +100,7 @@ export function createEditorOperationQueue(options = {}) {
 
   function emitChanged() {
     if (!listeners.size) return;
-    // Idle waits only need a snapshot once their matching writes have drained.
+    // Share one snapshot across subscribers. Idle waits never need one.
     let snapshot;
     const readSnapshot = () => (snapshot ??= getSnapshot());
     for (const listener of listeners) {
@@ -115,6 +122,8 @@ export function createEditorOperationQueue(options = {}) {
 
   function finishOperation(operation) {
     operation.handlers = null;
+    operation.value = null;
+    operation.invalidationKeys = null;
     // A reset or explicit clear may have removed a write while it was running.
     if (operationsById.get(operation.operationId) !== operation) return;
     forgetCoalesceKey(operation);
@@ -135,6 +144,7 @@ export function createEditorOperationQueue(options = {}) {
     previousOperation.error = "";
     try {
       previousOperation.handlers?.onCancel?.(snapshotEditorOperation(previousOperation));
+      return snapshotEditorOperation(previousOperation);
     } finally {
       finishOperation(previousOperation);
     }
@@ -156,7 +166,7 @@ export function createEditorOperationQueue(options = {}) {
     }
 
     if (previousOperation.status === "queued") {
-      markQueuedOperationCancelled(previousOperation, nextOperationId);
+      return markQueuedOperationCancelled(previousOperation, nextOperationId);
     } else if (previousOperation.status === "running") {
       previousOperation.supersededBy = nextOperationId;
       previousOperation.stale = true;
@@ -335,7 +345,7 @@ export function createEditorOperationQueue(options = {}) {
     for (const operation of operationsById.values()) {
       if (
         ACTIVE_EDITOR_OPERATION_STATUSES.has(operation.status)
-        && (typeof predicate !== "function" || predicate(snapshotEditorOperation(operation)))
+        && (typeof predicate !== "function" || predicate(editorOperationDetails(operation)))
       ) {
         return true;
       }
@@ -345,14 +355,14 @@ export function createEditorOperationQueue(options = {}) {
 
   function waitForIdle(predicate = null) {
     if (!anyActive(predicate)) {
-      return Promise.resolve(getSnapshot());
+      return Promise.resolve();
     }
 
     return new Promise((resolve) => {
-      const unsubscribe = onChange((readSnapshot) => {
+      const unsubscribe = onChange(() => {
         if (!anyActive(predicate)) {
           unsubscribe();
-          resolve(readSnapshot());
+          resolve();
         }
       });
     });
@@ -377,7 +387,7 @@ export function createEditorOperationQueue(options = {}) {
 
     let changed = false;
     for (const [operationId, operation] of operationsById.entries()) {
-      if (predicate(snapshotEditorOperation(operation))) {
+      if (predicate(editorOperationDetails(operation))) {
         forgetCoalesceKey(operation);
         operationsById.delete(operationId);
         finishedIds.delete(operationId);

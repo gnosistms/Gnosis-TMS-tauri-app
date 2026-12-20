@@ -6,7 +6,7 @@
 
 ## Implementation and measurement
 
-The queue keeps every pending write and the 32 most recently finished operations for diagnostics. Finishing a write drops its callbacks and removes its coalescing key only if it still owns that key. Callers keep their own promises. The queue builds a snapshot on demand for subscribers and when an idle wait resolves. Saved revisions remain on disk under the existing history system.
+The queue keeps every pending write and the 32 most recently finished operations for diagnostics. After the final callback, it releases the write payload, callbacks and invalidation keys. It removes the coalescing key only if the write still owns it. Callers keep their own promises. The queue builds snapshots on explicit request and for subscribers. Idle waits signal completion without copying history, and chapter filters can check active writes without copying their payloads. Saved revisions remain on disk under the existing history system.
 
 The regression tests check for copies of unrelated pending and completed writes, keep two writes pending during 4,000 completions, and supersede a running edit with 50 rapid requests. A browser check holds an image save open while another repository finishes 1,000 writes and verifies that completing the save preserves scroll position.
 
