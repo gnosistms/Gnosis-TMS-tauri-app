@@ -30,20 +30,16 @@ import {
 import { selectedProjectsTeam, selectedProjectsTeamInstallationId } from "./project-context.js";
 import {
   EDITOR_AI_REVIEW_MODE_FLUENCY,
-  buildEditorAiReviewRequest,
   editorAiReviewTargetSections,
   editorReviewLanguageByCode,
-  isEditorAiReviewCommentMode,
   normalizeEditorAiReviewMode,
   readEditorReviewRowFieldText,
   readEditorReviewRowImageCaption,
   selectedEditorReviewSourceLanguageCode,
 } from "./editor-ai-review-request.js";
 import { loadAssistantTargetLanguageHistory } from "./editor-ai-assistant-flow.js";
-import { loadEditorAiReviewQaHints } from "./editor-ai-qa.js";
 import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
-import { runEditorAiReviewPasses } from "./editor-ai-review-passes.js";
-import { invoke } from "./runtime.js";
+import { beginEditorReview, runRequestedEditorReview } from "./editor-fluency-ahead.js";
 import { state } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
 import { renderEditorRowScoped } from "./editor-row-scoped-render.js";
@@ -141,6 +137,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
     openAiReviewMissingKeyModal();
     render?.({ scope: "translate-sidebar" });
   };
+  const reserved = beginEditorReview(reviewRequest.requestKey, mode, context.rowId, context.languageCode);
   state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, reviewRequest);
   render?.({ scope: "translate-sidebar" });
 
@@ -189,35 +186,10 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
         throw new Error("The text changed during review. Run the review again.");
       }
     };
-    const reviewPass = async ([row]) => {
-      checkSnapshot();
-      const request = buildEditorAiReviewRequest({
-        chapterState: chapter, row, installationId, providerId, modelId, reviewMode: mode, fluencyTone,
-        sourceLanguageCode: context.sourceLanguageCode, targetLanguageCode: context.languageCode, targetLanguageHistory,
-      });
-      if (mode === "meaning" && context.sourceLanguageCode === context.languageCode) {
-        const source = editorAiReviewTargetSections(context.row, context.sourceLanguageCode, mode);
-        request.sourceText = context.text;
-        request.sourceFootnotes = source.footnotes;
-        request.sourceImageCaption = context.imageCaption;
-      }
-      if (mode !== EDITOR_AI_REVIEW_MODE_FLUENCY) {
-        const hints = await loadEditorAiReviewQaHints({
-          targetLanguageCode: context.languageCode,
-          rows: [{ rowId: context.rowId, text: request.latestTranslation,
-            footnote: serializeEditorFootnotesForLegacy(request.footnotes), imageCaption: request.imageCaption }],
-        });
-        checkSnapshot();
-        request.qaHints = hints.get(context.rowId) ?? [];
-      }
-      const reply = await invoke("run_ai_review", { request });
-      checkSnapshot();
-      return { rows: [reply], promptText: reply.promptText };
-    };
-    const rows = [context.row];
-    const result = isEditorAiReviewCommentMode(mode)
-      ? await reviewPass(rows)
-      : await runEditorAiReviewPasses({ rows, code: context.languageCode, mode }, reviewPass);
+    const result = await runRequestedEditorReview({
+      chapterState: chapter, rows: [context.row], installationId, providerId, modelId, reviewMode: mode, fluencyTone,
+      sourceLanguageCode: context.sourceLanguageCode, targetLanguageCode: context.languageCode, targetLanguageHistory,
+    }, reviewRequest, checkSnapshot, reserved);
     if (!isCurrent()) return;
     const [payload] = result.rows;
     const suggestedText = String(payload?.suggestedText ?? "");

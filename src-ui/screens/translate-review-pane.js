@@ -40,7 +40,7 @@ const reviewModes = {
   },
   fluency: {
     label: "Fluency",
-    tooltip: "Suggest more natural wording where the translation could read more smoothly, while expressing the same idea in the target language.",
+    tooltip: "Suggest more natural wording while keeping the same meaning. Fluency may also send the next row to the AI provider for review.",
     tooltipAlign: "end",
     cleanStatus: "Reads naturally",
     cleanMessage: "The translation reads naturally.",

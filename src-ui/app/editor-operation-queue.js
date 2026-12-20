@@ -4,6 +4,7 @@ import {
 } from "./repo-write-queue.js";
 
 const ACTIVE_EDITOR_OPERATION_STATUSES = new Set(["queued", "running"]);
+const RECENT_EDITOR_OPERATION_LIMIT = 32;
 
 let nextEditorOperationId = 1;
 
@@ -34,7 +35,10 @@ function permissionDeniedError(result) {
   return error;
 }
 
-function snapshotEditorOperation(operation) {
+// Chapter and repo predicates usually only need IDs. Don't copy an upload
+// unless the predicate actually reads its value.
+function editorOperationDetails(operation) {
+  const value = operation.value;
   return {
     operationId: operation.operationId,
     repoScope: operation.repoScope,
@@ -43,7 +47,7 @@ function snapshotEditorOperation(operation) {
     coalesceKey: operation.coalesceKey,
     kind: operation.kind,
     status: operation.status,
-    value: cloneEditorOperationValue(operation.value),
+    get value() { return cloneEditorOperationValue(value); },
     metadata: cloneEditorOperationValue(operation.metadata),
     queuedAt: operation.queuedAt,
     startedAt: operation.startedAt,
@@ -52,6 +56,10 @@ function snapshotEditorOperation(operation) {
     supersededBy: operation.supersededBy,
     stale: operation.stale === true,
   };
+}
+
+function snapshotEditorOperation(operation) {
+  return { ...editorOperationDetails(operation) };
 }
 
 function normalizePermissionResult(result) {
@@ -86,15 +94,18 @@ export function createEditorOperationQueue(options = {}) {
     : publishRepoInvalidation;
 
   const operationsById = new Map();
+  const finishedIds = new Set();
   const latestByCoalesceKey = new Map();
-  const promisesById = new Map();
   const listeners = new Set();
 
   function emitChanged() {
-    const snapshot = getSnapshot();
+    if (!listeners.size) return;
+    // Share one snapshot across subscribers. Idle waits never need one.
+    let snapshot;
+    const readSnapshot = () => (snapshot ??= getSnapshot());
     for (const listener of listeners) {
       try {
-        listener(snapshot);
+        listener(readSnapshot);
       } catch {}
     }
   }
@@ -103,12 +114,40 @@ export function createEditorOperationQueue(options = {}) {
     return !operation.coalesceKey || latestByCoalesceKey.get(operation.coalesceKey) === operation.operationId;
   }
 
+  function forgetCoalesceKey(operation) {
+    if (operation.coalesceKey && isLatestCoalescedOperation(operation)) {
+      latestByCoalesceKey.delete(operation.coalesceKey);
+    }
+  }
+
+  function finishOperation(operation) {
+    operation.handlers = null;
+    operation.value = null;
+    operation.invalidationKeys = null;
+    // A reset or explicit clear may have removed a write while it was running.
+    if (operationsById.get(operation.operationId) !== operation) return;
+    forgetCoalesceKey(operation);
+    // Keep a small diagnostic history in completion order. A slow pending
+    // write must survive any number of completions in other repositories.
+    finishedIds.add(operation.operationId);
+    if (finishedIds.size > RECENT_EDITOR_OPERATION_LIMIT) {
+      const oldest = finishedIds.values().next().value;
+      finishedIds.delete(oldest);
+      operationsById.delete(oldest);
+    }
+  }
+
   function markQueuedOperationCancelled(previousOperation, cancelledBy) {
     previousOperation.status = "cancelled";
     previousOperation.supersededBy = cancelledBy;
     previousOperation.finishedAt = nowIso();
     previousOperation.error = "";
-    previousOperation.handlers?.onCancel?.(snapshotEditorOperation(previousOperation));
+    try {
+      previousOperation.handlers?.onCancel?.(snapshotEditorOperation(previousOperation));
+      return snapshotEditorOperation(previousOperation);
+    } finally {
+      finishOperation(previousOperation);
+    }
   }
 
   function handlePreviousCoalescedOperation(coalesceKey, nextOperationId) {
@@ -127,7 +166,7 @@ export function createEditorOperationQueue(options = {}) {
     }
 
     if (previousOperation.status === "queued") {
-      markQueuedOperationCancelled(previousOperation, nextOperationId);
+      return markQueuedOperationCancelled(previousOperation, nextOperationId);
     } else if (previousOperation.status === "running") {
       previousOperation.supersededBy = nextOperationId;
       previousOperation.stale = true;
@@ -157,7 +196,6 @@ export function createEditorOperationQueue(options = {}) {
         operation.stale = true;
         operation.handlers?.onStaleSuccess?.(result, snapshotEditorOperation(operation));
         operation.handlers?.onStatusChange?.(snapshotEditorOperation(operation));
-        emitChanged();
         return result;
       }
 
@@ -174,7 +212,6 @@ export function createEditorOperationQueue(options = {}) {
         });
       }
       operation.handlers?.onStatusChange?.(snapshotEditorOperation(operation));
-      emitChanged();
       return result;
     } catch (error) {
       operation.finishedAt = nowIso();
@@ -185,15 +222,16 @@ export function createEditorOperationQueue(options = {}) {
         operation.stale = true;
         operation.handlers?.onStaleError?.(error, snapshotEditorOperation(operation));
         operation.handlers?.onStatusChange?.(snapshotEditorOperation(operation));
-        emitChanged();
         return { staleError: true };
       }
 
       operation.status = "failed";
       operation.handlers?.onError?.(error, snapshotEditorOperation(operation));
       operation.handlers?.onStatusChange?.(snapshotEditorOperation(operation));
-      emitChanged();
       throw error;
+    } finally {
+      finishOperation(operation);
+      emitChanged();
     }
   }
 
@@ -230,6 +268,7 @@ export function createEditorOperationQueue(options = {}) {
       handlers,
     };
 
+    finishedIds.delete(operationId);
     operationsById.set(operation.operationId, operation);
     if (coalesceKey) {
       latestByCoalesceKey.set(coalesceKey, operation.operationId);
@@ -257,10 +296,9 @@ export function createEditorOperationQueue(options = {}) {
         repoScope: operation.repoScope,
         operationId: operation.operationId,
       },
-      run: async () => runEditorOperation(operation.operationId),
+      run: () => runEditorOperation(operationId),
     });
     promise.catch(() => {});
-    promisesById.set(operation.operationId, promise);
 
     return {
       ...snapshotEditorOperation(operation),
@@ -295,11 +333,19 @@ export function createEditorOperationQueue(options = {}) {
     return operation ? ACTIVE_EDITOR_OPERATION_STATUSES.has(operation.status) : false;
   }
 
+  function activeCount() {
+    let count = 0;
+    for (const operation of operationsById.values()) {
+      if (ACTIVE_EDITOR_OPERATION_STATUSES.has(operation.status)) count += 1;
+    }
+    return count;
+  }
+
   function anyActive(predicate = null) {
     for (const operation of operationsById.values()) {
       if (
         ACTIVE_EDITOR_OPERATION_STATUSES.has(operation.status)
-        && (typeof predicate !== "function" || predicate(snapshotEditorOperation(operation)))
+        && (typeof predicate !== "function" || predicate(editorOperationDetails(operation)))
       ) {
         return true;
       }
@@ -309,25 +355,29 @@ export function createEditorOperationQueue(options = {}) {
 
   function waitForIdle(predicate = null) {
     if (!anyActive(predicate)) {
-      return Promise.resolve(getSnapshot());
+      return Promise.resolve();
     }
 
     return new Promise((resolve) => {
-      const unsubscribe = subscribe(() => {
+      const unsubscribe = onChange(() => {
         if (!anyActive(predicate)) {
           unsubscribe();
-          resolve(getSnapshot());
+          resolve();
         }
       });
     });
+  }
+
+  function onChange(listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   }
 
   function subscribe(listener) {
     if (typeof listener !== "function") {
       return () => {};
     }
-    listeners.add(listener);
-    return () => listeners.delete(listener);
+    return onChange((readSnapshot) => listener(readSnapshot()));
   }
 
   function clearOperationsWhere(predicate) {
@@ -337,9 +387,10 @@ export function createEditorOperationQueue(options = {}) {
 
     let changed = false;
     for (const [operationId, operation] of operationsById.entries()) {
-      if (predicate(snapshotEditorOperation(operation))) {
+      if (predicate(editorOperationDetails(operation))) {
+        forgetCoalesceKey(operation);
         operationsById.delete(operationId);
-        promisesById.delete(operationId);
+        finishedIds.delete(operationId);
         changed = true;
       }
     }
@@ -352,11 +403,12 @@ export function createEditorOperationQueue(options = {}) {
   function reset() {
     operationsById.clear();
     latestByCoalesceKey.clear();
-    promisesById.clear();
+    finishedIds.clear();
     emitChanged();
   }
 
   return {
+    activeCount,
     anyActive,
     clearOperationsWhere,
     getOperation,
@@ -381,6 +433,10 @@ export function getEditorOperationQueueSnapshot(filter = {}) {
 
 export function anyEditorOperationIsActive(predicate = null) {
   return defaultEditorOperationQueue.anyActive(predicate);
+}
+
+export function countActiveEditorOperations() {
+  return defaultEditorOperationQueue.activeCount();
 }
 
 export function waitForEditorOperationQueueIdle(predicate = null) {

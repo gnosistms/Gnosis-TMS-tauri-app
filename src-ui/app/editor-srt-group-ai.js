@@ -17,3 +17,17 @@ export function validSrtGroupAiResults(rows, payload, kind) {
   }
   return seen.size === expected.size;
 }
+
+// Bound requests, but validate the entire captured sentence before applying.
+export async function runSrtGroupAiBatches(members, kind, requestBatch) {
+  const results = [];
+  let promptText = "";
+  for (let offset = 0; offset < members.length; offset += 30) {
+    const rows = members.slice(offset, offset + 30);
+    const payload = await requestBatch(rows);
+    if (!validSrtGroupAiResults(rows, payload, kind)) throw new Error("AI did not return every subtitle exactly once. Nothing was applied; retry the group.");
+    results.push(...rows.map((row) => payload.rows.find((result) => result.rowId === row.rowId)));
+    promptText += payload.promptText ?? "";
+  }
+  return { rows: results, promptText };
+}

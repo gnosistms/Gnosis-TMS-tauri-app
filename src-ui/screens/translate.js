@@ -109,22 +109,30 @@ function resolvePreviewImageSrc(image) {
   return convertLocalFileSrc(image.filePath ?? "");
 }
 
+// Sidebar updates need the same filtered rows and permissions as a full render,
+// but neither the translation list HTML nor the preview document.
+function buildTranslateScreenModel(state) {
+  const model = buildEditorScreenViewModel(state);
+  return {
+    ...model,
+    mode: normalizeEditorMode(model.editorChapter?.mode),
+    actionConfig: state.aiSettings.actionConfig,
+    offlineMode: state.offline?.isEnabled === true,
+    authSession: state.auth?.session ?? null,
+  };
+}
+
 function buildTranslateScreenFrame(state) {
+  const model = buildTranslateScreenModel(state);
   const {
     chapter,
     editorChapter,
-    languages,
-    sourceCode,
-    targetCode,
     contentRows,
     editorFilters,
     editorReplace,
     collapsedLanguageCodes,
     editorFontSizePx,
-    sidebarTab,
-  } = buildEditorScreenViewModel(state);
-  const mode = normalizeEditorMode(editorChapter?.mode);
-  const authSession = state.auth?.session ?? null;
+  } = model;
   const titleText = chapter?.name ?? editorChapter?.fileTitle ?? "Translate";
   const displayTitle = middleTruncateTitle(titleText);
   const previewCode = selectedEditorPreviewLanguageCode(editorChapter);
@@ -182,22 +190,8 @@ function buildTranslateScreenFrame(state) {
   }
 
   return {
-    chapter,
-    editorChapter,
-    mode,
-    languages,
-    sourceCode,
-    targetCode,
+    ...model,
     previewCode,
-    actionConfig: state.aiSettings.actionConfig,
-    contentRows,
-    editorFilters,
-    editorReplace,
-    collapsedLanguageCodes,
-    editorFontSizePx,
-    sidebarTab,
-    offlineMode: state.offline?.isEnabled === true,
-    authSession,
     titleText,
     displayTitle,
     translateBody,
@@ -211,18 +205,11 @@ function renderTranslateEditorBodyFromFrame(frame) {
   const {
     mode,
     editorChapter,
-    languages,
-    sourceCode,
-    targetCode,
-    actionConfig,
-    contentRows,
     editorFilters,
     editorReplace,
     editorFontSizePx,
     translateBody,
-    authSession,
     previewBody,
-    offlineMode,
   } = frame;
 
   if (mode === EDITOR_MODE_PREVIEW) {
@@ -275,17 +262,7 @@ function renderTranslateEditorBodyFromFrame(frame) {
         </div>
       </div>
       <div class="translate-sidebar-scroll">
-        ${renderTranslateEditorSidebar(
-          editorChapter,
-          contentRows,
-          languages,
-          sourceCode,
-          targetCode,
-          actionConfig,
-          authSession,
-          offlineMode,
-          editorSessionCanWrite(editorChapter),
-        )}
+        ${renderTranslateSidebarFromModel(frame)}
       </div>
     </section>
   `;
@@ -346,31 +323,24 @@ export function renderTranslateHeaderDetail(state) {
 }
 
 export function renderTranslateSidebar(state) {
-  const frame = buildTranslateScreenFrame(state);
-  if (frame.mode === EDITOR_MODE_PREVIEW) {
+  return renderTranslateSidebarFromModel(buildTranslateScreenModel(state));
+}
+
+function renderTranslateSidebarFromModel(model) {
+  if (model.mode === EDITOR_MODE_PREVIEW) {
     return "";
   }
 
-  const {
-    editorChapter,
-    contentRows,
-    languages,
-    sourceCode,
-    targetCode,
-    authSession,
-    offlineMode,
-  } = buildTranslateScreenFrame(state);
-  const writeActionsAvailable = editorSessionCanWrite(frame.editorChapter);
   return renderTranslateEditorSidebar(
-    editorChapter,
-    contentRows,
-    languages,
-    sourceCode,
-    targetCode,
-    state.aiSettings.actionConfig,
-    authSession,
-    offlineMode,
-    writeActionsAvailable,
+    model.editorChapter,
+    model.contentRows,
+    model.languages,
+    model.sourceCode,
+    model.targetCode,
+    model.actionConfig,
+    model.authSession,
+    model.offlineMode,
+    editorSessionCanWrite(model.editorChapter),
   );
 }
 

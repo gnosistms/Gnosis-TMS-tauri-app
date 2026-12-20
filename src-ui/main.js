@@ -82,7 +82,7 @@ import {
   EDITOR_MODE_PREVIEW,
   normalizeEditorMode,
 } from "./app/editor-preview.js";
-import { getEditorOperationQueueSnapshot } from "./app/editor-operation-queue.js";
+import { anyEditorOperationIsActive, getEditorOperationQueueSnapshot } from "./app/editor-operation-queue.js";
 import { getRepoWriteQueueSnapshot } from "./app/repo-write-queue.js";
 import { hasPendingEditorWrites } from "./app/editor-persistence-flow.js";
 import {
@@ -1066,7 +1066,7 @@ function editorHasPendingDurableWrites() {
     state.screen === "translate"
     && (
       hasPendingEditorWrites(state.editorChapter)
-      || getEditorOperationQueueSnapshot().hasActiveOperations
+      || anyEditorOperationIsActive()
       || repoWriteSnapshot.hasActiveLocalWrites
       || repoWriteSnapshot.hasRunningRemoteSync
     )
@@ -1081,7 +1081,7 @@ function editorHasPendingDurableWrites() {
 configureAppUpdateInstallation(async () => {
   const saved = await flushDirtyEditorRows(render);
   if (!saved || hasPendingEditorWrites(state.editorChapter)
-      || getEditorOperationQueueSnapshot().hasActiveOperations
+      || anyEditorOperationIsActive()
       || getRepoWriteQueueSnapshot().hasActiveNonSyncWrites) {
     throw new Error("Changes are still being saved. Please wait, resolve any save errors, and try Restart to update again.");
   }

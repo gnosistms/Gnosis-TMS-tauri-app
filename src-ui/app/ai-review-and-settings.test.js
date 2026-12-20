@@ -392,6 +392,293 @@ test.afterEach(() => {
   resetSessionState();
 });
 
+async function installFluencyFixture(handler, rowCount = 2) {
+  const { applyEditorRegressionFixture } = await import("./editor-regression-fixture.js");
+  applyEditorRegressionFixture(state, {
+    rowCount, chapterStatus: "ready",
+    fieldsByRowId: {
+      "fixture-row-0001": { vi: "First" }, "fixture-row-0002": { vi: "Second" },
+      "fixture-row-0003": { vi: "Third" }, "fixture-row-0004": { vi: "Fourth" },
+    },
+  });
+  state.editorChapter.aiReviewStorageKey = null;
+  saveEditorFluencyTone("direct");
+  const calls = [];
+  invokeHandler = async (command, { request }) => {
+    if (command === "load_ai_provider_secret") return "test-key";
+    if (command !== "run_ai_review") return null;
+    calls.push(request);
+    return handler?.(request, calls.length) ?? { reviewed: true };
+  };
+  return calls;
+}
+
+// The model mock resolves immediately. Let the scheduled lookahead run too.
+async function reviewFixtureRow(index, mode = "fluency") {
+  state.editorChapter.activeRowId = state.editorChapter.rows[index].rowId;
+  await runEditorAiReview(() => {}, mode);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function holdNextProviderCheck() {
+  const started = createDeferred();
+  const key = createDeferred();
+  const original = invokeHandler;
+  invokeHandler = (command, payload) => {
+    if (command !== "load_ai_provider_secret") return original(command, payload);
+    invokeHandler = original;
+    started.resolve();
+    return key.promise;
+  };
+  return { started: started.promise, release: () => key.resolve("test-key") };
+}
+
+for (const [field, change] of [
+  ["source", (row) => { row.fields.es = "Nuevo"; }],
+  ["translation", (row) => { row.fields.vi = "Changed"; }],
+  ["footnote", (row) => { row.footnotes.vi = "[1] Changed"; }],
+  ["caption", (row) => { row.imageCaptions.vi = "Changed"; }],
+  ["tone", () => saveEditorFluencyTone("formal")],
+  ["glossary", () => {
+    state.editorChapter.glossary.matcherModel = buildEditorGlossaryModel({
+      sourceLanguage: { code: "es" }, targetLanguage: { code: "vi" }, terms: [],
+    });
+  }],
+]) {
+  test(`Fluency discards a prepared result after a change to the ${field}`, async () => {
+    const calls = await installFluencyFixture();
+    await reviewFixtureRow(0);
+    assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second"]);
+    change(state.editorChapter.rows[1]);
+    await reviewFixtureRow(1);
+    assert.equal(calls.length, 3);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "ready");
+  });
+}
+
+test("Fluency background failures stay hidden and a click retries normally", async () => {
+  const calls = await installFluencyFixture((request, call) => {
+    if (call === 2) throw new Error("Review service unavailable");
+  });
+  await reviewFixtureRow(0);
+  assert.equal(calls.length, 2);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "idle");
+  assert.equal(state.aiReviewMissingKeyModal.isOpen, false);
+  await reviewFixtureRow(1);
+  assert.equal(calls.length, 3);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "ready");
+});
+
+for (const failedPass of [1, 4]) {
+  test(`Fluency reports a failure on pass ${failedPass} after a click without restarting the review`, async () => {
+    const pending = createDeferred();
+    const message = failedPass === 1 ? "429 Too many requests" : "Invalid provider response";
+    let passes = 0;
+    await installFluencyFixture(({ latestTranslation }) => {
+      if (latestTranslation === "First") return { reviewed: true };
+      passes++;
+      if (passes === failedPass) return pending.promise;
+      return { suggestedText: latestTranslation + "!" };
+    });
+    await reviewFixtureRow(0);
+    const click = reviewFixtureRow(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pending.reject(new Error(message));
+    await click;
+
+    const review = currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi");
+    assert.equal(passes, failedPass);
+    assert.equal(review.status, "error");
+    assert.equal(review.error, message);
+    assert.equal(state.editorChapter.rows[1].fields.vi, "Second");
+    await reviewFixtureRow(1);
+    assert.equal(passes, failedPass + 4);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "ready");
+  });
+}
+
+test("A Fluency failure during the clicked row's provider check is reported once", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture((request, call) => call === 2 ? pending.promise : { reviewed: true });
+  await reviewFixtureRow(0);
+  const check = holdNextProviderCheck();
+  const click = reviewFixtureRow(1);
+  await check.started;
+  pending.reject(new Error("Review service unavailable"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check.release();
+  await click;
+  assert.equal(calls.length, 2);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").error, "Review service unavailable");
+});
+
+for (const fails of [false, true]) {
+  test(`A later click cannot discard a reserved Fluency ${fails ? "error" : "result"} during provider checks`, async () => {
+    const pending = createDeferred();
+    const calls = await installFluencyFixture((request, call) => call === 2 ? pending.promise : { reviewed: true }, 3);
+    await reviewFixtureRow(0);
+    const check = holdNextProviderCheck();
+    const click = reviewFixtureRow(1);
+    await check.started;
+    if (fails) {
+      pending.reject(new Error("429 Too many requests"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await reviewFixtureRow(2, "grammar");
+    if (!fails) pending.resolve({ reviewed: true });
+    check.release();
+    await click;
+    const review = currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi");
+    assert.deepEqual(calls.map(({ latestTranslation }) => latestTranslation), ["First", "Second", "Third"]);
+    assert.equal(review.status, fails ? "error" : "ready");
+    if (fails) assert.equal(review.error, "429 Too many requests");
+  });
+}
+
+test("Skipping a prepared row stops further passes before the new provider check completes", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture((request, call) => call === 2 ? pending.promise : { reviewed: true }, 3);
+  await reviewFixtureRow(0);
+  const check = holdNextProviderCheck();
+  const click = reviewFixtureRow(2);
+  await check.started;
+  pending.resolve({ suggestedText: "Unused correction" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check.release();
+  await click;
+  assert.deepEqual(calls.map(({ latestTranslation }) => latestTranslation), ["First", "Second", "Third"]);
+});
+
+test("Skipping a grouped sentence stops its background passes before the new save finishes", async () => {
+  const { runSrtGroupAi } = await import("./editor-srt-group-ai-flow.js");
+  const { applyEditorRegressionFixture } = await import("./editor-regression-fixture.js");
+  const fieldsByRowId = {};
+  for (let i = 1; i <= 6; i++) {
+    fieldsByRowId[`fixture-row-000${i}`] = { es: i % 2 ? "fragment" : "sentence.", vi: `cue ${i}` };
+  }
+  applyEditorRegressionFixture(state, { srt: true, rowCount: 6, fieldsByRowId, chapterStatus: "ready" });
+  state.editorChapter.srtViewMode = "group-fragments";
+  saveEditorFluencyTone("direct");
+  const pending = createDeferred();
+  const save = createDeferred();
+  const calls = [];
+  invokeHandler = async (command, { request }) => {
+    if (command === "load_ai_provider_secret") return "test-key";
+    if (command !== "run_ai_review_batch") return null;
+    calls.push(request.rows[0].rowId);
+    const second = calls.length === 2;
+    if (second) await pending.promise;
+    return { rows: request.rows.map(({ rowId }) => ({
+      rowId, suggestedText: second ? "Unused revision" : "", reviewed: !second,
+    })) };
+  };
+  const review = (index, flushDirtyEditorRows) => {
+    state.editorChapter.activeRowId = state.editorChapter.rows[index].rowId;
+    return runSrtGroupAi(() => {}, "fluency", null, { flushDirtyEditorRows, fluencyTone: "direct" });
+  };
+  await review(0, async () => true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const click = review(4, () => save.promise);
+  pending.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  save.resolve(true);
+  await click;
+  assert.deepEqual(calls, ["fixture-row-0001", "fixture-row-0003", "fixture-row-0005"]);
+});
+
+test("A skipped row cannot hold up a click or start another background pass", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture(({ latestTranslation }) => {
+    if (latestTranslation === "Second") return pending.promise;
+  }, 4);
+  await reviewFixtureRow(0);
+  await reviewFixtureRow(2);
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second", "Third"]);
+  pending.resolve({ suggestedText: "Stale suggestion" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second", "Third", "Fourth"]);
+});
+
+for (const [label, mode] of [["Grammar", "grammar"], ["Full review", "meaning"]]) {
+  test(`${label} stops unclaimed Fluency passes while the new review runs`, async () => {
+    const background = createDeferred();
+    const foreground = createDeferred();
+    const started = createDeferred();
+    const calls = await installFluencyFixture(({ latestTranslation, reviewMode }) => {
+      if (latestTranslation === "Second") return background.promise;
+      if (reviewMode === mode) {
+        started.resolve();
+        return foreground.promise;
+      }
+    }, 3);
+    await reviewFixtureRow(0);
+    const click = reviewFixtureRow(2, mode);
+    await started.promise;
+    background.resolve({ suggestedText: "Unused revision" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    foreground.resolve({ reviewed: true });
+    await click;
+
+    assert.deepEqual(calls.map(({ reviewMode, latestTranslation }) => [reviewMode, latestTranslation]),
+      [["fluency", "First"], ["fluency", "Second"], [mode, "Third"]]);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "idle");
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0003", "vi").status, "ready");
+  });
+}
+
+test("A mode switch preserves a Fluency review already taken over by a click", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture(({ latestTranslation }) => {
+    if (latestTranslation === "Second") return pending.promise;
+  }, 3);
+  await reviewFixtureRow(0);
+  const click = reviewFixtureRow(1);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await reviewFixtureRow(2, "grammar");
+  pending.resolve({ suggestedText: "Revised second" });
+  await click;
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second", "Third", "Revised second"]);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").suggestedText, "Revised second");
+});
+
+test("Rechecking the same row leaves the next prepared result available once", async () => {
+  const calls = await installFluencyFixture();
+  await reviewFixtureRow(0);
+  await reviewFixtureRow(0);
+  await reviewFixtureRow(1);
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second", "First"]);
+  await reviewFixtureRow(1);
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second", "First", "Second"]);
+});
+
+test("Fluency stops at a blank row and never chains into later rows", async () => {
+  const calls = await installFluencyFixture(undefined, 3);
+  state.editorChapter.rows[1].fields.vi = " ";
+  await reviewFixtureRow(0);
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First"]);
+});
+
+test("Leaving the chapter while Fluency runs prevents further background calls", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture(({ latestTranslation }) => {
+    if (latestTranslation === "Second") return pending.promise;
+  });
+  await reviewFixtureRow(0);
+  state.screen = "projects";
+  state.editorChapter = createEditorChapterState();
+  pending.resolve({ suggestedText: "No longer relevant" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls.map((request) => request.latestTranslation), ["First", "Second"]);
+  assert.deepEqual(state.editorChapter.aiReviews, {});
+});
+
+test("Grammar and Full review never prepare another row", async () => {
+  const calls = await installFluencyFixture();
+  await reviewFixtureRow(0, "grammar");
+  await reviewFixtureRow(0, "meaning");
+  assert.deepEqual(calls.map((request) => request.reviewMode), ["grammar", "meaning"]);
+});
+
 test("runEditorAiReview opens the missing-key modal when no saved key exists", async () => {
   installTranslateFixture();
   invokeHandler = async (command) => {
@@ -3707,6 +3994,38 @@ test("applyEditorAiReview does not wait for durable row persistence", async () =
   assert.equal(state.editorChapter.rows[0].fields.vi, "Texto revisado");
   assert.equal(state.editorChapter.rows[0].saveStatus, "saving");
   assert.equal(rowOneReview().status, "idle");
+});
+
+test("a partial review apply keeps the remaining diff and uses the normal save renderer", async () => {
+  const before = "Take the red book and the small bag.";
+  const after = "Take the blue book and the big bag.";
+  installTranslateFixture({ fields: { vi: before } });
+  const review = {
+    status: "ready", rowId: "row-1", languageCode: "vi", requestKey: "req-1",
+    sourceText: before, suggestedText: after,
+  };
+  state.editorChapter = setEditorAiReview(state.editorChapter, review);
+  const renders = [];
+  const render = ({ scope }) => renders.push([scope, rowOneReview().status]);
+  await applyEditorAiReview(render, {
+    updateEditorRowFieldValue(_rowId, languageCode, value) {
+      state.editorChapter.rows[0].fields[languageCode] = value;
+    },
+    async persistEditorRowOnBlur(callback) {
+      assert.equal(callback, render);
+      callback({ scope: "translate-sidebar" });
+      return true;
+    },
+  }, { ...review, kind: "field", marker: null, before, after, index: 1 });
+
+  assert.equal(state.editorChapter.rows[0].fields.vi, "Take the blue book and the small bag.");
+  assert.equal(rowOneReview().suggestedText, after);
+  assert.deepEqual(renders, [
+    ["translate-sidebar", "applying"],
+    ["translate-visible-rows", "applying"],
+    ["translate-sidebar", "applying"],
+    ["translate-sidebar", "ready"],
+  ]);
 });
 
 test("applyEditorAiReview applies footnote and image caption suggestions separately", async () => {

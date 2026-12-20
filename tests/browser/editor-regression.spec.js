@@ -7752,7 +7752,7 @@ test.describe("editor regressions", () => {
       await page.evaluate(() => {
         globalThis.__gnosisMockTauriHandlers = {
           async save_gtms_editor_language_image_url() {
-            await new Promise((resolve) => window.setTimeout(resolve, 900));
+            await new Promise((resolve) => { window.releaseImageSave = resolve; });
             return null;
           },
         };
@@ -7768,7 +7768,8 @@ test.describe("editor regressions", () => {
       );
       await expect(urlInput).toBeVisible();
       await urlInput.fill("https://example.com/pending.png");
-      await urlInput.press("Enter");
+      await urlInput.press(await editorSaveShortcut(page));
+      await page.waitForFunction(() => typeof window.releaseImageSave === "function");
 
       // The user scrolls away with the wheel while the save is in flight.
       const containerBox = await page.locator(".translate-main-scroll").boundingBox();
@@ -7784,14 +7785,28 @@ test.describe("editor regressions", () => {
       const scrolledTo = await readTranslateScrollTop(page);
       expect(scrolledTo).toBeGreaterThan(0);
 
-      await expect.poll(async () => {
-        const mockState = await readMockTauriState(page);
-        return mockState?.invocations?.some(
-          (entry) => entry.command === "save_gtms_editor_language_image_url",
-        ) ?? false;
-      }).toBe(true);
-      // Let the delayed save resolve and any (buggy) viewport restore fire.
-      await page.waitForTimeout(1400);
+      // Turn over the recent history in another repo while this save is held.
+      const pending = await page.evaluate(async () => {
+        const { requestEditorOperation, getEditorOperationQueueSnapshot, waitForEditorOperationQueueIdle } =
+          await import("/app/editor-operation-queue.js");
+        for (let i = 0; i < 1000; i += 1) {
+          await requestEditorOperation({
+            repoScope: "other-project",
+            kind: "marker",
+            value: { row: i },
+          }, { run: async () => {} }).promise;
+        }
+        const snapshot = getEditorOperationQueueSnapshot();
+        window.releaseImageSave();
+        await waitForEditorOperationQueueIdle();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {
+          retained: snapshot.operations.length,
+          running: snapshot.operations.filter((op) => op.status === "running").map((op) => op.kind),
+        };
+      });
+      expect(pending.running).toEqual(["imageUrl"]);
+      expect(pending.retained).toBeLessThan(1000);
 
       expect(Math.abs((await readTranslateScrollTop(page)) - scrolledTo)).toBeLessThan(48);
     });
@@ -8210,7 +8225,7 @@ test("Fluency restores the last locally selected tone on a fresh app launch", as
   }
 });
 
-test("Fluency keeps review modes on one line and shows Apply above them", async ({ page }) => {
+test("Fluency keeps review modes on one line and shows Apply above them", async ({ page, browserName }) => {
   const rowId = "fixture-row-0001";
   const original = "She gave a nod of her head.";
   const revision = "She nodded.";
@@ -8282,9 +8297,11 @@ test("Fluency keeps review modes on one line and shows Apply above them", async 
   await expect(toneTrigger).toBeFocused();
   await expect(tones).toBeHidden();
   await toneTrigger.press("Enter");
-  await direct.press("Shift+Tab");
+  // macOS WebKit includes buttons in keyboard navigation with Option+Tab.
+  const tabKey = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await direct.press(`Shift+${tabKey}`);
   await expect(standard).toBeFocused();
-  await standard.press("Tab");
+  await standard.press(tabKey);
   await expect(direct).toBeFocused();
   await expect(direct).toHaveAttribute("data-tooltip", "Simple, clear, direct, modern");
   await direct.press("Enter");
@@ -8437,6 +8454,116 @@ for (const [label, mode] of [["Full review", "meaning"], ["Grammar", "grammar"],
     expect(modelCalls.map(({ payload }) => payload.request.latestTranslation)).toEqual([original, intermediate, revision]);
   });
 }
+
+test("Fluency prepares only the next visible row and reveals it on click", async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      async run_ai_review({ request }) {
+        const text = request.latestTranslation;
+        if (text === "Review first") {
+          await new Promise((resolve) => { window.finishFirst = resolve; });
+        }
+        if (text === "Review second") return { suggestedText: "Review revised" };
+        if (text === "Review third") {
+          await new Promise((resolve) => { window.finishThird = resolve; });
+        }
+        return { reviewed: true, suggestedText: "" };
+      },
+    };
+  });
+  const ids = ["fixture-row-0001", "fixture-row-0002", "fixture-row-0003", "fixture-row-0004"];
+  await mountEditorFixture(page, {
+    rowCount: 4, chapterStatus: "ready", searchQuery: "Review",
+    fieldsByRowId: {
+      [ids[0]]: { vi: "Review first" }, [ids[1]]: { vi: "Hidden" },
+      [ids[2]]: { vi: "Review second" }, [ids[3]]: { vi: "Review third" },
+    },
+  }, { mockTauri: true });
+  const calls = async () => (await readMockTauriState(page)).invocations
+    .filter(({ command }) => command === "run_ai_review").map(({ payload }) => payload.request.latestTranslation);
+  await activateMainEditorField(page, ids[0], "vi");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  const review = page.locator('[data-editor-review-section="ai-review"]');
+  const fluency = review.getByRole("button", { name: "Fluency", exact: true });
+  await fluency.click();
+  await page.waitForFunction(() => window.finishFirst);
+  expect(await calls()).toEqual(["Review first"]);
+  await page.evaluate(() => window.finishFirst());
+  const prepared = ["Review first", "Review second", "Review revised"];
+  await expect.poll(calls).toEqual(prepared);
+  await expect(review).toContainText("The translation reads naturally.");
+  await activateMainEditorField(page, ids[2], "vi");
+  await expect(fluency).toBeEnabled();
+  await expect(review.locator("[data-ai-review-diff-part]")).toHaveCount(0);
+  expect(await page.evaluate(async (id) => {
+    const { state } = await import("/app/state.js");
+    const { currentEditorAiReviewForSelection } = await import("/app/editor-ai-review-state.js");
+    return currentEditorAiReviewForSelection(state.editorChapter, id, "vi").status;
+  }, ids[2])).toBe("idle");
+  expect(await calls()).toEqual(prepared);
+  await fluency.click();
+  await expect(review.locator("[data-ai-review-diff-part]")).toContainText("revised");
+  await page.waitForFunction(() => window.finishThird);
+  await activateMainEditorField(page, ids[3], "vi");
+  await expect(fluency).toBeEnabled();
+  await fluency.click();
+  await expect(fluency).toHaveAttribute("aria-busy", "true");
+  await page.evaluate(() => window.finishThird());
+  await expect(review).toContainText("The translation reads naturally.");
+  expect(await calls()).toEqual([...prepared, "Review third"]);
+  await fluency.click();
+  await expect.poll(calls).toEqual([...prepared, "Review third", "Review third"]);
+  await page.evaluate(() => window.finishThird());
+  await expect(review).toContainText("The translation reads naturally.");
+});
+
+test("Fluency accepts another change while the first save is pending", async ({ page }) => {
+  const rowId = "fixture-row-0001";
+  const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";
+  const revision = "She noticed a blue book on the desk. Later, a huge bird flew to the doorway.";
+  await page.addInitScript((revision) => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      run_ai_review: ({ request }) => request.latestTranslation === revision
+        ? { reviewed: true } : { suggestedText: revision },
+      async update_gtms_editor_row_fields({ input }) {
+        // Hold just the first write. The next one uses the fixture's normal history.
+        delete globalThis.__gnosisMockTauriHandlers.update_gtms_editor_row_fields;
+        await new Promise((resolve) => { globalThis.__finishFirstReviewSave = resolve; });
+        return { status: "saved", row: {
+          rowId: input.rowId, lifecycleState: "active", textStyle: "paragraph",
+          fields: input.fields, footnotes: input.footnotes, imageCaptions: input.imageCaptions,
+          images: {}, fieldStates: {},
+        } };
+      },
+    };
+  }, revision);
+  await mountEditorFixture(page, {
+    rowCount: 100, chapterStatus: "ready", fieldsByRowId: { [rowId]: { vi: original } },
+  }, { mockTauri: true });
+  const field = await activateMainEditorField(page, rowId, "vi");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  await page.getByRole("button", { name: "Fluency", exact: true }).click();
+  const parts = page.locator("[data-ai-review-diff-part]");
+  const pending = page.locator('[data-editor-review-section="last-update"] .history-group__spinner');
+  await parts.filter({ hasText: "blue" }).click();
+  await page.waitForFunction(() => typeof globalThis.__finishFirstReviewSave === "function");
+  await expect(pending).toBeVisible();
+  await expect(parts).toHaveCount(2);
+  await parts.filter({ hasText: "huge" }).click();
+  const accepted = revision.replace("doorway", "window");
+  await expect(field).toHaveValue(accepted);
+  await expect(field).toBeFocused();
+  await expect(parts).toHaveCount(1);
+  await expect(pending).toBeVisible();
+
+  await page.evaluate(() => globalThis.__finishFirstReviewSave());
+  await expect.poll(async () => (await readMockTauriState(page))
+    .histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText).toBe(accepted);
+  await expect(pending).toHaveCount(0);
+  await expect(parts).toHaveText(/doorway/);
+});
 
 test("AI review remains visible after editing, replacing the review, and reopening the file", async ({ page }) => {
   await page.addInitScript(() => {
