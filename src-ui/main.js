@@ -85,6 +85,7 @@ import {
 import { anyEditorOperationIsActive, getEditorOperationQueueSnapshot } from "./app/editor-operation-queue.js";
 import { getRepoWriteQueueSnapshot } from "./app/repo-write-queue.js";
 import { hasPendingEditorWrites } from "./app/editor-persistence-flow.js";
+import { clearEditorFluencyAhead } from "./app/editor-fluency-ahead.js";
 import {
   persistCurrentEditorLocation,
   prepareEditorLocationBeforeRender,
@@ -920,6 +921,7 @@ function renderWithOptionsImpl(options = {}) {
   }
 
   const previousScreen = app.firstElementChild?.getAttribute("data-screen") ?? null;
+  if (previousScreen === "translate" && state.screen !== "translate") clearEditorFluencyAhead();
   const previousTranslateWasPreview =
     previousScreen === "translate"
     && app.querySelector(".translate-layout--preview") instanceof HTMLElement;

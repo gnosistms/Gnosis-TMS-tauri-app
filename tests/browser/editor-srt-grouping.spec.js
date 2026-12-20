@@ -626,6 +626,9 @@ test("Fluency prepares one grouped sentence without opening an edit or showing a
     const { state } = await import("/app/state.js");
     return Object.values(state.editorChapter.srtGroupEdits).map((edit) => edit.firstRowId);
   })).not.toContain("fixture-row-0004");
+  await page.getByRole("button", { name: "Full review", exact: true }).click();
+  await expect(page.getByText("Your translation looks good!", { exact: true })).toBeVisible();
+  expected.push("target1 target2 target3");
   await page.locator('[data-editor-display-field][data-row-id="fixture-row-0004"][data-language-code="vi"]').click();
   await expect(clean).toHaveCount(0);
   await fluency.click();

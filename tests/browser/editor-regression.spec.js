@@ -8518,6 +8518,54 @@ test("Fluency prepares only the next visible row and reveals it on click", async
   await expect(review).toContainText("The translation reads naturally.");
 });
 
+test("Fluency keeps the next suggestion through source focus, Grammar and a long pause", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      async run_ai_review({ request }) {
+        if (request.latestTranslation === "Second draft") {
+          await new Promise((resolve) => { window.finishSecond = resolve; });
+          return { suggestedText: "Second revision" };
+        }
+        return { reviewed: true, suggestedText: "" };
+      },
+    };
+  });
+  const first = "fixture-row-0001";
+  const second = "fixture-row-0002";
+  await mountEditorFixture(page, {
+    rowCount: 3, chapterStatus: "ready",
+    fieldsByRowId: { [first]: { vi: "First" }, [second]: { vi: "Second draft" }, "fixture-row-0003": { vi: "Third" } },
+  }, { mockTauri: true });
+  const calls = async () => (await readMockTauriState(page)).invocations
+    .filter(({ command }) => command === "run_ai_review").map(({ payload }) => payload.request.latestTranslation);
+  const prepared = () => page.evaluate(async () => {
+    const { queryClient } = await import("/app/query-client.js");
+    return queryClient.getQueryState(["editorFluencyAhead"])?.status;
+  });
+  await activateMainEditorField(page, first, "vi");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  const fluency = page.getByRole("button", { name: "Fluency", exact: true });
+  await fluency.click();
+  await page.waitForFunction(() => window.finishSecond);
+  await activateMainEditorField(page, first, "es");
+  await page.evaluate(() => window.finishSecond());
+  await expect.poll(prepared).toBe("success");
+  await activateMainEditorField(page, first, "vi");
+  await page.getByRole("button", { name: "Grammar", exact: true }).click();
+  await expect(page.getByText("Spelling and grammar look good!", { exact: true })).toBeVisible();
+  await page.clock.fastForward(6 * 60_000);
+  await activateMainEditorField(page, second, "vi");
+  await fluency.click();
+  await expect(page.locator("[data-ai-review-diff-part]")).toContainText("revision");
+  await expect.poll(calls).toEqual(["First", "Second draft", "Second revision", "First", "Third"]);
+  await expect.poll(prepared).toBe("success");
+  await page.locator('[data-nav-target="projects"]').click();
+  await expect(page.locator("h1.page-header__title")).toHaveText("Projects");
+  await expect.poll(prepared).toBeUndefined();
+});
+
 test("Fluency accepts another change while the first save is pending", async ({ page }) => {
   const rowId = "fixture-row-0001";
   const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";

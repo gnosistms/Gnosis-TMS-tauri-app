@@ -39,7 +39,7 @@ import {
 } from "./editor-ai-review-request.js";
 import { loadAssistantTargetLanguageHistory } from "./editor-ai-assistant-flow.js";
 import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
-import { beginEditorReview, runRequestedEditorReview } from "./editor-fluency-ahead.js";
+import { beginEditorReview, runRequestedEditorReview, scheduleNextFluencyReview } from "./editor-fluency-ahead.js";
 import { state } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
 import { renderEditorRowScoped } from "./editor-row-scoped-render.js";
@@ -186,10 +186,11 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
         throw new Error("The text changed during review. Run the review again.");
       }
     };
-    const result = await runRequestedEditorReview({
+    const reviewOptions = {
       chapterState: chapter, rows: [context.row], installationId, providerId, modelId, reviewMode: mode, fluencyTone,
       sourceLanguageCode: context.sourceLanguageCode, targetLanguageCode: context.languageCode, targetLanguageHistory,
-    }, reviewRequest, checkSnapshot, reserved);
+    };
+    const result = await runRequestedEditorReview(reviewOptions, checkSnapshot, reserved);
     if (!isCurrent()) return;
     const [payload] = result.rows;
     const suggestedText = String(payload?.suggestedText ?? "");
@@ -215,6 +216,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
       promptText: result.promptText,
       reviewed: payload?.reviewed,
     });
+    scheduleNextFluencyReview(reviewOptions, reviewRequest.requestKey);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (errorMeansMissingAiKey(message)) {

@@ -1,5 +1,26 @@
 # Fluency review ahead
 
+## Keep the next review while working on the current row
+
+1. Reproduce the duplicate request with a delayed provider and a completed
+   result. Cover changes of review mode, field focus, and grouped subtitles.
+2. Keep the single prepared review independent of actions on the current row.
+   Check the prepared row's inputs and session before reuse. Preserve the
+   existing behavior for skipped rows, failures, and one-time consumption.
+3. Verify the affected flows with unit tests and the browser fixtures in
+   WebKit and Chromium. Check the frontend suite, build, and unused exports.
+
+Six new regression cases failed before the fix and passed afterward. In both
+WebKit and Chromium, the mock provider received no duplicate request after
+Grammar, Full review, or switching to the source while the check was running.
+The browser tests also verified reuse after a simulated six-minute pause,
+cleanup on exit, and reuse for grouped subtitles.
+
+All 3,644 frontend tests and 26 workflow tests passed. The production build
+passed and the unused-code audit reported the existing 348 files and 31
+exports. Of 44 selected browser tests, 43 passed. The WebKit test for saving
+a draft when opening a glossary term also failed on the unmodified checkout.
+
 ## Second PR 473 follow-up
 
 1. Reproduce skipped and overlapping review clicks while provider checks are delayed. Reserve a matching background request at click time, stop skipped work before another pass, and validate the full input before using a result. Cover both ordinary rows and grouped subtitles.
@@ -32,6 +53,13 @@
 
 The current review finishes first. One temporary TanStack query prepares the
 next row in display order. An empty or unsafe next row ends the lookahead.
+Running Grammar or Full review on the current row, applying a suggestion,
+or moving focus to the source keeps that check running. A completed result
+stays available in memory during the chapter session, even after a long
+pause. The next Fluency click uses it once if the input still matches.
+Changing the prepared text, tone, glossary, or model requires a new check.
+Leaving the editor or switching chapters clears unclaimed work.
+
 The Fluency tooltip mentions that this can send the next row to the provider.
 Stopping early can spend one unused review, including its confirmation passes.
 An already submitted provider call may overlap a click elsewhere. The clicked

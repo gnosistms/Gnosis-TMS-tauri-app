@@ -61,6 +61,7 @@ import {
 } from "./editor-ai-review-flow.js";
 import { applyEditorAiReviewLoaded, currentEditorAiReviewForSelection } from "./editor-ai-review-state.js";
 import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
+import { clearEditorFluencyAhead } from "./editor-fluency-ahead.js";
 import { normalizeEditorRowAiReviewMode } from "./editor-ai-review-request.js";
 import {
   cancelEditorAiReviewAllModal as cancelEditorAiReviewAllModalFlow,
@@ -785,6 +786,7 @@ export async function openTranslateChapter(render, chapterId) {
   ) {
     let opened = false;
     try {
+      clearEditorFluencyAhead();
       await syncAndStopEditorBackgroundSyncSession(render);
       opened = await openTranslateChapterFlow(render, chapterId, editorChapterLoadOperations());
       if (state.screen === "translate" && state.editorChapter?.chapterId === chapterId && state.editorChapter.status === "ready") {
