@@ -202,7 +202,7 @@ function applyOptimisticHistoryForRow(render, rowId, languageCode, operation, op
     entry,
   );
   if (state.editorChapter !== previousChapter) {
-    render?.({ scope: "translate-sidebar" });
+    render?.({ scope: "translate-history" });
     schedulePendingLocalSaveStatusRefresh(render, operation.operationId);
   }
 }
@@ -230,7 +230,7 @@ function schedulePendingLocalSaveStatusRefresh(render, operationId) {
       (entry) => entry?.optimistic === true && entry.operationId === operationId,
     );
     if (stillPending) {
-      render({ scope: "translate-sidebar" });
+      render({ scope: "translate-history" });
     }
   }, PENDING_LOCAL_SAVE_STATUS_REFRESH_MS);
 }
@@ -269,7 +269,7 @@ function updateOptimisticHistoryStatusForOperation(render, operation) {
       entries: nextEntries,
     },
   };
-  render?.({ scope: "translate-sidebar" });
+  render?.({ scope: "translate-history" });
 }
 
 function removeOptimisticHistoryForOperation(render, operation) {
@@ -283,7 +283,7 @@ function removeOptimisticHistoryForOperation(render, operation) {
     operation.operationId,
   );
   if (state.editorChapter !== previousChapter) {
-    render?.({ scope: "translate-sidebar" });
+    render?.({ scope: "translate-history" });
   }
 }
 
@@ -1492,7 +1492,6 @@ export async function toggleEditorRowFieldMarker(
       };
       reconcileDirtyTrackedEditorRows([value.rowId]);
       renderEditorRowScoped(render, value.rowId, "marker-saved");
-      render?.({ scope: "translate-sidebar" });
 
       if (
         activeHistoryIncludesAnyRow([value.rowId])
@@ -1500,6 +1499,7 @@ export async function toggleEditorRowFieldMarker(
       ) {
         loadActiveEditorFieldHistory(render, {
           clearOptimisticOperationId: operation?.operationId,
+          historyOnly: true,
         });
       }
     },
@@ -2685,6 +2685,7 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
       return;
     }
 
+    const previousRow = findEditorRowById(value.rowId, state.editorChapter);
     const updatedRow = updateEditorChapterRow(
       value.rowId,
       (currentRow) => applyEditorRowPersistSucceeded(currentRow, payload?.row, {
@@ -2707,12 +2708,24 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
     };
     reconcileDirtyTrackedEditorRows([value.rowId]);
     applyEditorSelectionsToProjectState(state.editorChapter);
-    removeOptimisticHistoryForOperation(render, operation);
-    render?.({ scope: "translate-sidebar" });
+    // Keep interactive drafts mounted on acknowledgement. A concurrent merge
+    // (for example, a changed caption) still needs to refresh the suggestions.
+    const historyOnly = previousRow && updatedRow
+      && previousRow.textStyle === updatedRow.textStyle
+      && previousRow.lifecycleState === updatedRow.lifecycleState
+      && rowTextContentEqual(
+        previousRow.fields, previousRow.footnotes, previousRow.imageCaptions,
+        updatedRow.fields, updatedRow.footnotes, updatedRow.imageCaptions,
+        previousRow.images, updatedRow.images, previousRow.attributions, updatedRow.attributions,
+      );
     if (!optionsForResult.isStale && activeHistoryIncludesAnyRow([value.rowId])) {
       loadActiveEditorFieldHistory(render, {
         clearOptimisticOperationId: operation?.operationId,
+        historyOnly,
       });
+    } else {
+      removeOptimisticHistoryForOperation(render, operation);
+      if (!historyOnly) render?.({ scope: "translate-sidebar" });
     }
 
     if (!optionsForResult.isStale && updatedRow?.saveStatus === "dirty" && focusedEditorRowId() !== value.rowId) {
@@ -2751,7 +2764,7 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
           statusNote: statusNoteForPendingLocalSave(operation),
         },
       );
-      render?.({ scope: "translate-sidebar" });
+      render?.({ scope: "translate-sidebar", defer: true });
     },
     run: async (operation) => {
       const currentRow = findEditorRowById(operation.value?.rowId, state.editorChapter);

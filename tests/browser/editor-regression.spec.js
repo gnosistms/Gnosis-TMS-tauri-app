@@ -8680,6 +8680,143 @@ for (const tag of ["em", "strong", "u"]) {
   });
 }
 
+for (const mode of ["Full review", "Grammar", "Fluency", "AI Assistant"]) {
+  test(`${mode} keeps a pressed suggestion through a save and history refresh`, async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";
+    const revision = "She noticed a blue book on the desk. Later, a huge bird flew to the doorway.";
+    const assistant = mode === "AI Assistant";
+    await page.addInitScript((revision) => {
+      globalThis.__gnosisMockTauriHandlers = {
+        load_ai_provider_secret: () => "mock-key",
+        run_ai_review: () => ({ suggestedText: revision }),
+        async update_gtms_editor_row_fields({ input }) {
+          // Control the two responses independently. Later edits use the normal fixture.
+          delete globalThis.__gnosisMockTauriHandlers.update_gtms_editor_row_fields;
+          await new Promise((resolve) => { globalThis.__finishSave = resolve; });
+          globalThis.__gnosisMockTauriHandlers.load_gtms_editor_field_history = async () => {
+            delete globalThis.__gnosisMockTauriHandlers.load_gtms_editor_field_history;
+            await new Promise((resolve) => { globalThis.__finishHistory = resolve; });
+            return { entries: [
+              { commitSha: "first", plainText: input.fields.vi },
+              { commitSha: "older", plainText: "A much longer previous version. ".repeat(16) },
+            ] };
+          };
+          return { status: "saved", row: {
+            rowId: input.rowId, lifecycleState: "active", textStyle: "paragraph",
+            fields: input.fields, footnotes: input.footnotes, imageCaptions: input.imageCaptions,
+            images: {}, fieldStates: {},
+          } };
+        },
+      };
+    }, revision);
+    await mountEditorFixture(page, {
+      rowCount: 1, chapterStatus: "ready", fieldsByRowId: { [rowId]: { vi: original } },
+      assistant: { threadsByKey: { [`${rowId}::es::vi`]: {
+        rowId, sourceLanguageCode: "es", targetLanguageCode: "vi",
+        items: [{ id: "draft", type: "draft-translation", draftTranslationText: revision }],
+      } } },
+    }, { mockTauri: true });
+    const field = await activateMainEditorField(page, rowId, "vi");
+    if (!assistant) await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+    await page.getByRole("button", { name: mode, exact: true }).click();
+    const changes = page.locator("[data-ai-review-diff-part]");
+    await expect(changes).toHaveCount(3);
+    // Count actual sidebar replacements, independent of machine speed. Only
+    // each accepted edit should rebuild the suggestions, never its save.
+    await page.evaluate(() => {
+      globalThis.__sidebarRebuilds = 0;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          globalThis.__sidebarRebuilds += Array.from(record.addedNodes)
+            .filter((node) => node.matches?.(".translate-sidebar")).length;
+        }
+      });
+      observer.observe(document.querySelector(".translate-sidebar-scroll"), { childList: true });
+    });
+    await changes.filter({ hasText: "blue" }).click();
+    await page.waitForFunction(() => !!globalThis.__finishSave);
+    await expect(changes).toHaveCount(2);
+    const second = changes.filter({ hasText: "huge" });
+    await second.scrollIntoViewIfNeeded();
+    const box = await second.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await second.evaluate((button) => {
+      globalThis.__pressedSuggestion = button;
+      globalThis.__finishSave();
+    });
+    await page.waitForFunction(() => !!globalThis.__finishHistory);
+    await page.evaluate(() => globalThis.__finishHistory());
+    await page.waitForFunction(async () => {
+      const { state } = await import("/app/state.js");
+      return state.editorChapter.history.entries[0]?.commitSha === "first";
+    });
+    // Let deferred paints run while the pointer is down. A new button in the
+    // same place still loses the native click, as does moving the original.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const retained = await second.evaluate((button) => button === globalThis.__pressedSuggestion);
+    await page.mouse.up();
+    expect(retained).toBe(true);
+    const accepted = revision.replace("doorway", "window");
+    await expect(field).toHaveValue(accepted);
+    await expect(changes).toHaveCount(1);
+    await expect(changes).toHaveText(/doorway/);
+    await expect.poll(async () => (await readMockTauriState(page))
+      .histories[`fixture-chapter::${rowId}::vi`]?.[0]?.plainText).toBe(accepted);
+    if (!assistant) {
+      await expect(page.locator('[data-editor-review-section="last-update"]')).toContainText("huge");
+      await expect(page.locator('[data-editor-review-section="last-update"] .history-group__spinner')).toHaveCount(0);
+    }
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect(await page.evaluate(() => globalThis.__sidebarRebuilds)).toBe(2);
+  });
+}
+
+test("a marker save leaves the review intact when a press is dragged off a change", async ({ page }) => {
+  const rowId = "fixture-row-0001";
+  await page.addInitScript(() => {
+    globalThis.__gnosisMockTauriHandlers = {
+      load_ai_provider_secret: () => "mock-key",
+      run_ai_review: () => ({ suggestedText: "The blue book." }),
+      async update_gtms_editor_row_field_flag() {
+        await new Promise((resolve) => { globalThis.__finishMarker = resolve; });
+        globalThis.__gnosisMockTauriHandlers.load_gtms_editor_field_history = () => ({
+          entries: [{ commitSha: "marker", authorName: "Reviewer", plainText: "The red book.", reviewed: true }],
+        });
+        return { reviewed: true };
+      },
+    };
+  });
+  await mountEditorFixture(page, {
+    rowCount: 1, chapterStatus: "ready", fieldsByRowId: { [rowId]: { vi: "The red book." } },
+  }, { mockTauri: true });
+  await activateMainEditorField(page, rowId, "vi");
+  await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+  await page.getByRole("button", { name: "Grammar", exact: true }).click();
+  const change = page.locator("[data-ai-review-diff-part]").filter({ hasText: "blue" });
+  await expect(change).toBeVisible();
+  await page.locator(`[data-action="toggle-editor-reviewed"][data-row-id="${rowId}"][data-language-code="vi"]`).click();
+  await page.waitForFunction(() => !!globalThis.__finishMarker);
+  const lastUpdate = page.locator('[data-editor-review-section="last-update"]');
+  await change.hover();
+  await page.mouse.down();
+  await change.evaluate((button) => {
+    globalThis.__pressedSuggestion = button;
+    globalThis.__finishMarker();
+  });
+  await page.waitForFunction(async () => {
+    const { state } = await import("/app/state.js");
+    return state.editorChapter.history.entries[0]?.commitSha === "marker";
+  });
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await expect(lastUpdate).toContainText("Last update - Reviewer");
+  expect(await change.evaluate((button) => button === globalThis.__pressedSuggestion)).toBe(true);
+  const writes = (await readMockTauriState(page)).invocations.filter((call) => call.command === "update_gtms_editor_row_fields");
+  expect(writes).toHaveLength(0);
+});
+
 test("Fluency accepts another change while the first save is pending", async ({ page }) => {
   const rowId = "fixture-row-0001";
   const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";

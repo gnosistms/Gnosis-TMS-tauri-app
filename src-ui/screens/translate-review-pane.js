@@ -217,35 +217,17 @@ function renderSrtReviewSuggestions(aiReview, group, language, interactive) {
   return `<p class="history-item__content" data-srt-review-suggestion lang="${escapeHtml(code)}">${text}</p>${attachments}`;
 }
 
-export function renderReviewPane(editorChapter, rows, languages, offlineMode = false, readOnly = false) {
+function reviewContext(editorChapter, rows, languages) {
   const activeRow = rows.find((row) => row.id === editorChapter?.activeRowId || row.srtGroup?.memberRowIds.includes(editorChapter?.activeRowId)) ?? null;
   const activeLanguage =
     languages.find((language) => language.code === editorChapter?.activeLanguageCode) ?? null;
   const activeSection = activeRow?.sections?.find((section) => section.code === activeLanguage?.code) ?? null;
   if (!editorChapter || !activeRow || !activeLanguage || !activeSection) {
-    return `
-      <div class="history-empty">
-        <p>Select a translation to view review tools.</p>
-      </div>
-    `;
+    return null;
   }
 
   const historyRow = activeRow?.srtGroup?.members.find((row) => row.rowId === editorChapter.activeRowId) ?? activeRow;
   const historySection = historyRow?.sections?.find((section) => section.code === activeLanguage?.code) ?? activeSection;
-  // History entries and AI review state carry footnotes in the persisted
-  // labeled serialization; the section's plain text would falsely diff as a
-  // change whenever marker labels are present.
-  const activeSectionFootnote = serializeEditorFootnotesForLegacy(
-    activeSection?.footnotes ?? activeSection?.footnote ?? "",
-  );
-  const history =
-    editorChapter?.history && typeof editorChapter.history === "object"
-      ? editorChapter.history
-      : {
-          status: "idle",
-          error: "",
-          entries: [],
-  };
   const currentEntry = {
     plainText: historySection?.text ?? "",
     footnotes: historySection?.footnotes ?? historySection?.footnote ?? "",
@@ -258,6 +240,12 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   };
   // Row text shows its blank-line paragraphs as the editor row does.
   const paragraphs = historySection?.textHasParagraphs === true;
+  return { activeRow, activeLanguage, activeSection, currentEntry, paragraphs };
+}
+
+// A save changes history independently of the suggestions below it.
+function renderLastUpdate(editorChapter, { activeRow, activeLanguage, activeSection, currentEntry, paragraphs }) {
+  const history = editorChapter.history ?? { status: "idle", error: "", entries: [] };
   const groupLastUpdate = activeRow?.srtGroup
     ? buildSrtGroupLastUpdate(editorChapter, activeRow, activeSection) : null;
   const { lastUpdateEntry, lastUpdateBaselineEntry, lastUpdateHeadingLabel,
@@ -278,6 +266,68 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
   const summaryMetaHtml = showsPendingLocalSave && !pendingLocalSaveIsOverdue
     ? '<span class="history-group__spinner button__spinner" aria-hidden="true"></span>'
     : escapeHtml(summaryMeta);
+  const pendingLocalSaveMessage = showsPendingLocalSave && pendingLocalSaveIsOverdue
+    ? renderInlineStateBox({
+      tone: "error",
+      message: "This edit is not committed locally yet, and the local save has not finished.",
+      help: "The save operation is still running in the background. Leaving the editor is blocked until it finishes or reports an error.",
+    })
+    : "";
+  return `
+      <section class="history-group" data-editor-review-section="last-update">
+        <div class="history-group__toggle history-group__toggle--static">
+          <span class="history-group__summary">
+            <span class="history-group__author">${escapeHtml(lastUpdateHeadingLabel)}</span>
+          </span>
+          <span class="history-group__meta">${summaryMetaHtml}</span>
+        </div>
+        <div class="history-group__entries">
+          <article class="history-item">
+            ${pendingLocalSaveMessage}
+            ${groupLastUpdate ? renderSrtGroupLastUpdate(groupLastUpdate, activeLanguage.code) : `
+            ${renderHistoryEntryContent(lastUpdateEntry, lastUpdateBaselineEntry, activeLanguage.code, { paragraphs })}
+            ${renderHistoryNote(lastUpdateEntry, lastUpdateBaselineEntry, {
+              includeMarkers: false,
+              includeStatusNote: !showsPendingLocalSave,
+            })}
+            ${
+              history.status === "loading"
+                ? '<p class="history-item__meta">Loading previous version...</p>'
+                : lastUpdateHistory.status === "error"
+                  ? `<p class="history-item__note">${escapeHtml(history.error || "Could not load the previous version.")}</p>`
+                  : lastUpdateBaselineEntry
+                    ? `<p class="history-item__meta">${showsCurrentEntry ? "Compared with the latest saved version" : "Compared with the previous commit"}</p>`
+                    : '<p class="history-item__meta">No previous version</p>'
+            }
+            `}
+
+          </article>
+        </div>
+      </section>
+  `;
+}
+
+export function renderReviewLastUpdate({ editorChapter, contentRows, languages }) {
+  const context = reviewContext(editorChapter, contentRows, languages);
+  return context ? renderLastUpdate(editorChapter, context) : "";
+}
+
+export function renderReviewPane(editorChapter, rows, languages, offlineMode = false, readOnly = false) {
+  const context = reviewContext(editorChapter, rows, languages);
+  if (!context) {
+    return `
+      <div class="history-empty">
+        <p>Select a translation to view review tools.</p>
+      </div>
+    `;
+  }
+  const { activeRow, activeLanguage, activeSection, currentEntry, paragraphs } = context;
+  // History entries and AI review state carry footnotes in the persisted
+  // labeled serialization; the section's plain text would falsely diff as a
+  // change whenever marker labels are present.
+  const activeSectionFootnote = serializeEditorFootnotesForLegacy(
+    activeSection?.footnotes ?? activeSection?.footnote ?? "",
+  );
   const aiReview = resolveVisibleEditorAiReview(
     editorChapter,
     activeRow?.id ?? null,
@@ -323,13 +373,6 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
         message: "AI actions are unavailable offline.",
       })
       : "";
-  const pendingLocalSaveMessage = showsPendingLocalSave && pendingLocalSaveIsOverdue
-    ? renderInlineStateBox({
-      tone: "error",
-      message: "This edit is not committed locally yet, and the local save has not finished.",
-      help: "The save operation is still running in the background. Leaving the editor is blocked until it finishes or reports an error.",
-    })
-    : "";
   const reviewDisabled = readOnly || offlineMode || aiReview.status === "loading" || aiReview.status === "applying";
   const reviewModeButtons = Object.entries(reviewModes).map(([mode, { label, tooltip, tooltipAlign }]) => {
     const button = renderAiReviewModeButton({
@@ -368,36 +411,7 @@ export function renderReviewPane(editorChapter, rows, languages, offlineMode = f
 
   return `
     <div class="history-stack">
-      <section class="history-group" data-editor-review-section="last-update">
-        <div class="history-group__toggle history-group__toggle--static">
-          <span class="history-group__summary">
-            <span class="history-group__author">${escapeHtml(lastUpdateHeadingLabel)}</span>
-          </span>
-          <span class="history-group__meta">${summaryMetaHtml}</span>
-        </div>
-        <div class="history-group__entries">
-          <article class="history-item">
-            ${pendingLocalSaveMessage}
-            ${groupLastUpdate ? renderSrtGroupLastUpdate(groupLastUpdate, activeLanguage.code) : `
-            ${renderHistoryEntryContent(lastUpdateEntry, lastUpdateBaselineEntry, activeLanguage.code, { paragraphs })}
-            ${renderHistoryNote(lastUpdateEntry, lastUpdateBaselineEntry, {
-              includeMarkers: false,
-              includeStatusNote: !showsPendingLocalSave,
-            })}
-            ${
-              history.status === "loading"
-                ? '<p class="history-item__meta">Loading previous version...</p>'
-                : lastUpdateHistory.status === "error"
-                  ? `<p class="history-item__note">${escapeHtml(history.error || "Could not load the previous version.")}</p>`
-                  : lastUpdateBaselineEntry
-                    ? `<p class="history-item__meta">${showsCurrentEntry ? "Compared with the latest saved version" : "Compared with the previous commit"}</p>`
-                    : '<p class="history-item__meta">No previous version</p>'
-            }
-            `}
-
-          </article>
-        </div>
-      </section>
+      ${renderLastUpdate(editorChapter, context)}
       <section class="history-group" data-editor-review-section="ai-review">
         <div class="history-group__toggle history-group__toggle--static">
           <span class="history-group__summary">

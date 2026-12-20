@@ -1,4 +1,6 @@
 import { reconcileEditorRowConnection } from "./app/editor-row-connection.js";
+import { buildEditorScreenViewModel } from "./app/editor-screen-model.js";
+import { renderReviewLastUpdate } from "./screens/translate-review-pane.js";
 import { updateBookRedundancyView } from "./screens/project-book-redundancy.js";
 import { renderProjectBookPreview } from "./app/project-book-preview-render.js";
 import { sizeBookDropcaps } from "./app/project-book-dropcap.js";
@@ -426,7 +428,48 @@ function skipUnchangedProjectsRender(options) {
   return true;
 }
 
+// A single click can start applying, queue a save and finish applying before
+// the next paint. Keep only the broadest pending update. Even a history-only
+// patch can move a pressed button out from under the pointer before click.
+let sidebarFrame = null;
+let pendingSidebarScope = null;
+let sidebarPointer = null;
+
+function scheduleSidebarRender(scope) {
+  if (pendingSidebarScope !== "translate-sidebar") pendingSidebarScope = scope;
+  if (sidebarFrame !== null || sidebarPointer !== null) return;
+  sidebarFrame = requestAnimationFrame(() => {
+    sidebarFrame = null;
+    if (sidebarPointer !== null) return;
+    const scope = pendingSidebarScope;
+    pendingSidebarScope = null;
+    if (state.screen === "translate") renderNow({ scope });
+  });
+}
+
+function installSidebarPressTracking() {
+  app.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    sidebarPointer = event.target.closest(".translate-sidebar-scroll") ? event.pointerId : null;
+  }, true);
+  const release = (event) => {
+    if (event.type !== "blur" && event.pointerId !== sidebarPointer) return;
+    sidebarPointer = null;
+    if (pendingSidebarScope) scheduleSidebarRender(pendingSidebarScope);
+  };
+  window.addEventListener("pointerup", release, true);
+  window.addEventListener("pointercancel", release, true);
+  window.addEventListener("blur", release);
+}
+
 function render(options = {}) {
+  if (options.scope === "translate-history" || (options.scope === "translate-sidebar" && options.defer)) {
+    return scheduleSidebarRender(options.scope);
+  }
+  return renderNow(options);
+}
+
+function renderNow(options) {
   if (options?.scope === "project-search-progress") {
     if (state.screen === "projects" && updateProjectSearchProgressCard(app, state.projectsSearch)) {
       lastProjectsRenderKey = null;
@@ -666,6 +709,18 @@ function renderTranslateSidebarOnly() {
   }
 }
 
+function renderTranslateHistoryOnly() {
+  const sidebar = app.querySelector(".translate-sidebar-scroll");
+  const lastUpdate = sidebar?.querySelector('[data-editor-review-section="last-update"]');
+  if (lastUpdate) {
+    const html = renderReviewLastUpdate(buildEditorScreenViewModel(state));
+    if (html) lastUpdate.outerHTML = html.trim();
+  } else if (sidebar?.querySelector('[data-action="switch-editor-sidebar-tab:history"][aria-pressed="true"]')) {
+    renderTranslateSidebarOnly();
+  }
+  // Assistant and Comments don't display field history.
+}
+
 function captureAssistantTranscriptScrollTop(root = app) {
   const transcript = root?.querySelector?.(".assistant-transcript");
   return transcript instanceof HTMLElement ? transcript.scrollTop : null;
@@ -804,7 +859,7 @@ function renderWithOptions(options = {}) {
   const disconnected = reconcileEditorRowConnection(state);
   try {
     // A partial refresh must remove the excluded row and empty its sidebar.
-    if (disconnected && ["translate-visible-rows", "translate-header", "translate-sidebar"].includes(options.scope)) {
+    if (disconnected && ["translate-visible-rows", "translate-header", "translate-sidebar", "translate-history"].includes(options.scope)) {
       return renderWithOptionsImpl({ ...options, scope: "translate-body" });
     }
     return renderWithOptionsImpl(options);
@@ -847,6 +902,15 @@ function renderProjectsBackgroundSurfaces() {
 }
 
 function renderWithOptionsImpl(options = {}) {
+  if (!options.scope || options.scope === "translate-body" || options.scope === "translate-sidebar") {
+    if (sidebarFrame !== null) cancelAnimationFrame(sidebarFrame);
+    sidebarFrame = null;
+    pendingSidebarScope = null;
+  }
+  if (options.scope === "translate-history") {
+    renderTranslateHistoryOnly();
+    return;
+  }
   if (options.scope === "ai-model-notice") {
     patchAiModelNotice(currentAiModelNotice());
     return;
@@ -1341,6 +1405,7 @@ async function bootstrap() {
   await initializeWindowPresentation();
   noteStartupStep("window_ready");
   registerAppEvents(render);
+  installSidebarPressTracking();
   registerTranslateEditorDomEvents(app, render);
   const devRuntimeFlags = readDevRuntimeFlags();
   if (devRuntimeFlags.editorFixture) {
