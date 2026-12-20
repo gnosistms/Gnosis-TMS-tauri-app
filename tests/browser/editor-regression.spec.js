@@ -8635,6 +8635,51 @@ test("Fluency keeps the next suggestion through source focus, Grammar and a long
   await expect.poll(prepared).toBeUndefined();
 });
 
+for (const tag of ["em", "strong", "u"]) {
+  test(`Fluency accepts one edit at a time inside a long <${tag}> footnote`, async ({ page }) => {
+    const id = "fixture-row-0001";
+    const gap = "They read each page and compared it with the earlier edition. ".repeat(8);
+    const before = `Intro. <${tag}>The red book. ${gap}A small bird. ${gap}Until evening.</${tag}> The final page.`;
+    const after = before.replace("red", "blue").replace("small", "large").replace("evening", "sunset").replace("final", "last");
+    await page.addInitScript((after) => {
+      globalThis.__gnosisMockTauriHandlers = {
+        load_ai_provider_secret: () => "mock-key",
+        run_ai_review: ({ request }) => request.footnotes[0].text === after
+          ? { reviewed: true }
+          : { reviewed: false, suggestedFootnotes: [{ marker: 1, text: after }] },
+      };
+    }, after);
+    await mountEditorFixture(page, {
+      rowCount: 1, chapterStatus: "ready", fieldsByRowId: { [id]: { vi: "A note[1]." } },
+    }, { mockTauri: true });
+    await page.evaluate(async (before) => {
+      const { state } = await import("/app/state.js");
+      const [row] = state.editorChapter.rows;
+      row.footnotes.vi = [{ marker: 1, text: before }];
+      row.persistedFootnotes = structuredClone(row.footnotes);
+      row.baseFootnotes = structuredClone(row.footnotes);
+      state.editorChapter.rows = [...state.editorChapter.rows];
+    }, before);
+    await activateMainEditorField(page, id, "vi");
+    await page.locator('[data-action="switch-editor-sidebar-tab:review"]').click();
+    const review = page.locator('[data-editor-review-section="ai-review"]');
+    await review.getByRole("button", { name: "Fluency", exact: true }).click();
+    const parts = review.locator("[data-ai-review-diff-part]");
+    const savedNote = async () => (await readMockTauriState(page)).invocations
+      .filter(({ command }) => command === "update_gtms_editor_row_fields").at(-1)?.payload.input.footnotes.vi;
+    await parts.locator(".history-diff__insert").filter({ hasText: "large" }).click();
+    await expect.poll(savedNote).toBe(before.replace("small", "large"));
+    await expect(parts).toHaveCount(3);
+    await expect(review).not.toContainText(`</${tag}>`);
+    await parts.locator(".history-diff__delete").filter({ hasText: "red" }).click();
+    await expect.poll(savedNote).toBe(before.replace("small", "large").replace("red", "blue"));
+    await expect(parts).toHaveCount(2);
+    await review.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect.poll(savedNote).toBe(after);
+    await expect(parts).toHaveCount(0);
+  });
+}
+
 test("Fluency accepts another change while the first save is pending", async ({ page }) => {
   const rowId = "fixture-row-0001";
   const original = "She noticed a red book on the desk. Later, a small bird flew to the window.";

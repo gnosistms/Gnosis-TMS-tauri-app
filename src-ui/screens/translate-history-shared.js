@@ -160,6 +160,7 @@ const applyChangeTooltip = tooltipAttributes("Click to apply this part of the ch
 
 export function renderApplicableDiff(snapshot, action, paragraphs = false) {
   const html = buildEditorAiReviewDiff(snapshot).map((part, index) => {
+    if (part.formatBoundary) return "";
     const before = extractInlineMarkupHistoryText(part.before);
     const after = extractInlineMarkupHistoryText(part.after);
     if (!part.changed) return escapeHtml(after);

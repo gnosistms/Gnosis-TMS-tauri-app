@@ -1,4 +1,5 @@
 import { conflictSourceDiff } from "./editor-conflict-comparison.js";
+import { parseInlineMarkup } from "./editor-inline-markup/parser.js";
 import {
   editorFootnoteMarkerSequencesEqual,
   mergeEditorFootnoteCorrections,
@@ -34,9 +35,51 @@ export function editorAiReviewFieldChanges(review, { text, footnotes, imageCapti
   return { fields, error };
 }
 
-// Source diff tokens preserve complete inline elements and footnote markers.
+// Keep the exact opening and closing tags for the write. Only descend into
+// styling elements, since a link or ruby annotation must be applied whole.
+function formattingRuns(source) {
+  const runs = [];
+  let cursor = 0;
+  function boundary(start, end) {
+    runs.push({ text: source.slice(cursor, start), tag: source.slice(start, end) });
+    cursor = end;
+  }
+  function visit(nodes) {
+    for (const node of nodes) {
+      if (!["em", "strong", "u"].includes(node.tag) || node.closeStart < 0) continue;
+      boundary(node.openStart, node.openEnd);
+      visit(node.children);
+      boundary(node.closeStart, node.closeEnd);
+    }
+  }
+  visit(parseInlineMarkup(source).nodes);
+  runs.push({ text: source.slice(cursor), tag: "" });
+  return runs;
+}
+
+export function buildEditorAiReviewDiff(field) {
+  return reviewParts(field).flatMap((part) => {
+    if (!part.changed || !part.before.includes("<") || !part.after.includes("<")) return [part];
+    const left = formattingRuns(part.before);
+    const right = formattingRuns(part.after);
+    // If the styling changed or a marker crossed a boundary, keep the
+    // original replacement intact. Otherwise each run can be edited safely.
+    if (left.length === 1 || left.length !== right.length || left.some(({ text, tag }, i) =>
+      tag !== right[i].tag || (field.kind === "field" && !editorFootnoteMarkerSequencesEqual(text, right[i].text))
+    )) return [part];
+
+    const parts = left.flatMap(({ text: before, tag }, i) => {
+      const after = right[i].text;
+      const run = before || after ? reviewParts({ before, after, kind: field.kind }) : [];
+      if (tag) run.push({ before: tag, after: tag, changed: false, formatBoundary: true });
+      return run;
+    });
+    return parts.filter((item) => !item.formatBoundary).length > 1 ? parts : [part];
+  });
+}
+
 // Adjacent insertions and deletions are the two sides of one replacement.
-export function buildEditorAiReviewDiff({ before, after, kind }) {
+function reviewParts({ before, after, kind }) {
   const parts = [];
   let change = null;
   const segments = conflictSourceDiff(before, after, { wordSegmenter });
