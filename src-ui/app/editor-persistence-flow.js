@@ -54,7 +54,7 @@ import {
 } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
 import { EDITOR_ROW_TEXT_STYLE_HEADING1, normalizeEditorRowTextStyle } from "./editor-row-text-style.js";
-import { requestEditorOperation } from "./editor-operation-queue.js";
+import { requestEditorOperation, waitForEditorOperationQueueIdle } from "./editor-operation-queue.js";
 import { mergeEditorRowVersions } from "./editor-row-merge.js";
 import {
   buildEditorFieldSelector,
@@ -728,6 +728,11 @@ export function scheduleDirtyEditorRowScan(render, rowId, operations = {}, optio
         return;
       }
 
+      // Do not duplicate a navigation write or retry one that failed after
+      // blur. A later Cmd/Ctrl+S blurs the failed row itself and can retry.
+      const row = findEditorRowById(rowId, state.editorChapter);
+      if (row?.saveStatus === "saving" || (row?.saveStatus === "error" && row !== options.rowAtBlur)) return;
+
       if (options.quoteLanguageCode) {
         void persistEditorRowOnBlur(render, rowId, operations, options);
       } else {
@@ -761,6 +766,16 @@ export async function flushDirtyEditorRows(render, operations = {}, options = {}
     const row = findEditorRowById(rowId, state.editorChapter);
     if (!row) {
       reconcileDirtyTrackedEditorRows([rowId]);
+      continue;
+    }
+
+    // Blur or an explicit save may have won the race with navigation.
+    // A newer edit moves the row back to dirty, so it still queues normally.
+    if (row.saveStatus === "saving") {
+      if (waitForDurable) {
+        const key = editorRowTextCoalesceKey(state.editorChapter.chapterId, rowId);
+        await waitForEditorOperationQueueIdle((operation) => operation.coalesceKey === key);
+      }
       continue;
     }
 

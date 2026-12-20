@@ -178,6 +178,21 @@ function syncSummaryNeedsLocalEditorReload(syncResult) {
   );
 }
 
+// Direct editor shortcuts open a specific glossary, term or QA list without
+// going through handleNavigation. They need the same durable save before exit.
+export async function canLeaveTranslateEditor(nextScreen, render) {
+  const { screen, selectedTeamId, selectedChapterId } = state;
+  const allowed = await guardLeavingTranslateEditor({
+    currentScreen: screen,
+    nextScreen,
+    render,
+    flushDirtyEditorRows,
+    showBlockedNotice: (message) => showNoticeBadge(message, render),
+  });
+  return allowed && state.screen === screen && state.selectedTeamId === selectedTeamId
+    && state.selectedChapterId === selectedChapterId;
+}
+
 export async function handleNavigation(navTarget, render) {
   const previousScreen = state.screen;
   const glossaryNeedsExitSync =
@@ -202,13 +217,7 @@ export async function handleNavigation(navTarget, render) {
   }
 
   try {
-    if (!(await guardLeavingTranslateEditor({
-      currentScreen: state.screen,
-      nextScreen: navTarget,
-      render,
-      flushDirtyEditorRows,
-      showBlockedNotice: (message) => showNoticeBadge(message, render),
-    }))) {
+    if (!(await canLeaveTranslateEditor(navTarget, render))) {
       return;
     }
 

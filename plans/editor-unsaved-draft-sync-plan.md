@@ -1,5 +1,30 @@
 # Keep editor drafts out of background commits
 
+## WebKit glossary navigation follow-up
+
+1. Reproduce the unsaved translation when double-clicking a source term on
+   the same row. Compare the focus events and write requests in WebKit and
+   Chromium.
+2. Route direct glossary and QA navigation from the editor through the
+   existing leave guard. Ensure a delayed save happens once, keep failed
+   drafts recoverable, and preserve the term shortcut and return behavior.
+3. Check the navigation, refresh, and draft tests in both browser engines.
+   Run unit and workflow tests, build the frontend and check unused exports.
+
+The first click on a highlighted source term replaces the open translation
+textarea. Chromium emitted focusout for the removed field. WebKit did not,
+so the glossary opened with the new translation still dirty and the saved
+text unchanged. The direct glossary and QA shortcuts now use the same save
+guard as Projects. The editor waits for an existing text save on that row.
+If a navigation save fails, the draft stays in the editor. A deferred blur
+from the original click cannot resubmit it, and Cmd/Ctrl+S can retry.
+
+All 52 selected Playwright cases passed across WebKit and Chromium. With
+mocked writes, both the term shortcut and glossary header submitted exactly
+one request on a slow save and on an immediate failure. All 3,645 frontend
+tests and 26 workflow tests passed. The production build passed and the
+unused-code report was unchanged.
+
 ## Problem
 
 The periodic editor sync flushes every dirty row through the normal Git save
@@ -33,11 +58,9 @@ change application restart behavior.
    leaving submits the text. Fix any navigation path that loses the draft.
 3. Recheck History/background-sync and refresh protections alongside navigation.
 
-Verified: all three navigation actions save the focused draft exactly once without
-Shift+Enter. Glossary shortcuts use the deferred blur scan; Projects also uses
-the explicit leave guard. No additional production change was needed. Added three
-browser regressions; all ten targeted navigation/draft/sync/refresh tests passed
-in installed Chrome. `git diff --check` passed.
+The initial Chrome run passed all ten targeted navigation, draft, sync and
+refresh tests. At that point glossary shortcuts relied on the deferred blur
+scan, which missed a save in WebKit as described above.
 
 ## Validation
 

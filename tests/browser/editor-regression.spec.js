@@ -3374,6 +3374,15 @@ test.describe("editor regressions", () => {
     await expect(page.locator('[data-nav-target="projects"]')).toHaveCount(0);
   });
 
+  async function doubleClickFirstSourceTerm(page) {
+    const mark = page.locator(
+      '[data-editor-row-card][data-row-id="fixture-row-0001"] [data-editor-display-field][data-language-code="es"] [data-editor-glossary-mark]',
+    ).first();
+    // Wait for the mark to settle, then send both clicks at its center even
+    // though the first click replaces the mark with a textarea.
+    await mark.dblclick();
+  }
+
   for (const destination of ["Projects", "glossary header", "glossary term"]) {
     test(`leaving through ${destination} saves the focused row without Cmd/Ctrl+S`, async ({ page }) => {
       await page.addInitScript(() => {
@@ -3404,14 +3413,7 @@ test.describe("editor regressions", () => {
       } else if (destination === "glossary header") {
         await page.locator('[data-action="open-editor-glossary"]').click();
       } else {
-        const mark = page.locator(
-          '[data-editor-row-card][data-row-id="fixture-row-0001"] [data-editor-display-field][data-language-code="es"] [data-editor-glossary-mark]',
-        ).first();
-        const bounds = await mark.boundingBox();
-        expect(bounds).not.toBeNull();
-        // The first click replaces the mark with a textarea; click the same
-        // coordinates twice to exercise the real pointer-based term shortcut.
-        await page.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        await doubleClickFirstSourceTerm(page);
       }
 
       await expect(page.locator("h1.page-header__title")).toHaveText(
@@ -3424,6 +3426,45 @@ test.describe("editor regressions", () => {
         (entry) => entry.command === "update_gtms_editor_row_fields",
       );
       expect(saves).toHaveLength(1);
+    });
+  }
+
+  for (const destination of ["glossary term", "glossary header", "QA header"]) {
+    test(`a failed save blocks the ${destination} shortcut and keeps the draft for retry`, async ({ page }) => {
+      await mountEditorFixture(page, { rowCount: 6, glossary: true }, { mockTauri: true });
+      await page.evaluate(() => {
+        globalThis.__gnosisMockTauriHandlers = {
+          async update_gtms_editor_row_fields() {
+            await new Promise((resolve) => { window.failRowSave = resolve; });
+            delete globalThis.__gnosisMockTauriHandlers.update_gtms_editor_row_fields;
+            throw new Error("Could not write the translation");
+          },
+        };
+      });
+      const id = "fixture-row-0001";
+      const draft = "Keep this translation";
+      await (await activateMainEditorField(page, id, "vi")).fill(draft);
+      if (destination === "glossary term") await doubleClickFirstSourceTerm(page);
+      else await page.locator(`[data-action="open-editor-${destination === "QA header" ? "qa" : "glossary"}"]`).click();
+      await page.waitForFunction(() => window.failRowSave);
+      // Let the normal deferred blur scan run while the exit save is pending.
+      await page.evaluate(async () => {
+        for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+      });
+      const screen = () => page.evaluate(async () => (await import("/app/state.js")).state.screen);
+      expect(await screen()).toBe("translate");
+      await page.evaluate(() => window.failRowSave());
+      await expect(page.getByText(/Local save is still pending or failed/)).toBeVisible();
+      expect(await screen()).toBe("translate");
+      const saves = async () => (await readMockTauriState(page)).invocations
+        .filter(({ command }) => command === "update_gtms_editor_row_fields");
+      expect(await saves()).toHaveLength(1);
+      const field = await activateMainEditorField(page, id, "vi");
+      await expect(field).toHaveValue(draft);
+      await field.press(await editorSaveShortcut(page));
+      await expect.poll(async () => (await readMockTauriState(page))
+        .histories[`fixture-chapter::${id}::vi`]?.[0]?.plainText).toBe(draft);
+      expect(await saves()).toHaveLength(2);
     });
   }
 
