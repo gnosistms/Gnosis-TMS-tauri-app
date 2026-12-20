@@ -25,6 +25,13 @@ async function mount(page, count = 6, gapMs = 0, fixtureOptions = {}) {
           return { entries };
         }
         if (command === "load_gtms_editor_row") return { row: structuredClone(window.__srtStored.find((row) => row.rowId === args.input.rowId)) };
+        if (command === "update_gtms_editor_row_fields" && window.__srtFootnoteWrite) {
+          await window.__srtFootnoteWrite;
+          const row = window.__srtStored.find((item) => item.rowId === args.input.rowId);
+          row.fields = args.input.fields;
+          row.footnotes = args.input.footnotes;
+          return { status: "saved", row: structuredClone(row) };
+        }
         if (command === "update_gtms_editor_row_fields_batch") {
           if (window.__srtDelay) await new Promise((resolve) => setTimeout(resolve, window.__srtDelay));
           if (window.__srtFail) throw new Error("Simulated group save failure");
@@ -395,6 +402,37 @@ test("typing during a delayed save stays in the textarea and the next save succe
   await expect.poll(() => page.evaluate(() => window.__srtStored[0].fields.vi)).toBe("new typing");
 });
 
+test("saving a grouped sentence while its first footnote is saving persists both edits", async ({ page }) => {
+  await mount(page);
+  const save = await page.evaluate(async () => {
+    window.__srtFootnoteWrite = new Promise((resolve) => { window.finishFootnoteWrite = resolve; });
+    const { isMacPlatform } = await import("/app/runtime.js");
+    return isMacPlatform() ? "Meta+s" : "Control+s";
+  });
+  await page.getByRole("button", { name: "Group fragments", exact: true }).click();
+  await target(page).click();
+  await input(page).evaluate((element) => element.setSelectionRange(7, 7));
+  await page.locator('[data-editor-footnote-button][data-row-id="fixture-row-0001"][data-language-code="vi"]').click();
+  const note = page.locator('textarea[data-content-kind="footnote"][data-row-id="fixture-row-0001"]');
+  await note.fill("Saved note");
+  await note.press(save);
+  await page.waitForFunction(() => window.__srtCalls.some(({ command }) => command === "update_gtms_editor_row_fields"));
+
+  if (!(await input(page).isVisible())) await target(page).click();
+  await input(page).fill("first[1]⟦1⟧second⟦2⟧target3");
+  await input(page).press(save);
+  await page.evaluate(async () => {
+    // Give the deferred blur scan time to run while the footnote is still saving.
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+    window.finishFootnoteWrite();
+  });
+  await expect.poll(() => storedTargets(page)).toEqual(["first[1]", "second", "target3"]);
+  expect(await page.evaluate(() => window.__srtStored[0].footnotes.vi)).toContain("Saved note");
+  expect(await page.evaluate(() => window.__srtCalls.map(({ command }) => command)
+    .filter((command) => command.startsWith("update_gtms_editor_row_fields"))))
+    .toEqual(["update_gtms_editor_row_fields", "update_gtms_editor_row_fields_batch"]);
+});
+
 test("deleting a group deletes all original cues", async ({ page }) => {
   await mount(page);
   await page.getByRole("button", { name: "Group fragments", exact: true }).click();
@@ -626,6 +664,9 @@ test("Fluency prepares one grouped sentence without opening an edit or showing a
     const { state } = await import("/app/state.js");
     return Object.values(state.editorChapter.srtGroupEdits).map((edit) => edit.firstRowId);
   })).not.toContain("fixture-row-0004");
+  await page.getByRole("button", { name: "Full review", exact: true }).click();
+  await expect(page.getByText("Your translation looks good!", { exact: true })).toBeVisible();
+  expected.push("target1 target2 target3");
   await page.locator('[data-editor-display-field][data-row-id="fixture-row-0004"][data-language-code="vi"]').click();
   await expect(clean).toHaveCount(0);
   await fluency.click();

@@ -1,4 +1,4 @@
-import { beginEditorReview, runRequestedEditorReview } from "./editor-fluency-ahead.js";
+import { beginEditorReview, runRequestedEditorReview, scheduleNextFluencyReview } from "./editor-fluency-ahead.js";
 import { state } from "./state.js";
 import { invoke } from "./runtime.js";
 import { srtGroupingEnabled, srtGroupForRow, combineSrtRows } from "./editor-srt-grouping.js";
@@ -141,13 +141,14 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
       };
       return invoke("run_ai_translation_batch", { request });
     };
+    const reviewOptions = kind === "translate" ? null : {
+      chapterState: chapter, rows: members, installationId, ...provider, reviewMode: kind,
+      sourceLanguageCode: source.code, targetLanguageCode: target.code,
+      fluencyTone: operations.fluencyTone, glossaryHints: hints, sentenceGroupRow: combined,
+    };
     const { rows: results, promptText } = kind === "translate"
       ? await runSrtGroupAiBatches(members, kind, translateBatch)
-      : await runRequestedEditorReview({
-        chapterState: chapter, rows: members, installationId, ...provider, reviewMode: kind,
-        sourceLanguageCode: source.code, targetLanguageCode: target.code,
-        fluencyTone: operations.fluencyTone, glossaryHints: hints, sentenceGroupRow: combined,
-      }, reviewRequest, checkCurrent, reserved);
+      : await runRequestedEditorReview(reviewOptions, checkCurrent, reserved);
     if (!current()) throw new Error("The sentence changed while AI was running. Nothing was applied.");
     if (kind === "translate") {
       const text = composeSrtGroupText(results.map((result) => result.translatedText ?? ""), edit.markers);
@@ -195,6 +196,7 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
         ...reviewRequest, suggestedText: suggested, promptText, reviewed: results.every((result) => result.reviewed),
         group: { ...group, captured, results: groupResults, hasCorrections },
       });
+      scheduleNextFluencyReview(reviewOptions, requestKey);
     }
     render?.({ scope: "translate-body" });
   } catch (error) {

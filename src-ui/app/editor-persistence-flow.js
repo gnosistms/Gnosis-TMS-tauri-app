@@ -54,7 +54,7 @@ import {
 } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
 import { EDITOR_ROW_TEXT_STYLE_HEADING1, normalizeEditorRowTextStyle } from "./editor-row-text-style.js";
-import { requestEditorOperation } from "./editor-operation-queue.js";
+import { requestEditorOperation, waitForEditorOperationQueueIdle } from "./editor-operation-queue.js";
 import { mergeEditorRowVersions } from "./editor-row-merge.js";
 import {
   buildEditorFieldSelector,
@@ -202,7 +202,7 @@ function applyOptimisticHistoryForRow(render, rowId, languageCode, operation, op
     entry,
   );
   if (state.editorChapter !== previousChapter) {
-    render?.({ scope: "translate-sidebar" });
+    render?.({ scope: "translate-history" });
     schedulePendingLocalSaveStatusRefresh(render, operation.operationId);
   }
 }
@@ -230,7 +230,7 @@ function schedulePendingLocalSaveStatusRefresh(render, operationId) {
       (entry) => entry?.optimistic === true && entry.operationId === operationId,
     );
     if (stillPending) {
-      render({ scope: "translate-sidebar" });
+      render({ scope: "translate-history" });
     }
   }, PENDING_LOCAL_SAVE_STATUS_REFRESH_MS);
 }
@@ -269,7 +269,7 @@ function updateOptimisticHistoryStatusForOperation(render, operation) {
       entries: nextEntries,
     },
   };
-  render?.({ scope: "translate-sidebar" });
+  render?.({ scope: "translate-history" });
 }
 
 function removeOptimisticHistoryForOperation(render, operation) {
@@ -283,7 +283,7 @@ function removeOptimisticHistoryForOperation(render, operation) {
     operation.operationId,
   );
   if (state.editorChapter !== previousChapter) {
-    render?.({ scope: "translate-sidebar" });
+    render?.({ scope: "translate-history" });
   }
 }
 
@@ -728,6 +728,13 @@ export function scheduleDirtyEditorRowScan(render, rowId, operations = {}, optio
         return;
       }
 
+      // Ignore a failed navigation write from this blur. A later Cmd/Ctrl+S
+      // blurs the failed row itself and can retry.
+      const row = findEditorRowById(rowId, state.editorChapter);
+      if (row?.saveStatus === "error" && row !== options.rowAtBlur) return;
+      // A cue's pending write does not include a separate sentence draft.
+      if (row?.saveStatus === "saving" && !pendingSrtGroupEdits(state.editorChapter, { rowIds: [rowId] }).length) return;
+
       if (options.quoteLanguageCode) {
         void persistEditorRowOnBlur(render, rowId, operations, options);
       } else {
@@ -761,6 +768,16 @@ export async function flushDirtyEditorRows(render, operations = {}, options = {}
     const row = findEditorRowById(rowId, state.editorChapter);
     if (!row) {
       reconcileDirtyTrackedEditorRows([rowId]);
+      continue;
+    }
+
+    // Blur or an explicit save may have won the race with navigation.
+    // A newer edit moves the row back to dirty, so it still queues normally.
+    if (row.saveStatus === "saving") {
+      if (waitForDurable) {
+        const key = editorRowTextCoalesceKey(state.editorChapter.chapterId, rowId);
+        await waitForEditorOperationQueueIdle((operation) => operation.coalesceKey === key);
+      }
       continue;
     }
 
@@ -1475,7 +1492,6 @@ export async function toggleEditorRowFieldMarker(
       };
       reconcileDirtyTrackedEditorRows([value.rowId]);
       renderEditorRowScoped(render, value.rowId, "marker-saved");
-      render?.({ scope: "translate-sidebar" });
 
       if (
         activeHistoryIncludesAnyRow([value.rowId])
@@ -1483,6 +1499,7 @@ export async function toggleEditorRowFieldMarker(
       ) {
         loadActiveEditorFieldHistory(render, {
           clearOptimisticOperationId: operation?.operationId,
+          historyOnly: true,
         });
       }
     },
@@ -1974,6 +1991,25 @@ async function persistSrtGroupDrafts(render, operations, options = {}) {
     }
     if (result.edit.needsMarkerReview && !options.confirmSrtMarkerRepair) return false;
   }
+  pendingSrtGroupSave = saveSrtGroupResults(render, operations, results);
+  try { return await pendingSrtGroupSave; }
+  finally { pendingSrtGroupSave = null; }
+}
+
+async function saveSrtGroupResults(render, operations, results) {
+  // Let earlier cue saves finish before copying the sentence into the rows.
+  // Otherwise a footnote save sees the new text as dirty and writes it again
+  // outside the sentence batch.
+  const chapter = state.editorChapter;
+  const savingIds = results.flatMap(({ edit }) => edit.memberRowIds)
+    .filter((id) => findEditorRowById(id, chapter)?.saveStatus === "saving");
+  if (savingIds.length) {
+    const keys = new Set(savingIds.map((id) => editorRowTextCoalesceKey(chapter.chapterId, id)));
+    await waitForEditorOperationQueueIdle((operation) => keys.has(operation.coalesceKey));
+    if (state.editorChapter?.chapterId !== chapter.chapterId
+      || savingIds.some((id) => findEditorRowById(id, state.editorChapter)?.saveStatus === "error")) return false;
+  }
+
   const items = [];
   for (const result of results) {
     for (const [index, rowId] of result.edit.memberRowIds.entries()) {
@@ -1989,11 +2025,9 @@ async function persistSrtGroupDrafts(render, operations, options = {}) {
       items.push({ rowId, languageCode: result.edit.languageCode });
     }
   }
-  pendingSrtGroupSave = persistEditorRowsBatch(render, items, operations, {
+  return persistEditorRowsBatch(render, items, operations, {
     waitForDurable: true, srtGroupResults: results, commitMessage: "Edit subtitle sentence group",
   });
-  try { return await pendingSrtGroupSave; }
-  finally { pendingSrtGroupSave = null; }
 }
 
 // Saves a group of programmatically edited rows (AI Translate All batch
@@ -2651,6 +2685,7 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
       return;
     }
 
+    const previousRow = findEditorRowById(value.rowId, state.editorChapter);
     const updatedRow = updateEditorChapterRow(
       value.rowId,
       (currentRow) => applyEditorRowPersistSucceeded(currentRow, payload?.row, {
@@ -2673,12 +2708,24 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
     };
     reconcileDirtyTrackedEditorRows([value.rowId]);
     applyEditorSelectionsToProjectState(state.editorChapter);
-    removeOptimisticHistoryForOperation(render, operation);
-    render?.({ scope: "translate-sidebar" });
+    // Keep interactive drafts mounted on acknowledgement. A concurrent merge
+    // (for example, a changed caption) still needs to refresh the suggestions.
+    const historyOnly = previousRow && updatedRow
+      && previousRow.textStyle === updatedRow.textStyle
+      && previousRow.lifecycleState === updatedRow.lifecycleState
+      && rowTextContentEqual(
+        previousRow.fields, previousRow.footnotes, previousRow.imageCaptions,
+        updatedRow.fields, updatedRow.footnotes, updatedRow.imageCaptions,
+        previousRow.images, updatedRow.images, previousRow.attributions, updatedRow.attributions,
+      );
     if (!optionsForResult.isStale && activeHistoryIncludesAnyRow([value.rowId])) {
       loadActiveEditorFieldHistory(render, {
         clearOptimisticOperationId: operation?.operationId,
+        historyOnly,
       });
+    } else {
+      removeOptimisticHistoryForOperation(render, operation);
+      if (!historyOnly) render?.({ scope: "translate-sidebar" });
     }
 
     if (!optionsForResult.isStale && updatedRow?.saveStatus === "dirty" && focusedEditorRowId() !== value.rowId) {
@@ -2717,7 +2764,7 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
           statusNote: statusNoteForPendingLocalSave(operation),
         },
       );
-      render?.({ scope: "translate-sidebar" });
+      render?.({ scope: "translate-sidebar", defer: true });
     },
     run: async (operation) => {
       const currentRow = findEditorRowById(operation.value?.rowId, state.editorChapter);

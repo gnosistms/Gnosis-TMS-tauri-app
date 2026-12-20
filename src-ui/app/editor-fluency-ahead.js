@@ -12,7 +12,7 @@ import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
 import { buildEditorScreenViewModel } from "./editor-screen-model.js";
 import { srtGroupSnapshot } from "./editor-srt-group-ai.js";
 import { pendingSrtGroupEdits } from "./editor-srt-group-edit-flow.js";
-import { combineSrtRows, srtGroupForRow, srtGroupingEnabled } from "./editor-srt-grouping.js";
+import { combineSrtRows, srtDisplayRowId, srtGroupForRow, srtGroupingEnabled } from "./editor-srt-grouping.js";
 import { findEditorRowById } from "./editor-utils.js";
 import { editorSessionCanWrite, getProjectLifecycleWritePolicy } from "./editor-write-permission.js";
 import { findChapterContextById, selectedProjectsTeam, selectedProjectsTeamInstallationId } from "./project-context.js";
@@ -22,7 +22,7 @@ import { authSessionGeneration, state } from "./state.js";
 // One disposable query for the editor. Never put text in its key or publish the
 // result to aiReviews until the normal foreground checks have passed.
 const queryKey = ["editorFluencyAhead"];
-let latestRequestKey;
+let latestFluency;
 
 function reviewIdentity({ chapterState: chapter, rows, sourceLanguageCode, targetLanguageCode,
   providerId, modelId, installationId, fluencyTone }) {
@@ -47,7 +47,6 @@ function currentSettings(options) {
   if (state.screen !== "translate" || state.offline?.isEnabled || chapter?.status !== "ready"
     || chapter.chapterId !== state.selectedChapterId || chapter.chapterId !== options.chapterState.chapterId
     || chapter.projectId !== options.chapterState.projectId || !editorSessionCanWrite(chapter)
-    || chapter.activeLanguageCode !== options.targetLanguageCode
     || selectedEditorReviewSourceLanguageCode(chapter) !== options.sourceLanguageCode
     || selectedProjectsTeamInstallationId() !== options.installationId
     || loadEditorFluencyTone().id !== options.fluencyTone) return false;
@@ -92,19 +91,17 @@ function nextReview(options) {
   return { ...options, chapterState: chapter, rows, sentenceGroupRow };
 }
 
-async function prepareNext(options, request, generation) {
+async function prepareNext(options, requestKey) {
   // Tauri can't unsend a request. Let an obsolete one drain before starting
   // another background call. A clicked row never waits for this slot.
   const previous = queryClient.getQueryCache().find({ queryKey });
   if (previous) await previous.promise?.catch(() => {});
   const chapter = state.editorChapter;
-  if (latestRequestKey !== request.requestKey || generation !== authSessionGeneration
-    || !currentSettings(options) || chapter.activeRowId !== options.rows[0].rowId) return;
-  const review = currentEditorAiReviewForSelection(chapter, request.rowId, request.languageCode, request.group);
-  if (review.requestKey !== request.requestKey || review.status !== "ready") return;
+  if (latestFluency?.requestKey !== requestKey || latestFluency.generation !== authSessionGeneration
+    || !currentSettings(options) || srtDisplayRowId(chapter, chapter.activeRowId) !== options.rows[0].rowId) return;
   const next = nextReview(options);
   if (!next) return;
-  const meta = { ...reviewIdentity(next), fromRowId: request.rowId,
+  const meta = { ...reviewIdentity(next), fromRowId: options.rows[0].rowId,
     rowId: next.rows[0].rowId, languageCode: next.targetLanguageCode };
   if (previous) {
     if (previous.state.status === "success" && !previous.meta.reserved
@@ -112,7 +109,9 @@ async function prepareNext(options, request, generation) {
     queryClient.getQueryCache().remove(previous);
   }
   await queryClient.fetchQuery({
-    queryKey, meta, networkMode: "always",
+    // Keep this one result until consumption, replacement or chapter exit,
+    // even if the translator spends more than five minutes on the current row.
+    queryKey, meta, networkMode: "always", gcTime: Infinity,
     queryFn: ({ signal }) => {
       const checkCurrent = () => {
         if (meta.foregroundCheck) return meta.foregroundCheck();
@@ -128,10 +127,22 @@ async function prepareNext(options, request, generation) {
   });
 }
 
+export function clearEditorFluencyAhead() {
+  latestFluency = null;
+  const cache = queryClient.getQueryCache();
+  const ahead = cache.find({ queryKey });
+  // A clicked review owns its promise and releases it on settlement.
+  if (ahead && !ahead.meta.reserved) cache.remove(ahead);
+}
+
 // Reserve the promise before saves or provider checks can yield. A later click
 // can replace the cache entry without losing this click's result or error.
 export function beginEditorReview(requestKey, mode, rowId, languageCode) {
-  latestRequestKey = requestKey;
+  if (mode === EDITOR_AI_REVIEW_MODE_FLUENCY) {
+    latestFluency = { requestKey, rowId, generation: authSessionGeneration };
+  } else if (rowId !== latestFluency?.rowId) {
+    latestFluency = null;
+  }
   const cache = queryClient.getQueryCache();
   const ahead = cache.find({ queryKey });
   if (!ahead || ahead.meta.reserved || ahead.meta.obsolete) return;
@@ -141,10 +152,9 @@ export function beginEditorReview(requestKey, mode, rowId, languageCode) {
     return;
   }
   const { meta, promise } = ahead;
-  const sameMode = mode === EDITOR_AI_REVIEW_MODE_FLUENCY && languageCode === meta.languageCode;
-  // Rechecking the same row can still use the same lookahead.
-  if (sameMode && rowId === meta.fromRowId) return;
-  if (!sameMode || rowId !== meta.rowId) {
+  // Reviews of the current row can replace its sidebar without affecting the next row.
+  if (rowId === meta.fromRowId) return;
+  if (mode !== EDITOR_AI_REVIEW_MODE_FLUENCY || languageCode !== meta.languageCode || rowId !== meta.rowId) {
     meta.obsolete = true;
     return;
   }
@@ -156,11 +166,10 @@ export function beginEditorReview(requestKey, mode, rowId, languageCode) {
   return { meta, promise };
 }
 
-export async function runRequestedEditorReview(options, request, checkCurrent, reserved) {
+export async function runRequestedEditorReview(options, checkCurrent, reserved) {
   if (options.reviewMode !== EDITOR_AI_REVIEW_MODE_FLUENCY) return runEditorAiReviewModel(options, checkCurrent);
 
   checkCurrent();
-  const generation = authSessionGeneration;
   let result;
   if (reserved) {
     if (matches(reserved.meta, reviewIdentity(options))) {
@@ -172,7 +181,12 @@ export async function runRequestedEditorReview(options, request, checkCurrent, r
   }
   result ??= await runEditorAiReviewModel(options, checkCurrent);
   checkCurrent();
-  // The caller validates and publishes first. Only a successful click advances.
-  setTimeout(() => { prepareNext(options, request, generation).catch(() => {}); }, 0);
   return result;
+}
+
+// Schedule only after publication. By the time the timer runs the user may
+// have applied the result or replaced it with a different review on this row.
+export function scheduleNextFluencyReview(options, requestKey) {
+  if (options.reviewMode !== EDITOR_AI_REVIEW_MODE_FLUENCY) return;
+  setTimeout(() => { prepareNext(options, requestKey).catch(() => {}); }, 0);
 }

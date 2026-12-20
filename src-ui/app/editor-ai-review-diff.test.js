@@ -35,6 +35,45 @@ test("a click from an older comparison cannot change the current text", () => {
   assert.equal(selectPart(field, 1, { ...field, before: "Take both red books." }), null);
 });
 
+for (const tag of ["em", "strong", "u"]) {
+  test(`a click inside <${tag}> changes only the selected phrase in a long footnote`, () => {
+    const gap = "They read each page and compared it with the earlier edition. ".repeat(8);
+    const before = `Intro. <${tag}>The red book. ${gap}A small bird. ${gap}Until evening.</${tag}> The final page.`;
+    const after = before.replace("red", "blue").replace("small", "large").replace("evening", "sunset").replace("final", "last");
+    const field = { kind: "footnote", marker: 7, before, after };
+    const parts = buildEditorAiReviewDiff(field);
+    assert.deepEqual(parts.filter((part) => part.changed).map((part) => part.after), ["blue", "large", "sunset", "last"]);
+    const picked = selectPart(field, parts.findIndex((part) => part.after === "large"));
+    assert.equal(picked.value, before.replace("small", "large"));
+    assert.deepEqual(remainingEditorAiReviewResult(review, [field], picked).suggestedFootnotes, [{ marker: 7, text: after }]);
+  });
+}
+
+test("partial edits preserve nested and adjacent formatting, links and ruby", () => {
+  const before = '<em>Read <strong>the old book and the small note</strong></em><u>in the morning</u>. See <a href="https://example.com">a red book</a> and <ruby>漢<rt>kan</rt></ruby>';
+  const after = before.replace("old", "new").replace("small", "large").replace("morning", "evening")
+    .replace("red", "blue").replace("kan", "han");
+  const field = { kind: "field", marker: null, before, after };
+  const parts = buildEditorAiReviewDiff(field);
+  assert.equal(parts.map((part) => part.before).join(""), before);
+  assert.equal(parts.map((part) => part.after).join(""), after);
+  assert.equal(selectPart(field, parts.findIndex((part) => part.after === "new")).value, before.replace("old", "new"));
+  assert.ok(parts.some((part) => part.after === '<a href="https://example.com">a blue book</a>'));
+  assert.ok(parts.some((part) => part.after === "<ruby>漢<rt>han</rt></ruby>"));
+});
+
+test("changes of formatting and markers crossing tag boundaries stay intact", () => {
+  for (const [before, after] of [
+    ["<em>old red book</em>", "<strong>new blue book</strong>"],
+    ["<u>red[1] book</u>", "<u>blue book</u>[1]"],
+  ]) {
+    const field = { kind: "field", marker: null, before, after };
+    const parts = buildEditorAiReviewDiff(field);
+    assert.equal(parts.filter((part) => part.changed).length, 1);
+    assert.equal(selectPart(field, parts.findIndex((part) => part.changed)).value, after);
+  }
+});
+
 test("independent edits to unspaced words have separate click targets", () => {
   const field = { kind: "field", marker: null, before: "我有一只小猫和一只小狗。", after: "我有一只黑猫和一只黄狗。" };
   const parts = buildEditorAiReviewDiff(field);

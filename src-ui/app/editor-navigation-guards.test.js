@@ -29,7 +29,7 @@ test("leaving the translate editor proceeds after dirty rows flush", async () =>
     currentScreen: "translate",
     nextScreen: "projects",
     render: () => {},
-    flushDirtyEditorRows: async (_render, _operations, options) => {
+    flushDirtyEditorRows: async (_render, options) => {
       flushOptions = options;
       return true;
     },

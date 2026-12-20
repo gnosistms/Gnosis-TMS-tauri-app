@@ -24,6 +24,7 @@ import {
 } from "../project-flow.js";
 import { loadTeamUsers, primeUsersForTeam } from "../team-members-flow.js";
 import { actionSuffix } from "../action-helpers.js";
+import { canLeaveTranslateEditor } from "../navigation.js";
 import { waitForNextPaint } from "../runtime.js";
 import { collapseEditorMainField, openTranslateChapter } from "../translate-flow.js";
 import { resolveSelectedChapterGlossary } from "../project-context.js";
@@ -117,23 +118,18 @@ export function createNavigationActions(render) {
       return true;
     }
 
-    if (action === "open-editor-glossary") {
+    const openEditorGlossaryTermId = actionSuffix(action, "open-editor-glossary-term:");
+    if (action === "open-editor-glossary" || openEditorGlossaryTermId !== null) {
       const glossary = resolveSelectedChapterGlossary();
-      if (!glossary?.repoName) {
+      // WebKit can remove the focused textarea on the first click of a
+      // term without emitting focusout. Save before switching screens.
+      if (!glossary?.repoName || !(await canLeaveTranslateEditor("glossaryEditor", render))) {
         return true;
       }
-
-      void openGlossaryEditor(render, glossary.id ?? glossary.glossaryId, {
-        navigationSource: "editor",
-        preferredGlossary: glossary,
-      });
-      return true;
-    }
-
-    const openEditorGlossaryTermId = actionSuffix(action, "open-editor-glossary-term:");
-    if (openEditorGlossaryTermId !== null) {
-      const glossary = resolveSelectedChapterGlossary();
-      if (!glossary?.repoName) {
+      const glossaryId = glossary.id ?? glossary.glossaryId;
+      const options = { navigationSource: "editor", preferredGlossary: glossary };
+      if (openEditorGlossaryTermId === null) {
+        void openGlossaryEditor(render, glossaryId, options);
         return true;
       }
 
@@ -145,12 +141,8 @@ export function createNavigationActions(render) {
         collapseEditorMainField(render, mainField.rowId, mainField.languageCode);
       }
 
-      const glossaryId = glossary.id ?? glossary.glossaryId;
       void (async () => {
-        await openGlossaryEditor(render, glossaryId, {
-          navigationSource: "editor",
-          preferredGlossary: glossary,
-        });
+        await openGlossaryEditor(render, glossaryId, options);
         if (
           state.screen !== "glossaryEditor"
           || state.glossaryEditor?.glossaryId !== glossaryId
@@ -170,6 +162,7 @@ export function createNavigationActions(render) {
     }
 
     if (action === "open-editor-qa") {
+      if (!(await canLeaveTranslateEditor("qaListEditor", render))) return true;
       void openEditorQaList(render);
       return true;
     }

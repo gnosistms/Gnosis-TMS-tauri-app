@@ -6,6 +6,7 @@ import { closestEventTarget } from "./event-target.js";
 import { isSaveShortcut } from "./events/keyboard-shortcuts.js";
 import { onCurrentWebviewDragDrop, openExternalUrl } from "./runtime.js";
 import { noteUserScrollIntent } from "./editor-scroll-session.js";
+import { findEditorRowById } from "./editor-utils.js";
 import { state } from "./state.js";
 import {
   applyEditorTimingFieldBlur,
@@ -410,10 +411,10 @@ export function registerTranslateEditorDomEvents(app, render) {
   });
 
   app.addEventListener("mousedown", (event) => {
-    // Refresh preserves the draft. Do not let its button first blur the textarea
-    // and submit that draft through the ordinary focusout save handler.
+    // Refresh preserves the draft. Glossary and QA save it on click. A blur
+    // on mousedown could submit a write that fails before that same click.
     if (
-      closestEventTarget(event.target, '[data-action="refresh-page"]')
+      closestEventTarget(event.target, '[data-action="refresh-page"], [data-action="open-editor-glossary"], [data-action="open-editor-qa"]')
       && document.activeElement instanceof HTMLTextAreaElement
       && document.activeElement.matches("[data-editor-row-field]")
     ) {
@@ -675,6 +676,9 @@ export function registerTranslateEditorDomEvents(app, render) {
     const rowId = control.dataset.rowId ?? "";
     const languageCode = control.dataset.languageCode ?? "";
     const contentKind = textarea?.dataset.contentKind ?? "";
+    // A save shortcut also blurs the field. Capture the row before any
+    // navigation click can start a separate save during the deferred blur.
+    const rowAtBlur = textarea ? findEditorRowById(rowId, state.editorChapter) : null;
     if (
       imageUrlInput instanceof HTMLInputElement
       && pendingImageUrlCloseRequest?.rowId === rowId
@@ -717,7 +721,7 @@ export function registerTranslateEditorDomEvents(app, render) {
         }
 
         collapseEditorImageCaption(render, rowId, languageCode);
-        scheduleDirtyEditorRowScan(render, rowId, { quoteLanguageCode: languageCode });
+        scheduleDirtyEditorRowScan(render, rowId, { quoteLanguageCode: languageCode, rowAtBlur });
       });
       return;
     }
@@ -735,7 +739,7 @@ export function registerTranslateEditorDomEvents(app, render) {
       collapseEmptyEditorImageEditor(render, rowId, languageCode);
       void submitEditorImageUrl(render, rowId, languageCode);
       if (textarea instanceof HTMLTextAreaElement) {
-        scheduleDirtyEditorRowScan(render, rowId, { quoteLanguageCode: languageCode });
+        scheduleDirtyEditorRowScan(render, rowId, { quoteLanguageCode: languageCode, rowAtBlur });
       }
     });
   });

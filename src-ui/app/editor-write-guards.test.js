@@ -433,6 +433,32 @@ test("non-durable dirty row flush enqueues row text save without waiting for the
   assert.equal(state.editorChapter.rows[0].saveStatus, "idle");
 });
 
+test("a navigation flush waits for a running row save without submitting the draft twice", async () => {
+  installEditorFixture();
+  const operations = { updateEditorChapterRow, applyEditorSelectionsToProjectState };
+  state.editorChapter.dirtyRowIds = new Set(["row-1"]);
+  state.editorChapter.rows[0] = {
+    ...state.editorChapter.rows[0], fields: { es: "hola editada" }, saveStatus: "dirty",
+  };
+  const started = deferred();
+  const finish = deferred();
+  invokeHandler = async (command, { input }) => {
+    assert.equal(command, "update_gtms_editor_row_fields");
+    started.resolve();
+    await finish.promise;
+    return { status: "saved", row: { rowId: input.rowId, fields: input.fields, textStyle: "paragraph",
+      fieldStates: { es: { reviewed: false, pleaseCheck: false } } } };
+  };
+  await flushDirtyEditorRows(() => {}, operations, { waitForDurable: false });
+  await started.promise;
+  const leaving = flushDirtyEditorRows(() => {}, operations, { waitForDurable: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  finish.resolve();
+  assert.equal(await leaving, true);
+  assert.equal(invokeLog.length, 1);
+  assert.equal(state.editorChapter.rows[0].persistedFields.es, "hola editada");
+});
+
 test("a queued text edit keeps a WordPress audio caption that arrives before the save runs", async () => {
   installEditorFixture();
   const url = "https://gnosisvn.org/wp-content/uploads/2021/10/fa_ra_on.mp3";

@@ -1554,7 +1554,6 @@ export async function applyEditorAssistantDraft(render, itemId, operations = {},
     context.threadKey,
     itemId,
   );
-  renderAssistantSidebar(render);
 
   try {
     if (footnoteDrafts.length && !mergeEditorFootnoteCorrections(context.targetFootnotes, footnoteDrafts).ok) {
@@ -1576,7 +1575,7 @@ export async function applyEditorAssistantDraft(render, itemId, operations = {},
     const groupBodyEdited = writeAssistantDraft(context, item, fields, selection, group, updateEditorRowFieldValue);
     if (groupBodyEdited) render?.({ scope: "translate-body" });
     else renderEditorRowScoped(render, context.rowId, "assistant-draft-applied");
-    renderAssistantSidebar(render);
+    render?.({ scope: "translate-sidebar", defer: true });
 
     const saved = await persistEditorRowOnBlur(render, selection?.field.rowId ?? context.rowId, {
       commitMetadata: {

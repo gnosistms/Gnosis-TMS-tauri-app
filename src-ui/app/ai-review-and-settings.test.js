@@ -600,7 +600,34 @@ test("A skipped row cannot hold up a click or start another background pass", as
 });
 
 for (const [label, mode] of [["Grammar", "grammar"], ["Full review", "meaning"]]) {
-  test(`${label} stops unclaimed Fluency passes while the new review runs`, async () => {
+  test(`${label} on the current row preserves the completed Fluency suggestion for the next row`, async () => {
+    const calls = await installFluencyFixture(({ latestTranslation }) =>
+      latestTranslation === "Second" ? { suggestedText: "Revised second" } : { reviewed: true });
+    await reviewFixtureRow(0);
+    await reviewFixtureRow(0, mode);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "idle");
+    await reviewFixtureRow(1);
+    assert.deepEqual(calls.map(({ reviewMode, latestTranslation }) => [reviewMode, latestTranslation]),
+      [["fluency", "First"], ["fluency", "Second"], ["fluency", "Revised second"], [mode, "First"]]);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").suggestedText, "Revised second");
+  });
+
+  test(`${label} on the current row lets the next Fluency check finish its passes`, async () => {
+    const background = createDeferred();
+    const calls = await installFluencyFixture(({ latestTranslation }) => {
+      if (latestTranslation === "Second") return background.promise;
+    });
+    await reviewFixtureRow(0);
+    await reviewFixtureRow(0, mode);
+    background.resolve({ suggestedText: "Revised second" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(calls.map(({ latestTranslation }) => latestTranslation), ["First", "Second", "First", "Revised second"]);
+    await reviewFixtureRow(1);
+    assert.equal(calls.length, 4);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").suggestedText, "Revised second");
+  });
+
+  test(`${label} after skipping the prepared row stops unclaimed Fluency passes`, async () => {
     const background = createDeferred();
     const foreground = createDeferred();
     const started = createDeferred();
@@ -625,6 +652,44 @@ for (const [label, mode] of [["Grammar", "grammar"], ["Full review", "meaning"]]
     assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0003", "vi").status, "ready");
   });
 }
+
+test("A review immediately after Fluency on the same row does not cancel scheduled preparation", async () => {
+  const calls = await installFluencyFixture();
+  await runEditorAiReview(() => {}, "fluency");
+  await reviewFixtureRow(0, "grammar");
+  assert.deepEqual(calls.map(({ reviewMode, latestTranslation }) => [reviewMode, latestTranslation]),
+    [["fluency", "First"], ["grammar", "First"], ["fluency", "Second"]]);
+  await reviewFixtureRow(1);
+  assert.equal(calls.length, 3);
+});
+
+test("Focusing and editing the current source leaves the next Fluency check running", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture((request, call) => call === 2 ? pending.promise : { reviewed: true });
+  await reviewFixtureRow(0);
+  state.editorChapter.activeLanguageCode = "es";
+  state.editorChapter.rows[0].fields.es = "Edited source";
+  pending.resolve({ suggestedText: "Revised second" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls.map(({ latestTranslation }) => latestTranslation), ["First", "Second", "Revised second"]);
+  state.editorChapter.activeLanguageCode = "vi";
+  await reviewFixtureRow(1);
+  assert.equal(calls.length, 3);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").suggestedText, "Revised second");
+});
+
+test("Changing the prepared row during another review stops stale Fluency passes", async () => {
+  const pending = createDeferred();
+  const calls = await installFluencyFixture((request, call) => call === 2 ? pending.promise : { reviewed: true });
+  await reviewFixtureRow(0);
+  await reviewFixtureRow(0, "grammar");
+  state.editorChapter.rows[1].fields.vi = "Changed second";
+  pending.resolve({ suggestedText: "Stale suggestion" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await reviewFixtureRow(1);
+  assert.deepEqual(calls.map(({ latestTranslation }) => latestTranslation), ["First", "Second", "First", "Changed second"]);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").suggestedText, "");
+});
 
 test("A mode switch preserves a Fluency review already taken over by a click", async () => {
   const pending = createDeferred();
