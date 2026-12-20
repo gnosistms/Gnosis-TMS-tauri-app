@@ -126,8 +126,16 @@ async function prepareNext(options, request, generation) {
   });
 }
 
+// Capture the click before saves or provider checks can yield. A background
+// failure that predates the click gets one fresh attempt on demand.
+export function beginEditorReview(requestKey) {
+  latestRequestKey = requestKey;
+  const cache = queryClient.getQueryCache();
+  const ahead = cache.find({ queryKey });
+  if (ahead?.state.status === "error" && !ahead.meta.foregroundCheck) cache.remove(ahead);
+}
+
 export async function runRequestedEditorReview(options, request, checkCurrent) {
-  latestRequestKey = request.requestKey;
   if (options.reviewMode !== EDITOR_AI_REVIEW_MODE_FLUENCY) return runEditorAiReviewModel(options, checkCurrent);
 
   checkCurrent();
@@ -139,9 +147,11 @@ export async function runRequestedEditorReview(options, request, checkCurrent) {
       // Once claimed, this review belongs to the click even if the user
       // immediately starts reviewing another row.
       ahead.meta.foregroundCheck = checkCurrent;
-      result = await ahead.promise.catch(() => null);
-      queryClient.getQueryCache().remove(ahead);
-      checkCurrent();
+      try {
+        result = await ahead.promise;
+      } finally {
+        queryClient.getQueryCache().remove(ahead);
+      }
     } else if (ahead.meta.fromRowId !== request.rowId) {
       ahead.meta.obsolete = true;
     }

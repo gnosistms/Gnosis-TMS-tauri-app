@@ -11,6 +11,16 @@
 3. Test the bound, visibility, request reuse, failures and stale inputs with
    controlled providers. Run the relevant editor regressions and unit suites.
 
+## PR 473 follow-up
+
+1. Distinguish reviews that failed before a click from failures during an
+   explicit review. Surface the latter through the usual error handling and
+   release the prepared result without starting a second review.
+2. Stop unclaimed background passes as soon as Grammar or Full review starts.
+   Keep reviews already taken over by a Fluency click running.
+3. Reproduce both cases with delayed providers, verify the fixes for single
+   rows and grouped subtitles, and run the test suites before pushing.
+
 ## Behavior
 
 The current review finishes first. One temporary TanStack query prepares the

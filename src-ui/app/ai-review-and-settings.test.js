@@ -456,6 +456,56 @@ test("Fluency background failures stay hidden and a click retries normally", asy
   assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "ready");
 });
 
+for (const failedPass of [1, 4]) {
+  test(`Fluency reports a failure on pass ${failedPass} after a click without restarting the review`, async () => {
+    const pending = createDeferred();
+    const message = failedPass === 1 ? "429 Too many requests" : "Invalid provider response";
+    let passes = 0;
+    await installFluencyFixture(({ latestTranslation }) => {
+      if (latestTranslation === "First") return { reviewed: true };
+      passes++;
+      if (passes === failedPass) return pending.promise;
+      return { suggestedText: latestTranslation + "!" };
+    });
+    await reviewFixtureRow(0);
+    const click = reviewFixtureRow(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    pending.reject(new Error(message));
+    await click;
+
+    const review = currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi");
+    assert.equal(passes, failedPass);
+    assert.equal(review.status, "error");
+    assert.equal(review.error, message);
+    assert.equal(state.editorChapter.rows[1].fields.vi, "Second");
+    await reviewFixtureRow(1);
+    assert.equal(passes, failedPass + 4);
+    assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").status, "ready");
+  });
+}
+
+test("A Fluency failure during the clicked row's provider check is reported once", async () => {
+  const pending = createDeferred();
+  const checking = createDeferred();
+  const key = createDeferred();
+  const calls = await installFluencyFixture((request, call) => call === 2 ? pending.promise : { reviewed: true });
+  await reviewFixtureRow(0);
+  const handle = invokeHandler;
+  invokeHandler = (command, payload) => {
+    if (command !== "load_ai_provider_secret") return handle(command, payload);
+    checking.resolve();
+    return key.promise;
+  };
+  const click = reviewFixtureRow(1);
+  await checking.promise;
+  pending.reject(new Error("Review service unavailable"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  key.resolve("test-key");
+  await click;
+  assert.equal(calls.length, 2);
+  assert.equal(currentEditorAiReviewForSelection(state.editorChapter, "fixture-row-0002", "vi").error, "Review service unavailable");
+});
+
 test("A skipped row cannot hold up a click or start another background pass", async () => {
   const pending = createDeferred();
   const calls = await installFluencyFixture(({ latestTranslation }) => {

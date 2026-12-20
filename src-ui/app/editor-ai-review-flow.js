@@ -39,7 +39,7 @@ import {
 } from "./editor-ai-review-request.js";
 import { loadAssistantTargetLanguageHistory } from "./editor-ai-assistant-flow.js";
 import { loadEditorFluencyTone } from "./editor-fluency-tone.js";
-import { runRequestedEditorReview } from "./editor-fluency-ahead.js";
+import { beginEditorReview, runRequestedEditorReview } from "./editor-fluency-ahead.js";
 import { state } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
 import { renderEditorRowScoped } from "./editor-row-scoped-render.js";
@@ -137,6 +137,7 @@ export async function runEditorAiReview(render, reviewMode = "grammar", fluencyT
     openAiReviewMissingKeyModal();
     render?.({ scope: "translate-sidebar" });
   };
+  beginEditorReview(reviewRequest.requestKey);
   state.editorChapter = applyEditorAiReviewLoading(state.editorChapter, reviewRequest);
   render?.({ scope: "translate-sidebar" });
 

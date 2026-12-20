@@ -1,4 +1,4 @@
-import { runRequestedEditorReview } from "./editor-fluency-ahead.js";
+import { beginEditorReview, runRequestedEditorReview } from "./editor-fluency-ahead.js";
 import { state } from "./state.js";
 import { invoke } from "./runtime.js";
 import { srtGroupingEnabled, srtGroupForRow, combineSrtRows } from "./editor-srt-grouping.js";
@@ -63,6 +63,8 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   if (members.length < 2) return false;
   if (state.offline?.isEnabled) { showNoticeBadge("This operation is not supported in offline mode", render); return true; }
   if (chapter.srtAiOperation?.status === "loading") return true;
+  const requestKey = `${members[0].rowId}:${Date.now()}`;
+  if (kind !== "translate") beginEditorReview(requestKey);
   if (!(await operations.flushDirtyEditorRows(render))) return true;
   chapter = state.editorChapter;
   members = srtGroupForRow(chapter, chapter.activeRowId);
@@ -77,7 +79,6 @@ export async function runSrtGroupAi(render, kind, actionId, operations) {
   const captured = srtGroupSnapshot(members);
   const installationId = selectedProjectsTeamInstallationId();
   const first = members[0].rowId;
-  const requestKey = `${first}:${Date.now()}`;
   const edit = beginSrtGroupEdit(first, target.code);
   if (!edit) return true;
   const group = { sourceCode: source.code, memberRowIds: edit.memberRowIds };
