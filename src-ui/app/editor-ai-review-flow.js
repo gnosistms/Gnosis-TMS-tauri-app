@@ -279,7 +279,7 @@ export async function applyEditorAiReview(render, operations = {}, part = null) 
   const changes = selection ? [{ ...selection.field, after: selection.value }] : fields;
   const remaining = selection && remainingEditorAiReviewResult(review, fields, selection);
   state.editorChapter = setEditorAiReview(state.editorChapter, { ...review, status: "applying", error: "" });
-  render?.({ scope: "translate-sidebar" });
+  render?.({ scope: "translate-sidebar", defer: true });
 
   try {
     for (const { kind, marker, after } of changes) {

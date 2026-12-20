@@ -218,7 +218,7 @@ async function fetchEditorFieldHistory(render, requestKey, options = {}) {
         options.clearOptimisticOperationId,
       );
     }
-    render?.({ scope: "translate-sidebar" });
+    render?.({ scope: "translate-history" });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!requestStillCurrent()) return;
@@ -235,7 +235,7 @@ async function fetchEditorFieldHistory(render, requestKey, options = {}) {
         ...state.editorChapter.history.group, status: "error", error: message,
       } },
     };
-    render?.({ scope: "translate-sidebar" });
+    render?.({ scope: "translate-history" });
   }
 }
 
@@ -263,7 +263,9 @@ export function loadActiveEditorFieldHistory(render, options = {}) {
       options.clearOptimisticOperationId,
     );
   }
-  render?.({ scope: "translate-sidebar" });
+  // Selection changes need the whole sidebar. A save of the displayed
+  // translation only changes its history unless the server merged new text.
+  render?.({ scope: options.historyOnly ? "translate-history" : "translate-sidebar" });
   void fetchEditorFieldHistory(render, requestKey, options);
 }
 
