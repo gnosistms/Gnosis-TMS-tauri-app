@@ -1,5 +1,14 @@
 # Keep editor drafts out of background commits
 
+## PR 475 review follow-up
+
+1. Reproduce saving a grouped subtitle while its first cue's footnote write
+   is pending. Keep the sentence save independent of that earlier row write.
+2. Reproduce a fast failure during a held glossary or QA header click. Let
+   the navigation guard handle the save once and keep manual retry available.
+3. Run the new regressions in WebKit and Chromium, then check the related
+   editor flows, unit tests, production build and unused-code report.
+
 ## WebKit glossary navigation follow-up
 
 1. Reproduce the unsaved translation when double-clicking a source term on

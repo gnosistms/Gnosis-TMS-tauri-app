@@ -728,10 +728,12 @@ export function scheduleDirtyEditorRowScan(render, rowId, operations = {}, optio
         return;
       }
 
-      // Do not duplicate a navigation write or retry one that failed after
-      // blur. A later Cmd/Ctrl+S blurs the failed row itself and can retry.
+      // Ignore a failed navigation write from this blur. A later Cmd/Ctrl+S
+      // blurs the failed row itself and can retry.
       const row = findEditorRowById(rowId, state.editorChapter);
-      if (row?.saveStatus === "saving" || (row?.saveStatus === "error" && row !== options.rowAtBlur)) return;
+      if (row?.saveStatus === "error" && row !== options.rowAtBlur) return;
+      // A cue's pending write does not include a separate sentence draft.
+      if (row?.saveStatus === "saving" && !pendingSrtGroupEdits(state.editorChapter, { rowIds: [rowId] }).length) return;
 
       if (options.quoteLanguageCode) {
         void persistEditorRowOnBlur(render, rowId, operations, options);
@@ -1989,6 +1991,25 @@ async function persistSrtGroupDrafts(render, operations, options = {}) {
     }
     if (result.edit.needsMarkerReview && !options.confirmSrtMarkerRepair) return false;
   }
+  pendingSrtGroupSave = saveSrtGroupResults(render, operations, results);
+  try { return await pendingSrtGroupSave; }
+  finally { pendingSrtGroupSave = null; }
+}
+
+async function saveSrtGroupResults(render, operations, results) {
+  // Let earlier cue saves finish before copying the sentence into the rows.
+  // Otherwise a footnote save sees the new text as dirty and writes it again
+  // outside the sentence batch.
+  const chapter = state.editorChapter;
+  const savingIds = results.flatMap(({ edit }) => edit.memberRowIds)
+    .filter((id) => findEditorRowById(id, chapter)?.saveStatus === "saving");
+  if (savingIds.length) {
+    const keys = new Set(savingIds.map((id) => editorRowTextCoalesceKey(chapter.chapterId, id)));
+    await waitForEditorOperationQueueIdle((operation) => keys.has(operation.coalesceKey));
+    if (state.editorChapter?.chapterId !== chapter.chapterId
+      || savingIds.some((id) => findEditorRowById(id, state.editorChapter)?.saveStatus === "error")) return false;
+  }
+
   const items = [];
   for (const result of results) {
     for (const [index, rowId] of result.edit.memberRowIds.entries()) {
@@ -2004,11 +2025,9 @@ async function persistSrtGroupDrafts(render, operations, options = {}) {
       items.push({ rowId, languageCode: result.edit.languageCode });
     }
   }
-  pendingSrtGroupSave = persistEditorRowsBatch(render, items, operations, {
+  return persistEditorRowsBatch(render, items, operations, {
     waitForDurable: true, srtGroupResults: results, commitMessage: "Edit subtitle sentence group",
   });
-  try { return await pendingSrtGroupSave; }
-  finally { pendingSrtGroupSave = null; }
 }
 
 // Saves a group of programmatically edited rows (AI Translate All batch
