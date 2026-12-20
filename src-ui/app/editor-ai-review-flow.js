@@ -279,14 +279,6 @@ export async function applyEditorAiReview(render, operations = {}, part = null) 
   state.editorChapter = setEditorAiReview(state.editorChapter, { ...review, status: "applying", error: "" });
   render?.({ scope: "translate-sidebar" });
 
-  // The final render below shows both the remaining diff and the pending save.
-  // The queue retains this callback for later status, error and history updates.
-  let queuing = true;
-  const renderSave = selection ? (options) => {
-    if (queuing && options?.scope === "translate-sidebar") return;
-    return render?.(options);
-  } : render;
-
   try {
     for (const { kind, marker, after } of changes) {
       if (kind === "field") updateEditorRowFieldValue(context.rowId, context.languageCode, after);
@@ -296,7 +288,7 @@ export async function applyEditorAiReview(render, operations = {}, part = null) 
     }
     renderEditorRowScoped(render, context.rowId, "ai-review-applied");
 
-    const queued = await persistEditorRowOnBlur(renderSave, context.rowId, {
+    const queued = await persistEditorRowOnBlur(render, context.rowId, {
       waitForDurable: false,
     });
 
@@ -308,8 +300,6 @@ export async function applyEditorAiReview(render, operations = {}, part = null) 
     const message = error instanceof Error ? error.message : String(error);
     state.editorChapter = finishEditorAiReviewApply(state.editorChapter, origin, review, false, message);
     showNoticeBadge(message || "The AI review suggestion could not be applied.", render);
-  } finally {
-    queuing = false;
   }
 
   if (state.editorChapter?.chapterId === context.chapterId) {
