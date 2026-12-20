@@ -285,3 +285,119 @@ test("waitForIdle ignores non-matching active editor operations", async () => {
   releaseOtherWrite.resolve();
   await otherOperation.promise;
 });
+
+test("ordinary saves and idle checks do not copy unrelated editor operations", async (t) => {
+  const queue = createEditorOperationQueue();
+  await queue.requestOperation({
+    repoScope: "project",
+    value: { unrelated: true },
+  }, { run: async () => {} }).promise;
+  const release = deferred();
+  const started = deferred();
+  const held = queue.requestOperation({
+    repoScope: "other",
+    value: { unrelated: true },
+  }, {
+    run: () => {
+      started.resolve();
+      return release.promise;
+    },
+  });
+  await started.promise;
+  const copies = t.mock.method(globalThis, "structuredClone");
+  const save = () => queue.requestOperation({
+    repoScope: "project",
+    kind: "marker",
+    value: { reviewed: true },
+  }, { run: async () => {} }).promise;
+  let idle;
+  try {
+    await save();
+    idle = queue.waitForIdle();
+    await save();
+    assert.equal(queue.anyActive(), true);
+    assert.equal(queue.activeCount(), 1);
+    assert.equal(copies.mock.calls.some(({ arguments: [value] }) => value?.unrelated), false);
+  } finally {
+    release.resolve();
+    await Promise.all([held.promise, idle]);
+  }
+});
+
+test("a long session keeps pending saves and only recent completed operations", async () => {
+  const queue = createEditorOperationQueue();
+  const release = deferred();
+  const held = queue.requestOperation({ repoScope: "other" }, { run: () => release.promise });
+  const queued = queue.requestOperation({ repoScope: "other" }, { run: async () => "saved" });
+  try {
+    for (let i = 0; i < 4000; i += 1) {
+      await queue.requestOperation({
+        repoScope: "project",
+        operationId: `edit-${i}`,
+        coalesceKey: `row-${i}`,
+        kind: i % 2 ? "marker" : "rowText",
+        value: { row: i },
+      }, { run: async () => {} }).promise;
+      // Fail early if full-history copying and unbounded retention return together.
+      if (i === 100) assert.equal(queue.getOperation("edit-0"), null);
+    }
+    const snapshot = queue.getSnapshot();
+    assert.equal(snapshot.runningCount, 1);
+    assert.equal(snapshot.queuedCount, 1);
+    assert.equal(snapshot.operations.length, 32 + snapshot.activeCount);
+    assert.equal(queue.getOperation("edit-3999").status, "succeeded");
+    assert.equal(queue.operationIsActive(held.operationId), true);
+    assert.equal(queue.operationIsActive(queued.operationId), true);
+  } finally {
+    release.resolve();
+    await held.promise;
+    assert.equal(await queued.promise, "saved");
+  }
+  assert.equal(queue.anyActive(), false);
+  assert.equal(queue.getSnapshot().operations.length, 32);
+});
+
+test("evicting cancelled writes never runs them or loses the latest edit", async () => {
+  const queue = createEditorOperationQueue();
+  const release = deferred();
+  const intent = { repoScope: "project", coalesceKey: "row-text" };
+  const stale = queue.requestOperation(intent, { run: () => release.promise });
+  const writes = [];
+  const ran = [];
+  const cancelled = [];
+  try {
+    for (let i = 0; i < 50; i += 1) {
+      writes.push(queue.requestOperation({ ...intent, value: i }, {
+        run: ({ value }) => ran.push(value),
+        onCancel: ({ value }) => cancelled.push(value),
+      }));
+    }
+    assert.equal(queue.getOperation(writes[0].operationId), null);
+    assert.equal(queue.activeCount(), 2);
+    assert.equal(cancelled.length, 49);
+  } finally {
+    release.reject(new Error("superseded"));
+    assert.deepEqual(await stale.promise, { staleError: true });
+    await Promise.all(writes.map((write) => write.promise));
+  }
+  assert.deepEqual(ran, [49]);
+  assert.equal(queue.getOperation(writes.at(-1).operationId).status, "succeeded");
+  assert.equal(queue.activeCount(), 0);
+});
+
+test("subscribers see save failures and idle waits still resolve with the final snapshot", async () => {
+  const queue = createEditorOperationQueue();
+  const states = [];
+  const unsubscribe = queue.subscribe((snapshot) => states.push(snapshot.operations.at(-1)?.status));
+  const write = queue.requestOperation({ repoScope: "project" }, {
+    run: async () => { throw new Error("save failed"); },
+  });
+  const idle = queue.waitForIdle();
+  await assert.rejects(write.promise, /save failed/);
+  const snapshot = await idle;
+  assert.equal(snapshot.activeCount, 0);
+  assert.equal(snapshot.operations[0].error, "save failed");
+  unsubscribe();
+  queue.reset();
+  assert.deepEqual(states, ["queued", "running", "failed"]);
+});

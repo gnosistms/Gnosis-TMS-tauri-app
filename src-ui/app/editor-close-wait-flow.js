@@ -6,7 +6,7 @@
 
 import { state, createEditorCloseWaitState } from "./state.js";
 import { countPendingEditorWriteRows } from "./editor-persistence-flow.js";
-import { getEditorOperationQueueSnapshot } from "./editor-operation-queue.js";
+import { countActiveEditorOperations } from "./editor-operation-queue.js";
 import { getRepoWriteQueueSnapshot } from "./repo-write-queue.js";
 
 export const EDITOR_CLOSE_WAIT_POLL_MS = 250;
@@ -17,7 +17,7 @@ export const EDITOR_CLOSE_WAIT_POLL_MS = 250;
 function defaultPendingWriteCount() {
   return (
     countPendingEditorWriteRows(state.editorChapter)
-    + getEditorOperationQueueSnapshot().activeCount
+    + countActiveEditorOperations()
     + getRepoWriteQueueSnapshot().activeCount
   );
 }
