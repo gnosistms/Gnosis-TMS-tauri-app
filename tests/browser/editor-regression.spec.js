@@ -1486,6 +1486,16 @@ async function editorSaveShortcut(page) {
   });
 }
 
+async function rasterPreviewUrl(page, height) {
+  // Raster fixtures have stable intrinsic dimensions in both webviews.
+  return page.evaluate((imageHeight) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 800;
+    canvas.height = imageHeight;
+    return canvas.toDataURL();
+  }, height);
+}
+
 async function activateImageCaptionEditor(page, rowId, languageCode) {
   const textarea = page.locator(
     `[data-editor-row-field][data-row-id="${rowId}"][data-language-code="${languageCode}"][data-content-kind="image-caption"]`,
@@ -5509,6 +5519,142 @@ test.describe("editor regressions", () => {
     // triggers exactly one additional blocking reload — never per-row loads.
     expect(mockState.invocations.filter((entry) => entry.command === "load_gtms_chapter_editor_data")).toHaveLength(2);
     expect(mockState.invocations.some((entry) => entry.command === "load_gtms_editor_row")).toBe(false);
+  });
+
+  test("a late image in the overscan row above the viewport keeps the visible row steady", async ({ page, baseURL }) => {
+    const url = new URL("/delayed-preview.png", baseURL).href;
+    const body = Buffer.from((await rasterPreviewUrl(page, 40)).split(",")[1], "base64");
+    let release;
+    const blocked = new Promise((resolve) => { release = resolve; });
+    await page.route(url, async (route) => {
+      await blocked;
+      await route.fulfill({ body, contentType: "image/png" });
+    });
+    const preview = page.locator("[data-editor-language-image-preview-img]");
+    let before;
+    let placeholderHeight;
+    try {
+      await mountEditorFixture(page, {
+        rowCount: 80,
+        imagesByRowId: { "fixture-row-0001": { vi: { kind: "url", url } } },
+      });
+      await page.evaluate(async () => {
+        const scroller = document.querySelector(".translate-main-scroll");
+        const second = scroller.querySelector('[data-row-index="1"]');
+        scroller.scrollTop += second.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 12;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      before = await readTopVisibleRowMetrics(page);
+      expect(before.rowId).toBe("fixture-row-0002");
+      placeholderHeight = (await readSingleRowLayoutMetrics(page, "fixture-row-0001")).targetHeight;
+      expect(await preview.evaluate((img) => img.naturalHeight)).toBe(0);
+    } finally {
+      release();
+    }
+    await expect.poll(() => preview.evaluate((img) => img.naturalHeight)).toBe(40);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const loaded = await readSingleRowLayoutMetrics(page, "fixture-row-0001");
+    expect(loaded.targetHeight).toBeLessThan(placeholderHeight);
+    const after = await readTopVisibleRowMetrics(page);
+    expect(after.rowId).toBe(before.rowId);
+    expect(Math.abs(after.rowTop - before.rowTop)).toBeLessThanOrEqual(1);
+  });
+
+  test("scrolling during image load cannot pin the old row across the chapter", async ({ page }) => {
+    const original = await rasterPreviewUrl(page, 600);
+    const wide = await rasterPreviewUrl(page, 40);
+    await mountEditorFixture(page, {
+      rowCount: 120,
+      imagesByRowId: { "fixture-row-0001": { vi: { kind: "url", url: original } } },
+    });
+    const preview = page.locator("[data-editor-language-image-preview-img]");
+    await expect.poll(() => preview.evaluate((image) => image.naturalHeight)).toBe(600);
+
+    // The capture-phase image handler measures the new height and schedules
+    // its layout frame. A wheel event before that frame invalidates its anchor.
+    const heights = await preview.evaluate(async (image, src) => {
+      const row = image.closest("[data-editor-row-card]");
+      const scroller = row.closest(".translate-main-scroll");
+      const before = row.offsetHeight;
+      await new Promise((resolve) => {
+        image.addEventListener("load", () => {
+          scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }));
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        }, { once: true });
+        image.src = src;
+      });
+      return { before, after: row.offsetHeight };
+    }, wide);
+    expect(heights.after).toBeLessThan(heights.before);
+
+    await setTranslateScrollTop(page, 1_000_000);
+    await expect(page.locator('[data-editor-row-card][data-row-id="fixture-row-0120"]')).toBeAttached();
+    await expect(page.locator('[data-editor-row-card][data-row-id="fixture-row-0001"]')).toHaveCount(0);
+    expect(await page.locator("[data-editor-row-card]").count()).toBeLessThan(10);
+  });
+
+  test("scrolling an illustrated chapter down and back keeps overlapping previews mounted", async ({ page }) => {
+    const imagesByRowId = {};
+    for (let index = 2; index <= 40; index += 3) {
+      imagesByRowId[`fixture-row-${String(index).padStart(4, "0")}`] = {
+        vi: {
+          kind: "url",
+          url: "data:image/svg+xml," + encodeURIComponent(
+            `<svg xmlns="http://www.w3.org/2000/svg" width="3200" height="2400"><title>${index}</title></svg>`,
+          ),
+        },
+      };
+    }
+    await mountEditorFixture(page, { rowCount: 40, imagesByRowId, glossary: true });
+    await patchFixtureRow(page, "fixture-row-0040", { fields: { vi: "alpha updated offscreen" } });
+
+    const passes = await page.evaluate(async () => {
+      const scroller = document.querySelector(".translate-main-scroll");
+      const items = scroller.querySelector("[data-editor-virtual-items]");
+      const previews = () => new Map([...items.querySelectorAll("[data-editor-language-image-preview-img]")]
+        .map((image) => [image.dataset.rowId, image]));
+      const results = [];
+      for (const direction of [1, -1]) {
+        let overlap = 0;
+        let replaced = 0;
+        let maxMounted = 0;
+        let previousImages = previews();
+        let previousRange = "";
+        for (let step = 0; step < 120; step++) {
+          scroller.scrollTop += direction * 220;
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const range = [...items.children].map((row) => row.dataset.rowId).join(",");
+          const images = previews();
+          if (previousRange && previousRange !== range) {
+            for (const [id, image] of images) {
+              if (!previousImages.has(id)) continue;
+              overlap++;
+              if (previousImages.get(id) !== image) replaced++;
+            }
+          }
+          previousRange = range;
+          previousImages = images;
+          maxMounted = Math.max(maxMounted, items.childElementCount);
+          if (direction > 0
+            ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
+            : scroller.scrollTop <= 1) break;
+        }
+        results.push({
+          overlap, replaced, maxMounted,
+          edge: (direction > 0 ? items.lastElementChild : items.firstElementChild).dataset.rowId,
+          updated: items.textContent.includes("alpha updated offscreen"),
+        });
+      }
+      return results;
+    });
+
+    expect(passes[0]).toMatchObject({ edge: "fixture-row-0040", updated: true });
+    expect(passes[1].edge).toBe("fixture-row-0001");
+    for (const pass of passes) {
+      expect(pass.overlap).toBeGreaterThan(5);
+      expect(pass.replaced).toBe(0);
+      expect(pass.maxMounted).toBeLessThan(10);
+    }
   });
 
   test("first-seen long rows keep the visible anchor stable after virtualized measurement", async ({ page }) => {

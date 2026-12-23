@@ -134,6 +134,7 @@ export function initializeEditorVirtualization(root, appState) {
       topSpacer,
       bottomSpacer,
       rowHeightCache,
+      initialModel,
       onLayout: syncEditorRowConnection,
     });
     if (tanstackController) {

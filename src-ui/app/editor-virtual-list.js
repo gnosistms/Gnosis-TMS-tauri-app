@@ -32,7 +32,6 @@ import { buildEditorFieldSelector } from "./editor-utils.js";
 import {
   captureVisibleTranslateRowLocation,
   pendingTranslateAnchorRowId,
-  queueTranslateRowAnchor,
   resolveTranslateRowAnchor,
   restoreTranslateRowAnchor,
 } from "./scroll-state.js";
@@ -43,7 +42,8 @@ import {
 } from "./editor-scroll-session.js";
 import { logEditorScrollDebug } from "./editor-scroll-debug.js";
 
-const EDITOR_VIRTUALIZER_OVERSCAN_ROWS = 0;
+// Give the next card (including its image) a chance to load before it enters view.
+const EDITOR_VIRTUALIZER_OVERSCAN_ROWS = 1;
 
 function captureFocusedEditorField(root) {
   const activeElement = root.ownerDocument?.activeElement;
@@ -267,64 +267,49 @@ function safeMeasuredRowHeight(rowCard) {
     : 0;
 }
 
-function renderWindowRange(
-  itemsContainer,
-  rows,
-  collapsedLanguageCodes,
-  startIndex,
-  endIndex,
-  editorReplace,
-  editorChapter,
-) {
-  const html = renderTranslationContentRowsRange(
-    rows,
-    collapsedLanguageCodes,
-    startIndex,
-    endIndex,
-    editorReplace,
-    editorChapter,
-  );
+function renderWindowRange(itemsContainer, model, { startIndex, endIndex }, refresh) {
+  const { contentRows, collapsedLanguageCodes, editorReplace, editorChapter } = model;
   const activeField = itemsContainer.ownerDocument.activeElement;
   const focusedRow = activeField instanceof HTMLTextAreaElement
     && activeField.matches("[data-editor-row-field]")
     ? activeField.closest("[data-editor-row-card]")
     : null;
-  const template = itemsContainer.ownerDocument.createElement("template");
-  if (focusedRow?.parentElement === itemsContainer) {
-    template.innerHTML = html;
-  }
-  const nextRow = focusedRow
-    ? template.content.querySelector(
-      `[data-editor-row-card][data-row-id="${CSS.escape(focusedRow.dataset.rowId)}"]`,
-    )
-    : null;
 
-  if (nextRow) {
-    // Range changes only update layout; row-content changes are applied through
-    // row patching. Keep the focused row connected at all times: even removing
-    // and reinserting the same textarea discards its native undo/redo history.
-    const before = [];
-    const after = [];
-    let seenFocusedRow = false;
-    for (const node of [...template.content.childNodes]) {
-      if (node === nextRow) {
-        seenFocusedRow = true;
-      } else {
-        (seenFocusedRow ? after : before).push(node);
-      }
+  // Row patches own content changes. Keep overlapping cards connected during
+  // scrolling so previews stay loaded and textareas keep their undo history.
+  // Read the live children each time since a patch may have replaced a card.
+  const inserted = [];
+  const insertRange = (start, end, before) => {
+    if (start >= end) return;
+    const template = itemsContainer.ownerDocument.createElement("template");
+    template.innerHTML = renderTranslationContentRowsRange(
+      contentRows, collapsedLanguageCodes, start, end, editorReplace, editorChapter,
+    );
+    const cards = [...template.content.children];
+    inserted.push(...cards);
+    if (before) {
+      before.before(...cards);
+    } else {
+      itemsContainer.append(...cards);
     }
-    while (focusedRow.previousSibling) {
-      focusedRow.previousSibling.remove();
+  };
+
+  let cursor = startIndex;
+  for (const card of [...itemsContainer.children]) {
+    const index = Number(card.dataset.rowIndex);
+    if (
+      !Number.isInteger(index) || index < cursor || index >= endIndex
+      || contentRows[index]?.id !== card.dataset.rowId
+      || (refresh && card !== focusedRow)
+    ) {
+      card.remove();
+      continue;
     }
-    while (focusedRow.nextSibling) {
-      focusedRow.nextSibling.remove();
-    }
-    focusedRow.before(...before);
-    focusedRow.after(...after);
-  } else {
-    itemsContainer.innerHTML = html;
+    insertRange(cursor, index, card);
+    cursor = index + 1;
   }
-  syncEditorRowTextareaHeights(itemsContainer);
+  insertRange(cursor, endIndex, null);
+  return inserted;
 }
 
 export function createEditorVirtualListController({
@@ -335,6 +320,7 @@ export function createEditorVirtualListController({
   topSpacer,
   bottomSpacer,
   rowHeightCache,
+  initialModel,
   onLayout = () => {},
 }) {
   if (
@@ -349,7 +335,15 @@ export function createEditorVirtualListController({
   }
 
   let currentRangeKey = "";
-  let currentModel = buildEditorScreenViewModel(appState);
+  // Editor updates replace the chapter snapshot. Collection changes can
+  // independently change permissions or the linked glossary. Plain scrolling
+  // needs neither a new chapter projection nor a new index of every row.
+  const modelInputs = () => [
+    appState.editorChapter, appState.editorChapter?.rows, appState.selectedChapterId, appState.selectedTeamId,
+    appState.teams, appState.projects, appState.deletedProjects, appState.glossaries,
+  ];
+  let currentInputs = modelInputs();
+  let currentModel = initialModel ?? buildEditorScreenViewModel(appState);
   let currentRowIndexById = buildRowIndexById(currentModel.contentRows);
   let pinnedRowIndex = -1;
   let animationFrameId = 0;
@@ -361,8 +355,8 @@ export function createEditorVirtualListController({
   let isRendering = false;
   let needsPostMeasureRender = false;
   // Exactly one scroll-compensation mechanism may act on a resize. During
-  // scroll-driven window renders, virtual-core's built-in adjustment keeps
-  // upward scrolling smooth when estimates correct to measured heights.
+  // scroll-driven measurement, including late previews above the viewport,
+  // virtual-core handles the difference between old and measured heights.
   // During mutation/layout renders, anchor restoration owns compensation —
   // letting both act shifts the viewport twice and anchors then pin the
   // shifted position as truth (the historic image-delete jump).
@@ -498,15 +492,21 @@ export function createEditorVirtualListController({
     renderedImageDebugEntries = nextEntries;
   };
 
-  const updateVirtualizerModel = () => {
-    const oldGroups = new Map(currentModel.contentRows.map((row) => [row.id, row.srtGroup?.key]));
-    currentModel = buildEditorScreenViewModel(appState);
-    for (const row of currentModel.contentRows) {
-      if (oldGroups.get(row.id) !== row.srtGroup?.key) rowHeightCache.delete(row.id);
+  const updateVirtualizerModel = (refresh = false, layoutAnchor = null) => {
+    const inputs = modelInputs();
+    if (refresh || inputs.some((input, index) => input !== currentInputs[index])) {
+      const previousRows = currentModel.contentRows;
+      currentModel = buildEditorScreenViewModel(appState);
+      currentInputs = inputs;
+      for (const row of currentModel.contentRows) {
+        const previous = previousRows[currentRowIndexById.get(row.id)];
+        if (previous?.srtGroup?.key !== row.srtGroup?.key) rowHeightCache.delete(row.id);
+      }
+      currentRowIndexById = buildRowIndexById(currentModel.contentRows);
     }
-    currentRowIndexById = buildRowIndexById(currentModel.contentRows);
     const activeRowId =
-      pendingTranslateAnchorRowId()
+      layoutAnchor?.rowId
+      || pendingTranslateAnchorRowId()
       || pinnedFocusedRowId(root, scrollContainer)
       || "";
     pinnedRowIndex = activeRowId
@@ -594,19 +594,21 @@ export function createEditorVirtualListController({
     updateSpacerHeight(bottomSpacer, rangeState.bottomSpacerHeight);
   };
 
-  const renderRange = (rangeState, reason) => {
+  const renderRange = (rangeState, reason, refresh = false) => {
     const focusSnapshot = captureFocusedEditorField(root);
-    renderWindowRange(
-      itemsContainer,
-      currentModel.contentRows,
-      currentModel.collapsedLanguageCodes,
-      rangeState.startIndex,
-      rangeState.endIndex,
-      currentModel.editorReplace,
-      currentModel.editorChapter,
-    );
+    const inserted = renderWindowRange(itemsContainer, currentModel, rangeState, refresh);
+    // The first window also contains cards from the initial screen HTML.
+    if (refresh || reason === "initial-render") {
+      syncEditorRowTextareaHeights(itemsContainer);
+    } else {
+      inserted.forEach((card) => syncEditorRowTextareaHeights(card));
+    }
     restoreFocusedEditorField(root, focusSnapshot);
-    glossarySync.restoreMounted(itemsContainer, currentModel.editorChapter);
+    // Static rows already render their glossary and search marks. Only open
+    // fields have separate highlight layers to populate after mounting.
+    if (itemsContainer.querySelector("[data-editor-search-highlight]")) {
+      glossarySync.restoreMounted(itemsContainer, currentModel.editorChapter);
+    }
     syncRenderedImageDebugEntries(reason);
   };
 
@@ -628,14 +630,15 @@ export function createEditorVirtualListController({
       typeof options?.reason === "string" && options.reason.trim()
         ? options.reason.trim()
         : "render";
-    if (anchorSnapshot) {
-      queueTranslateRowAnchor(anchorSnapshot);
-    }
-
-    updateVirtualizerModel();
+    // A wheel event can overtake an image-load frame. Check before selecting
+    // rows, not just before restoring scroll. A stale pin would mount every
+    // card between the old anchor and the viewport. Layout pins belong only
+    // to this render, never in the pending slot used across body renders.
+    const isScrollDrivenRender = reason === EDITOR_VIRTUALIZATION_SCROLL_REASON
+      || (anchorSnapshot !== null && !isUserScrollBasisCurrent(anchorSnapshot.userScrollGeneration));
+    updateVirtualizerModel(force, isScrollDrivenRender ? null : anchorSnapshot);
     isRendering = true;
     needsPostMeasureRender = false;
-    const isScrollDrivenRender = reason === EDITOR_VIRTUALIZATION_SCROLL_REASON;
 
     try {
       const rangeState = readRangeState();
@@ -649,7 +652,7 @@ export function createEditorVirtualListController({
       }
 
       currentRangeKey = rangeState.rangeKey;
-      renderRange(rangeState, reason);
+      renderRange(rangeState, reason, force);
       const heightsChanged = withResizeScrollAdjustment(
         isScrollDrivenRender,
         () => measureVisibleRowHeights(),
@@ -746,6 +749,16 @@ export function createEditorVirtualListController({
     });
   }
 
+  const getRowBounds = (rowId) => {
+    const index = currentRowIndexById.get(rowId);
+    if (!Number.isInteger(index)) return null;
+    // getTotalSize refreshes measurements; measurementsCache is a public
+    // Virtual Core field. Keep that dependency inside this controller.
+    virtualizer.getTotalSize();
+    const item = virtualizer.measurementsCache[index];
+    return item ? { start: item.start, end: item.end } : null;
+  };
+
   const notifyRowHeightMayHaveChanged = (rowId, source = null, options = {}) => {
     updateVirtualizerModel();
     const normalizedRowId =
@@ -758,19 +771,31 @@ export function createEditorVirtualListController({
       return false;
     }
 
-    clearCachedRowHeights([resolvedRowId], rowHeightCache);
-    const changed = withResizeScrollAdjustment(false, () =>
-      isMountedEditorElement(rowCard)
-        ? measureRowCardHeight(rowCard)
-        : updateRowEstimate(resolvedRowId));
-    if (!changed) {
-      return false;
-    }
-
+    // The image handler already resized the DOM, so a new layout anchor
+    // would record the shifted text. Use the pre-load virtual bounds for
+    // overscan and let resizeItem compensate once, including on shrink.
     const reason =
       typeof options?.reason === "string" && options.reason.trim()
         ? options.reason.trim()
         : "row-layout";
+    if (isMountedEditorElement(rowCard) && (reason === "image-load" || reason === "image-error")) {
+      const bounds = getRowBounds(resolvedRowId);
+      if (bounds && bounds.end <= scrollContainer.scrollTop) {
+        return withResizeScrollAdjustment(true, () => measureRowCardHeight(rowCard));
+      }
+    }
+
+    const changed = withResizeScrollAdjustment(false, () => {
+      // A loaded preview often matches the placeholder height. Let measurement
+      // compare against the last height before scheduling an anchored render.
+      if (isMountedEditorElement(rowCard)) return measureRowCardHeight(rowCard);
+      rowHeightCache.delete(resolvedRowId);
+      return updateRowEstimate(resolvedRowId);
+    });
+    if (!changed) {
+      return false;
+    }
+
     scheduleRender(reason, {
       anchorSnapshot: captureEditorLayoutAnchor(root),
     });
@@ -915,19 +940,11 @@ export function createEditorVirtualListController({
   root.addEventListener("error", handleImageError, true);
   window.addEventListener("resize", handleResize);
 
-  renderWindow(true, { reason: "initial-render" });
+  renderWindow(false, { reason: "initial-render" });
   glossarySync.schedule();
 
   return {
-    getRowBounds(rowId) {
-      const index = currentRowIndexById.get(rowId);
-      if (!Number.isInteger(index)) return null;
-      // getTotalSize refreshes measurements; measurementsCache is a public
-      // Virtual Core field. Keep that dependency inside this controller.
-      virtualizer.getTotalSize();
-      const item = virtualizer.measurementsCache[index];
-      return item ? { start: item.start, end: item.end } : null;
-    },
+    getRowBounds,
     renderRevealedRow() {
       renderWindow(false, { reason: EDITOR_VIRTUALIZATION_SCROLL_REASON });
     },

@@ -1,4 +1,3 @@
-import { buildEditorScreenViewModel } from "./editor-screen-model.js";
 import { EDITOR_GLOSSARY_SCROLL_DEBOUNCE_MS } from "./editor-scroll-policy.js";
 import { logEditorScrollDebug } from "./editor-scroll-debug.js";
 import {
@@ -25,13 +24,14 @@ export function createEditorVisibleGlossarySync(root, scrollContainer, appState,
       glossaryHighlightTimeoutId = 0;
       glossaryHighlightFrameId = window.requestAnimationFrame(() => {
         glossaryHighlightFrameId = 0;
-        const model = buildEditorScreenViewModel(appState);
+        const chapter = appState.editorChapter;
+        if (!chapter || chapter.chapterId !== appState.selectedChapterId) return;
         logEditorScrollDebug("visible-glossary-sync", {
           scrollTop: scrollContainer.scrollTop,
-          chapterId: model.editorChapter?.chapterId ?? "",
+          chapterId: chapter.chapterId,
         });
-        syncVisibleEditorGlossaryHighlightRows(root, scrollContainer, model.editorChapter);
-        afterVisibleSync?.(model.editorChapter);
+        syncVisibleEditorGlossaryHighlightRows(root, scrollContainer, chapter);
+        afterVisibleSync?.(chapter);
       });
     }, EDITOR_GLOSSARY_SCROLL_DEBOUNCE_MS);
   };
