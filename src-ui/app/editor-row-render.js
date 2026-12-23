@@ -782,6 +782,7 @@ function renderEditorLanguageImage(row, language) {
             src="${escapeHtml(imageSrc)}"
             alt=""
             loading="eager"
+            decoding="async"
             referrerpolicy="no-referrer"
           />
           <span

@@ -1,6 +1,7 @@
 import { syncEditorRowTextareaHeights } from "./autosize.js";
 import { renderTranslationContentRow } from "./editor-row-render.js";
 import { buildEditorScreenViewModel } from "./editor-screen-model.js";
+import { srtDisplayRowId } from "./editor-srt-grouping.js";
 import { buildEditorFieldSelector } from "./editor-utils.js";
 import { notifyEditorRowsChanged } from "./editor-virtualization.js";
 
@@ -8,7 +9,7 @@ function isMountedEditorElement(value) {
   return typeof HTMLElement !== "undefined" && value instanceof HTMLElement;
 }
 
-function normalizeEditorRowIds(rowIds) {
+function normalizeEditorRowIds(rowIds, chapter) {
   if (!Array.isArray(rowIds) || rowIds.length === 0) {
     return [];
   }
@@ -16,9 +17,11 @@ function normalizeEditorRowIds(rowIds) {
   const normalizedRowIds = [];
   const seen = new Set();
   rowIds.forEach((rowId) => {
+    // Background updates can address any member of a displayed group.
+    // Resolve the card before deduplicating and capturing its focused field.
     const normalizedRowId =
       typeof rowId === "string" && rowId.trim()
-        ? rowId.trim()
+        ? srtDisplayRowId(chapter, rowId.trim())
         : "";
     if (!normalizedRowId || seen.has(normalizedRowId)) {
       return;
@@ -313,6 +316,28 @@ function buildPatchedEditorRowCard(root, row, rowIndex, viewModel) {
   return isMountedEditorElement(nextRowCard) ? nextRowCard : null;
 }
 
+function reuseUnchangedImagePreviews(currentRowCard, nextRowCard) {
+  const selector = "[data-editor-language-image-preview-img]";
+  const matches = [];
+  for (const image of currentRowCard.querySelectorAll(selector)) {
+    if (image.complete && !image.naturalWidth) continue;
+    const { rowId, languageCode } = image.dataset;
+    const next = nextRowCard.querySelector(
+      `${selector}[data-row-id="${CSS.escape(rowId)}"][data-language-code="${CSS.escape(languageCode)}"]`,
+    );
+    if (next && image.getAttribute("src") === next.getAttribute("src")) {
+      next.removeAttribute("src");
+      matches.push({ image, next });
+    }
+  }
+  if (!matches.length) return;
+
+  // A template has its own inert document. Moving a live image into it
+  // restarts the load, so adopt the new card with empty placeholders first.
+  currentRowCard.ownerDocument.adoptNode(nextRowCard);
+  for (const { image, next } of matches) next.replaceWith(image);
+}
+
 export function patchMountedEditorRows(root, appState, rowIds, options = {}) {
   if (!isMountedEditorElement(root)) {
     return {
@@ -322,7 +347,7 @@ export function patchMountedEditorRows(root, appState, rowIds, options = {}) {
     };
   }
 
-  const normalizedRowIds = normalizeEditorRowIds(rowIds);
+  const normalizedRowIds = normalizeEditorRowIds(rowIds, appState.editorChapter);
   if (normalizedRowIds.length === 0) {
     return {
       patchedVisible: false,
@@ -354,6 +379,7 @@ export function patchMountedEditorRows(root, appState, rowIds, options = {}) {
       return;
     }
 
+    reuseUnchangedImagePreviews(currentRowCard, nextRowCard);
     const morphed =
       focusSnapshot?.rowId === rowId
       && morphFocusedEditorRowCard(currentRowCard, nextRowCard, focusSnapshot);
