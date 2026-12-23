@@ -45,29 +45,30 @@ function isHtmlElement(value) {
   return typeof HTMLElement === "function" && value instanceof HTMLElement;
 }
 
-/**
- * Top-most projects-list item intersecting the viewport, as an anchor.
- * DOM scan over the rendered window only (bounded by the virtualizer).
- */
-export function captureVisibleProjectsAnchor() {
-  const container = document.querySelector(".page-body");
-  if (!isHtmlElement(container)) {
-    return null;
-  }
-
-  const containerRect = container.getBoundingClientRect();
-  const items = document.querySelectorAll("[data-projects-item-key]");
-  for (const item of items) {
+// Plain lists keep the same rows for the lifetime of a render. Measure in
+// scroll coordinates on layout changes so scrolling needs only scrollTop.
+export function measureProjectsAnchorLayout(container, itemsContainer) {
+  const viewport = container.getBoundingClientRect();
+  const origin = viewport.top - container.scrollTop;
+  const rows = Array.from(itemsContainer.children, (item) => {
     const rect = item.getBoundingClientRect();
-    if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
-      return {
-        itemKey: item.dataset.projectsItemKey ?? "",
-        offsetTop: rect.top - containerRect.top,
-      };
-    }
-  }
+    return { itemKey: item.dataset.projectsItemKey, top: rect.top - origin, bottom: rect.bottom - origin };
+  });
+  return { rows, height: viewport.height };
+}
 
-  return null;
+export function captureVisibleProjectsAnchor({ rows, height }, scrollTop) {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (rows[mid].bottom <= scrollTop) low = mid + 1;
+    else high = mid;
+  }
+  const row = rows[low];
+  return row && row.top < scrollTop + height
+    ? { itemKey: row.itemKey, offsetTop: row.top - scrollTop }
+    : null;
 }
 
 /**

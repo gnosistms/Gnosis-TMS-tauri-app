@@ -1,3 +1,5 @@
+import { timingValuesEqual } from "./editor-timing.js";
+import { normalizeEditorRowTextStyle } from "./editor-row-text-style.js";
 import { rowFootnotesEqual } from "./editor-row-persistence-model.js";
 import { editorFieldImageEqual, imageUrlIsResolvable } from "./editor-images.js";
 
@@ -34,7 +36,8 @@ export function rowHasUnresolvedEditorConflict(row) {
 }
 
 export function conflictedLanguageCodesForRow(row, languages = []) {
-  const remoteFields = row?.conflictState?.remoteRow?.fields;
+  const remoteRow = row?.conflictState?.remoteRow;
+  const remoteFields = remoteRow?.fields;
   const remoteFootnotes = row?.conflictState?.remoteRow?.footnotes;
   const remoteImageCaptions = row?.conflictState?.remoteRow?.imageCaptions;
   const remoteAttributions = row?.conflictState?.remoteRow?.attributions;
@@ -49,7 +52,8 @@ export function conflictedLanguageCodesForRow(row, languages = []) {
     || (remoteFootnotes && typeof remoteFootnotes === "object")
     || (remoteImageCaptions && typeof remoteImageCaptions === "object")
     || (remoteAttributions && typeof remoteAttributions === "object")
-    || (remoteImages && typeof remoteImages === "object");
+    || (remoteImages && typeof remoteImages === "object")
+    || remoteRow?.timings || remoteRow?.textStyle;
   if (!hasConflictPayload) {
     return new Set();
   }
@@ -58,6 +62,8 @@ export function conflictedLanguageCodesForRow(row, languages = []) {
   const candidateCodes = Array.isArray(languages) && languages.length > 0
     ? languages.map((language) => normalizeLanguageCode(language?.code)).filter(Boolean)
     : [...new Set([
+      ...Object.keys(row.timings ?? {}),
+      ...Object.keys(remoteRow.timings ?? {}),
       ...Object.keys(localFields && typeof localFields === "object" ? localFields : {}),
       ...Object.keys(remoteFields && typeof remoteFields === "object" ? remoteFields : {}),
       ...Object.keys(localFootnotes && typeof localFootnotes === "object" ? localFootnotes : {}),
@@ -77,11 +83,19 @@ export function conflictedLanguageCodesForRow(row, languages = []) {
       || normalizeConflictText(localImageCaptions?.[code]) !== normalizeConflictText(remoteImageCaptions?.[code])
       || normalizeConflictText(localAttributions?.[code]) !== normalizeConflictText(remoteAttributions?.[code])
       || imageUrlConflicted(localImages?.[code], remoteImages?.[code])
+      || !timingValuesEqual(row.timings?.[code], remoteRow.timings?.[code])
     ) {
       codes.add(code);
     }
   }
 
+  // Row-wide decisions need exactly one entry when no cell differs.
+  const rowChoice = normalizeEditorRowTextStyle(row.textStyle) !== normalizeEditorRowTextStyle(remoteRow.textStyle)
+    || ["delete-local", "delete-remote"].includes(row.importedConflictKind);
+  if (!codes.size && rowChoice && candidateCodes.length) {
+    codes.add(candidateCodes.find((code) => Object.hasOwn(localFields ?? {}, code)
+      || Object.hasOwn(remoteFields ?? {}, code)) ?? candidateCodes[0]);
+  }
   return codes;
 }
 

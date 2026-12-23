@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
+mod reconciliation;
 mod recovery;
 
 use crate::state::ProjectRepoSyncStore;
@@ -38,11 +39,10 @@ use crate::{
         repo_requires_0810_migration, run_pending_content_migrations,
     },
     repo_sync_shared::{
-        abort_in_progress_git_operations, abort_rebase_after_failed_pull, acquire_repo_sync_lock,
-        ensure_repo_local_git_identity, format_git_spawn_error, git_command,
-        git_error_indicates_missing_remote_ref, git_output, load_git_transport_token,
-        read_current_head_oid, repo_has_git_state_path, repo_has_rebase_in_progress_local,
-        repo_sync_lock, GitTransportAuth,
+        abort_in_progress_git_operations, acquire_repo_sync_lock, ensure_repo_local_git_identity,
+        format_git_spawn_error, git_command, git_error_indicates_missing_remote_ref, git_output,
+        load_git_transport_token, read_current_head_oid, repo_has_git_state_path,
+        repo_has_rebase_in_progress_local, repo_sync_lock, GitTransportAuth,
     },
 };
 
@@ -58,7 +58,7 @@ const PROJECT_REPO_SYNC_STATUS_IMPORTED_EDITOR_CONFLICTS: &str = "importedEditor
 const PROJECT_REPO_SYNC_STATUS_UPDATE_REQUIRED: &str = "updateRequired";
 const PROJECT_REPO_SYNC_STATUS_REMOTE_MIGRATED_LOCAL_CHANGES: &str = "remoteMigratedLocalChanges";
 const REBASE_STOPPED_WITHOUT_UNMERGED_FILES_MESSAGE: &str =
-    "Git stopped for a rebase conflict, but no unmerged files were found.";
+    "Git stopped without identifying the conflicting files.";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -974,7 +974,18 @@ fn inspect_project_repo_state(
         };
     }
 
-    if repo_has_imported_editor_conflicts(repo_path).unwrap_or(false) {
+    let has_review = match repo_has_imported_editor_conflicts(repo_path) {
+        Ok(has_pending) => has_pending,
+        Err(error) => {
+            return ProjectRepoSyncSnapshot {
+                local_head_oid,
+                status: PROJECT_REPO_SYNC_STATUS_SYNC_ERROR.into(),
+                message: Some(error),
+                ..default_snapshot()
+            }
+        }
+    };
+    if has_review {
         return ProjectRepoSyncSnapshot {
             local_head_oid,
             status: PROJECT_REPO_SYNC_STATUS_IMPORTED_EDITOR_CONFLICTS.to_string(),
@@ -1113,7 +1124,7 @@ pub(crate) fn sync_project_repo(
     let status = git_output(repo_path, &["status", "--porcelain"], None)?;
     let unresolved = detect_unresolved_project_repo_conflict(repo_path, &status);
 
-    if unresolved.is_none() && repo_has_imported_editor_conflicts(repo_path)? {
+    if repo_has_imported_editor_conflicts(repo_path)? {
         let imported_conflicts = list_imported_editor_conflict_refs(repo_path)?;
         return Ok(ProjectRepoSyncOutcome {
             current_head_oid: read_current_head_oid(repo_path),
@@ -1183,35 +1194,22 @@ pub(crate) fn sync_project_repo(
             ) {
                 Ok(_) => {}
                 Err(push_error) if git_error_indicates_non_fast_forward(&push_error) => {
-                    let imported_conflicts = pull_with_semantic_editor_conflict_resolution(
+                    let remote = enforce_remote_project_app_version(
                         repo_path,
+                        project,
                         branch_name,
                         &git_transport_auth,
-                    )?;
+                    )?
+                    .ok_or(push_error)?;
+                    let imported_conflicts = reconciliation::integrate(repo_path, &remote)?;
+                    if !imported_conflicts.is_empty() {
+                        return Ok(pending_review(repo_path, imported_conflicts));
+                    }
                     git_output(
                         repo_path,
                         &["push", "-u", "origin", branch_name],
                         Some(&git_transport_auth),
                     )?;
-                    let current_head_oid = git_output(repo_path, &["rev-parse", "HEAD"], None).ok();
-                    mark_project_repo_synced(project, repo_path)?;
-                    return Ok(ProjectRepoSyncOutcome {
-                        current_head_oid,
-                        repo_sync_status: if imported_conflicts.is_empty() {
-                            PROJECT_REPO_SYNC_STATUS_UP_TO_DATE.to_string()
-                        } else {
-                            PROJECT_REPO_SYNC_STATUS_IMPORTED_EDITOR_CONFLICTS.to_string()
-                        },
-                        message: if imported_conflicts.is_empty() {
-                            None
-                        } else {
-                            Some(
-                                "Some editor rows still need conflict resolution before GitHub sync can continue."
-                                    .to_string(),
-                            )
-                        },
-                        imported_conflicts,
-                    });
                 }
                 Err(push_error) => return Err(push_error),
             }
@@ -1236,10 +1234,16 @@ pub(crate) fn sync_project_repo(
         // added locally since creation; it is not synced until the push succeeds.
     }
 
-    let imported_conflicts =
-        reconcile_project_content(repo_path, branch_name, &git_transport_auth, || {
-            run_pending_content_migrations(app, repo_path, &RepoKind::Project)
-        })?;
+    let imported_conflicts = reconcile_project_content(
+        repo_path,
+        fetched_head
+            .as_deref()
+            .ok_or("Missing fetched project revision.")?,
+        || run_pending_content_migrations(app, repo_path, &RepoKind::Project),
+    )?;
+    if !imported_conflicts.is_empty() {
+        return Ok(pending_review(repo_path, imported_conflicts));
+    }
     git_output(
         repo_path,
         &["push", "origin", branch_name],
@@ -1249,19 +1253,8 @@ pub(crate) fn sync_project_repo(
     mark_project_repo_synced(project, repo_path)?;
     Ok(ProjectRepoSyncOutcome {
         current_head_oid,
-        repo_sync_status: if imported_conflicts.is_empty() {
-            PROJECT_REPO_SYNC_STATUS_UP_TO_DATE.to_string()
-        } else {
-            PROJECT_REPO_SYNC_STATUS_IMPORTED_EDITOR_CONFLICTS.to_string()
-        },
-        message: if imported_conflicts.is_empty() {
-            None
-        } else {
-            Some(
-                "Some editor rows still need conflict resolution before GitHub sync can continue."
-                    .to_string(),
-            )
-        },
+        repo_sync_status: PROJECT_REPO_SYNC_STATUS_UP_TO_DATE.to_string(),
+        message: None,
         imported_conflicts,
     })
 }
@@ -1276,123 +1269,31 @@ fn imported_conflict_chapter_ids(imported_conflicts: &[ImportedEditorConflictRef
     chapter_ids
 }
 
+fn pending_review(
+    repo: &Path,
+    imported_conflicts: Vec<ImportedEditorConflictRef>,
+) -> ProjectRepoSyncOutcome {
+    ProjectRepoSyncOutcome {
+        current_head_oid: read_current_head_oid(repo),
+        repo_sync_status: PROJECT_REPO_SYNC_STATUS_IMPORTED_EDITOR_CONFLICTS.into(),
+        message: Some("Review the conflicting rows before publishing this project.".into()),
+        imported_conflicts,
+    }
+}
+
 fn reconcile_project_content(
     repo: &Path,
-    branch: &str,
-    auth: &GitTransportAuth,
+    fetched_head: &str,
     migrate: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<ImportedEditorConflictRef>, String> {
-    let conflicts = pull_with_semantic_editor_conflict_resolution(repo, branch, auth)?;
+    let conflicts = reconciliation::integrate(repo, fetched_head)?;
     if conflicts.is_empty() {
         migrate()?;
     }
     Ok(conflicts)
 }
 
-fn pull_with_semantic_editor_conflict_resolution(
-    repo_path: &Path,
-    branch_name: &str,
-    git_transport_auth: &GitTransportAuth,
-) -> Result<Vec<ImportedEditorConflictRef>, String> {
-    let mut pending_imported_conflicts =
-        BTreeMap::<String, PendingImportedEditorConflictEntry>::new();
-
-    match git_output(
-        repo_path,
-        &["pull", "--rebase", "origin", branch_name],
-        Some(git_transport_auth),
-    ) {
-        Ok(_) => {
-            if pending_imported_conflicts.is_empty() {
-                return Ok(Vec::new());
-            }
-        }
-        Err(error) => {
-            if !repo_has_rebase_in_progress_local(repo_path) {
-                return Err(error);
-            }
-
-            loop {
-                let plan = match build_semantic_conflict_resolution_plan(repo_path) {
-                    Ok(plan) => plan,
-                    Err(plan_error) => {
-                        if plan_error == REBASE_STOPPED_WITHOUT_UNMERGED_FILES_MESSAGE {
-                            let rebase_still_in_progress =
-                                handle_project_rebase_without_unmerged_files(
-                                    repo_path,
-                                    branch_name,
-                                    git_transport_auth,
-                                )?;
-                            if rebase_still_in_progress {
-                                continue;
-                            }
-                            break;
-                        }
-                        return Err(abort_rebase_after_failed_pull(repo_path, plan_error));
-                    }
-                };
-
-                if let Err(apply_error) = apply_semantic_conflict_resolution_plan(
-                    repo_path,
-                    plan,
-                    &mut pending_imported_conflicts,
-                ) {
-                    return Err(abort_rebase_after_failed_pull(repo_path, apply_error));
-                }
-
-                match continue_project_rebase(repo_path) {
-                    Ok(_) => {
-                        if !repo_has_rebase_in_progress_local(repo_path) {
-                            break;
-                        }
-                    }
-                    Err(continue_error) => {
-                        if git_error_indicates_empty_rebase_step(&continue_error) {
-                            git_output(repo_path, &["rebase", "--skip"], None)?;
-                            if !repo_has_rebase_in_progress_local(repo_path) {
-                                break;
-                            }
-                            continue;
-                        }
-
-                        if repo_has_rebase_in_progress_local(repo_path) {
-                            continue;
-                        }
-
-                        return Err(continue_error);
-                    }
-                }
-            }
-        }
-    }
-
-    let current_head_oid = read_current_head_oid(repo_path);
-    persist_imported_editor_conflict_entries(
-        repo_path,
-        pending_imported_conflicts.into_values().collect(),
-        current_head_oid.as_deref(),
-    )
-}
-
-fn handle_project_rebase_without_unmerged_files(
-    repo_path: &Path,
-    branch_name: &str,
-    git_transport_auth: &GitTransportAuth,
-) -> Result<bool, String> {
-    match continue_project_rebase(repo_path) {
-        Ok(_) => return Ok(repo_has_rebase_in_progress_local(repo_path)),
-        Err(continue_error) => {
-            if git_error_indicates_empty_rebase_step(&continue_error) {
-                git_output(repo_path, &["rebase", "--skip"], None)?;
-                return Ok(repo_has_rebase_in_progress_local(repo_path));
-            }
-        }
-    }
-
-    recover_project_rebase_without_unmerged_files(repo_path, branch_name, git_transport_auth)?;
-    Ok(false)
-}
-
+#[cfg(test)]
 fn continue_project_rebase(repo_path: &Path) -> Result<String, String> {
     // Rebase continuation may otherwise launch the user's configured editor to
     // confirm the replayed commit message. Backend Git commands have no interactive
@@ -1404,46 +1305,18 @@ fn continue_project_rebase(repo_path: &Path) -> Result<String, String> {
     )
 }
 
-fn recover_project_rebase_without_unmerged_files(
-    repo_path: &Path,
-    branch_name: &str,
-    git_transport_auth: &GitTransportAuth,
-) -> Result<Option<String>, String> {
-    abort_in_progress_git_operations(repo_path)?;
-    backup_dirty_project_worktree(repo_path, branch_name)?;
-
-    git_output(
-        repo_path,
-        &["fetch", "origin", branch_name],
-        Some(git_transport_auth),
-    )?;
-    let remote_tracking_ref = format!("origin/{branch_name}");
-    let local_head_oid = read_current_head_oid(repo_path);
-    let remote_head_oid = git_output(repo_path, &["rev-parse", &remote_tracking_ref], None).ok();
-    let backup_branch = if local_head_oid.is_some() && local_head_oid != remote_head_oid {
-        Some(create_project_head_backup_branch(
-            repo_path,
-            "rebase-backup",
-        )?)
-    } else {
-        None
-    };
-
-    git_output(
-        repo_path,
-        &["checkout", "-B", branch_name, &remote_tracking_ref],
-        None,
-    )?;
-    git_output(repo_path, &["reset", "--hard", &remote_tracking_ref], None)?;
-    git_output(repo_path, &["clean", "-fd"], None)?;
-
-    Ok(backup_branch)
-}
-
+#[cfg(test)]
 fn build_semantic_conflict_resolution_plan(
     repo_path: &Path,
 ) -> Result<Vec<SemanticConflictResolutionPlanEntry>, String> {
     let stage_sets = load_unmerged_git_stage_sets(repo_path)?;
+    plan_for_stages(repo_path, stage_sets)
+}
+
+fn plan_for_stages(
+    repo_path: &Path,
+    stage_sets: BTreeMap<String, GitConflictStageSet>,
+) -> Result<Vec<SemanticConflictResolutionPlanEntry>, String> {
     if stage_sets.is_empty() {
         return Err(REBASE_STOPPED_WITHOUT_UNMERGED_FILES_MESSAGE.to_string());
     }
@@ -1519,7 +1392,7 @@ fn build_semantic_conflict_resolution_plan(
         }
 
         return Err(format!(
-            "Could not resolve the current Git rebase stop semantically because '{}' is not a supported project file.",
+            "[project-conflict:unsupported_file] Cannot merge '{}' automatically. Your local version is preserved.",
             path
         ));
     }
@@ -1562,7 +1435,8 @@ fn apply_semantic_conflict_resolution_plan(
             SemanticConflictResolutionPlanEntry::DeleteFile { path } => {
                 let absolute_path = repo_path.join(&path);
                 if absolute_path.exists() {
-                    let _ = fs::remove_file(&absolute_path);
+                    fs::remove_file(&absolute_path)
+                        .map_err(|error| format!("Cannot stage the project deletion. {error}"))?;
                 }
                 git_output(repo_path, &["add", "-u", "--", &path], None)?;
                 pending_imported_conflicts.remove(&path);
@@ -1576,11 +1450,10 @@ fn apply_semantic_conflict_resolution_plan(
 fn load_unmerged_git_stage_sets(
     repo_path: &Path,
 ) -> Result<BTreeMap<String, GitConflictStageSet>, String> {
-    let output = git_output(repo_path, &["ls-files", "-u"], None)?;
+    let output = git_output(repo_path, &["ls-files", "-u", "-z"], None)?;
     let mut stage_sets = BTreeMap::<String, GitConflictStageSet>::new();
 
-    for line in output.lines() {
-        let trimmed = line.trim();
+    for trimmed in output.split('\0') {
         if trimmed.is_empty() {
             continue;
         }
@@ -1591,7 +1464,9 @@ fn load_unmerged_git_stage_sets(
             ));
         };
         let mut metadata_parts = metadata.split_whitespace();
-        let _mode = metadata_parts.next();
+        if !matches!(metadata_parts.next(), Some("100644" | "100755")) {
+            return Err("[project-conflict:row_stages] Unsupported project file type.".into());
+        }
         let Some(oid) = metadata_parts.next() else {
             return Err(format!(
                 "Could not parse the conflicted git object id for '{}'.",
@@ -1639,14 +1514,6 @@ fn is_editor_row_conflict_path(path: &str) -> bool {
 fn is_editor_chapter_metadata_conflict_path(path: &str) -> bool {
     let normalized = path.trim();
     normalized.starts_with("chapters/") && normalized.ends_with("/chapter.json")
-}
-
-fn git_error_indicates_empty_rebase_step(error: &str) -> bool {
-    let normalized = error.to_ascii_lowercase();
-    normalized.contains("previous cherry-pick is now empty")
-        || normalized.contains("the previous cherry-pick is now empty")
-        || normalized.contains("no changes - did you forget to use 'git add'")
-        || normalized.contains("nothing to commit")
 }
 
 fn git_error_indicates_non_fast_forward(error: &str) -> bool {
@@ -2246,9 +2113,8 @@ mod tests {
         apply_semantic_conflict_resolution_plan, backup_dirty_project_worktree,
         build_semantic_conflict_resolution_plan, chapter_language_list_from_json_text,
         continue_project_rebase, git_status_porcelain_has_unmerged_entries, project_branch_name,
-        recover_project_rebase_without_unmerged_files, snapshot_from_project_sync_error,
-        try_begin_project_repo_sync, GitTransportAuth, ProjectRepoSyncDescriptor,
-        ProjectRepoSyncSnapshot, SemanticConflictResolutionPlanEntry,
+        snapshot_from_project_sync_error, try_begin_project_repo_sync, GitTransportAuth,
+        ProjectRepoSyncDescriptor, ProjectRepoSyncSnapshot, SemanticConflictResolutionPlanEntry,
         PROJECT_REPO_SYNC_STATUS_OUT_OF_SYNC,
         PROJECT_REPO_SYNC_STATUS_REMOTE_MIGRATED_LOCAL_CHANGES, PROJECT_REPO_SYNC_STATUS_SYNCING,
         PROJECT_REPO_SYNC_STATUS_UPDATE_REQUIRED,
@@ -2787,8 +2653,7 @@ mod tests {
         let local = git_stdout(&repo, &["rev-parse", "HEAD"]);
         assert!(!super::recovery::fast_forward_clean_project(&repo, "main", &head).unwrap());
         assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), local);
-        let auth = GitTransportAuth::from_token("test-token").unwrap();
-        let conflicts = super::reconcile_project_content(&repo, "main", &auth, || {
+        let conflicts = super::reconcile_project_content(&repo, &head, || {
             assert!(super::pending_repo_migrations(&repo, &super::RepoKind::Project)?.is_empty());
             assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD^"]), head);
             Ok(())
@@ -2959,69 +2824,6 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&repo_path);
-    }
-
-    #[test]
-    fn recover_project_rebase_without_unmerged_files_resets_visible_branch_and_keeps_backup() {
-        let parent =
-            env::temp_dir().join(format!("gnosis-project-rebase-recovery-{}", Uuid::now_v7()));
-        let remote_path = parent.join("remote.git");
-        let seed_path = parent.join("seed");
-        let local_path = parent.join("local");
-        fs::create_dir_all(&parent).expect("create temp parent");
-
-        // --initial-branch matters on the bare remote: the local repo below is created
-        // by cloning it, and a clone of a main-only remote whose HEAD points at the
-        // host git's default branch (master on stock git, main on Apple Git) checks
-        // out nothing.
-        run_git(
-            &parent,
-            &["init", "--bare", "--initial-branch", "main", "remote.git"],
-        );
-        fs::create_dir_all(&seed_path).expect("create seed repo");
-        run_git(&seed_path, &["init", "--initial-branch", "main"]);
-        run_git(&seed_path, &["config", "user.email", "test@example.com"]);
-        run_git(&seed_path, &["config", "user.name", "Test User"]);
-        fs::write(seed_path.join("chapter.txt"), "base text\n").expect("write base file");
-        run_git(&seed_path, &["add", "."]);
-        run_git(&seed_path, &["commit", "-m", "Initial"]);
-        let remote_url = remote_path.to_string_lossy().to_string();
-        run_git(&seed_path, &["remote", "add", "origin", &remote_url]);
-        run_git(&seed_path, &["push", "-u", "origin", "main"]);
-
-        run_git(&parent, &["clone", &remote_url, "local"]);
-        run_git(&local_path, &["config", "user.email", "test@example.com"]);
-        run_git(&local_path, &["config", "user.name", "Test User"]);
-        fs::write(local_path.join("chapter.txt"), "local committed text\n")
-            .expect("write local file");
-        run_git(&local_path, &["commit", "-am", "Local edit"]);
-
-        fs::write(seed_path.join("chapter.txt"), "remote text\n").expect("write remote file");
-        run_git(&seed_path, &["commit", "-am", "Remote edit"]);
-        run_git(&seed_path, &["push", "origin", "main"]);
-
-        let git_transport_auth = GitTransportAuth::from_token("test-token").expect("auth");
-        let backup_branch =
-            recover_project_rebase_without_unmerged_files(&local_path, "main", &git_transport_auth)
-                .expect("recover rebase without unmerged files")
-                .expect("backup branch");
-
-        assert_eq!(git_stdout(&local_path, &["status", "--porcelain"]), "");
-        assert_eq!(
-            checked_out_text(local_path.join("chapter.txt")),
-            "remote text\n",
-        );
-        assert_eq!(
-            git_stdout(&local_path, &["branch", "--show-current"]),
-            "main"
-        );
-        let backup_file_ref = format!("{backup_branch}:chapter.txt");
-        assert_eq!(
-            git_stdout(&local_path, &["show", &backup_file_ref]),
-            "local committed text",
-        );
-
-        let _ = fs::remove_dir_all(&parent);
     }
 
     #[test]

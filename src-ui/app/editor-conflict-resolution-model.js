@@ -1,3 +1,6 @@
+import { conflictedLanguageCodesForRow } from "./editor-conflicts.js";
+import { cloneRowTimings, formatTimingMs, timingValuesEqual } from "./editor-timing.js";
+import { normalizeEditorRowTextStyle } from "./editor-row-text-style.js";
 import { createEditorConflictResolutionModalState } from "./state.js";
 import { serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
 import { cloneRowFields, cloneRowFootnotes } from "./editor-utils.js";
@@ -15,6 +18,13 @@ function serializeFootnoteMap(footnotes) {
       serializeEditorFootnotesForLegacy(value),
     ]),
   );
+}
+
+const KEEP_ROW = "Keep the edited row";
+const DELETE_ROW = "Move the entire row to Deleted (recoverable)";
+
+function timingLabel(timing) {
+  return timing ? `${formatTimingMs(timing.startMs)} → ${formatTimingMs(timing.endMs)}` : "Use the original cue timing";
 }
 
 export function buildEditorConflictResolutionModalState(row, languageCode) {
@@ -36,7 +46,14 @@ export function buildEditorConflictResolutionModalState(row, languageCode) {
   const remoteImageUrl = editorFieldImageUrl(row?.conflictState?.remoteRow?.images?.[languageCode]);
 
   const conflict = row?.conflictState;
-  const hasSharedBase = conflict?.hasSharedBase ?? ["baseFields", "baseFootnotes", "baseImageCaptions", "baseAttributions"]
+  const remote = conflict?.remoteRow;
+  const localTiming = row?.timings?.[languageCode];
+  const remoteTiming = remote?.timings?.[languageCode];
+  const localStyle = normalizeEditorRowTextStyle(row?.textStyle);
+  const remoteStyle = normalizeEditorRowTextStyle(remote?.textStyle);
+  const deletion = ["delete-local", "delete-remote"].includes(row?.importedConflictKind);
+  const deletionDeferred = deletion && conflictedLanguageCodesForRow(row).size > 1;
+  const hasSharedBase = conflict?.hasSharedBase ?? ["baseFields", "baseFootnotes", "baseImageCaptions", "baseAttributions", "baseImages", "baseTimings"]
     .some((key) => Object.hasOwn(conflict?.[key] ?? {}, languageCode));
   return initializeConflictReview({
     ...createEditorConflictResolutionModalState(),
@@ -65,8 +82,47 @@ export function buildEditorConflictResolutionModalState(row, languageCode) {
     baseImageCaption: normalizeEditorConflictResolutionValue(conflict?.baseImageCaptions?.[languageCode]),
     baseAttribution: normalizeEditorConflictResolutionValue(conflict?.baseAttributions?.[languageCode]),
     baseImageUrl: editorFieldImageUrl(conflict?.baseImages?.[languageCode]),
+    localRevision: row?.revisionToken ?? "",
+    remoteRevision: remote?.revisionToken ?? "",
+    ...(!timingValuesEqual(localTiming, remoteTiming) ? {
+      baseTiming: timingLabel(conflict?.baseTimings?.[languageCode]),
+      localTiming: timingLabel(localTiming),
+      remoteTiming: timingLabel(remoteTiming),
+    } : {}),
+    ...(localStyle !== remoteStyle ? {
+      baseTextStyle: normalizeEditorRowTextStyle(conflict?.baseTextStyle),
+      localTextStyle: localStyle,
+      remoteTextStyle: remoteStyle,
+    } : {}),
+    deletionDeferred,
+    ...(deletion && !deletionDeferred ? {
+      baseLifecycle: KEEP_ROW,
+      localLifecycle: row.importedConflictKind === "delete-local" ? DELETE_ROW : KEEP_ROW,
+      remoteLifecycle: row.importedConflictKind === "delete-remote" ? DELETE_ROW : KEEP_ROW,
+    } : {}),
     showMarkup: false,
   });
+}
+
+// A conflict discovered in a running editor may have no Git journal yet.
+// Give the backend the other unsaved cells so the first decision can make
+// those drafts durable before dismissing the dialog.
+function remainingDrafts(row, selected) {
+  if (row?.importedConflictKind) return {};
+  const drafts = {};
+  for (const code of conflictedLanguageCodesForRow(row)) {
+    if (code === selected) continue;
+    const image = row.images?.[code];
+    drafts[code] = {
+      text: row.fields?.[code] ?? "",
+      footnote: serializeEditorFootnotesForLegacy(row.footnotes?.[code]),
+      imageCaption: row.imageCaptions?.[code] ?? "",
+      attribution: row.attributions?.[code] ?? "",
+      image: image ? { kind: image.kind, url: image.url, path: image.path } : null,
+      timing: row.timings?.[code] ?? null,
+    };
+  }
+  return drafts;
 }
 
 export function buildEditorConflictResolutionSaveState(row, languageCode, modal) {
@@ -93,8 +149,25 @@ export function buildEditorConflictResolutionSaveState(row, languageCode, modal)
     [languageCode]: normalizeEditorConflictResolutionValue(modal?.finalAttribution),
   };
   const resolvesImageConflict = editorConflictResolutionShowsImages(modal);
+  const baseTimings = cloneRowTimings(row?.conflictState?.remoteRow?.timings);
+  const timingsToPersist = cloneRowTimings(baseTimings);
+  if (modal?.review?.some((entry) => entry.kind === "timing" && entry.choice === "local")) {
+    if (row.timings?.[languageCode]) timingsToPersist[languageCode] = { ...row.timings[languageCode] };
+    else delete timingsToPersist[languageCode];
+  }
 
   return {
+    resolution: {
+      languageCode,
+      imported: Boolean(row?.importedConflictKind),
+      remaining: remainingDrafts(row, languageCode),
+      localRevision: modal?.localRevision ?? row?.revisionToken ?? "",
+      remoteRevision: modal?.remoteRevision ?? row?.conflictState?.remoteRow?.revisionToken ?? "",
+      ...(modal?.finalTextStyle ? { textStyle: modal.finalTextStyle } : {}),
+      ...(modal?.finalLifecycle ? { deleteRow: modal.finalLifecycle === DELETE_ROW } : {}),
+    },
+    baseTimings,
+    timingsToPersist,
     remoteFields,
     remoteFootnotes,
     remoteImageCaptions,

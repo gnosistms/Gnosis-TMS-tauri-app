@@ -374,6 +374,100 @@ test.describe("projects page virtualization", () => {
     expect(state.bottomSpacer).toBe(0);
   });
 
+  test("a medium list scrolls without replacing or remeasuring rows", async ({ page }) => {
+    await mountProjectsFixture(page, {
+      projectCount: 33, filesPerProject: 48, expandedProjectIds: ["fixture-project-001"],
+    });
+    await page.evaluate(() => document.fonts.ready);
+    // Cross the breakpoint that stacks actions below each title. The saved
+    // anchor must reflect the new row heights.
+    await page.setViewportSize({ width: 800, height: 700 });
+    const result = await page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame);
+      await frame();
+      await frame();
+      const body = document.querySelector(".page-body");
+      const rows = document.querySelector("[data-projects-virtual-items]");
+      const original = [...rows.children];
+      let reads = 0;
+      for (const row of original) {
+        const measure = row.getBoundingClientRect.bind(row);
+        row.getBoundingClientRect = () => {
+          reads++;
+          return measure();
+        };
+      }
+      for (const top of [800, 1700, body.scrollHeight, 1200]) {
+        body.scrollTop = top;
+        await frame();
+        await frame();
+      }
+      return { count: original.length, retained: original.every((row, i) => rows.children[i] === row), reads };
+    });
+    expect(result).toEqual({ count: 81, retained: true, reads: 0 });
+    const anchor = await topVisibleAnchor(page);
+    expect(anchor.key).toMatch(/^f:/);
+    await page.waitForTimeout(500);
+    const saved = await page.evaluate(async () => {
+      const { loadStoredProjectsScrollEntry } = await import("/app/projects-scroll-store.js");
+      return loadStoredProjectsScrollEntry("fixture-projects-team");
+    });
+    expect(saved.itemKey).toBe(anchor.key);
+    expect(saved.offsetTop).toBeCloseTo(anchor.offset, 0);
+  });
+
+  test("background progress skips list generation and applies changes on completion", async ({ page }) => {
+    await mountProjectsFixture(page, { projectCount: 33, filesPerProject: 20 });
+    await scrollProjectsPage(page, 1300);
+    const before = await topVisibleAnchor(page);
+    const during = await page.evaluate(async () => {
+      const { state } = await import("/app/state.js");
+      const { createProjectsQuerySnapshot, applyProjectsQuerySnapshotToState } = await import("/app/project-query.js");
+      const projects = structuredClone(state.projects);
+      projects[0].title = "Updated title";
+      applyProjectsQuerySnapshotToState(createProjectsQuerySnapshot({
+        items: projects, discovery: { status: "ready" },
+      }), { teamId: state.selectedTeamId, isFetching: true });
+      const project = state.projects.find((item) => item.id === "fixture-project-001");
+      // A DOM identity check alone misses the cost of generating markup just
+      // to decide whether a render is necessary.
+      const title = project.title;
+      let reads = 0;
+      Object.defineProperty(project, "title", { configurable: true, get() { reads++; return title; } });
+      const body = document.querySelector(".page-body");
+      for (let i = 0; i < 4; i++) window.__gnosisDebug.renderProjectsBackground();
+      const result = { reads, retained: body === document.querySelector(".page-body") };
+      Object.defineProperty(project, "title", { writable: true, value: title });
+      state.projectsPage.isRefreshing = false;
+      window.__gnosisDebug.renderProjectsBackground();
+      return result;
+    });
+    expect(during).toEqual({ reads: 0, retained: true });
+    await expect(page.locator('[data-action="toggle-project:fixture-project-001"] .expandable-card__title'))
+      .toHaveText("Updated title");
+    expect(await topVisibleAnchor(page)).toEqual(before);
+  });
+
+  test("toggling across the virtualization threshold preserves the header after a resize", async ({ page }) => {
+    await mountProjectsFixture(page, {
+      projectCount: 33, filesPerProject: 48, expandedProjectIds: ["fixture-project-001"],
+    });
+    await page.setViewportSize({ width: 800, height: 700 });
+    const header = page.locator('[data-action="toggle-project:fixture-project-012"]');
+    const key = "p:fixture-project-012";
+    await header.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await page.waitForTimeout(120);
+    const before = await offsetOfItem(page, key);
+    await header.click();
+    await expect(header).toHaveAttribute("aria-expanded", "true");
+    expect((await readScrollState(page)).topSpacer).toBeGreaterThan(0);
+    expect(Math.abs(await offsetOfItem(page, key) - before)).toBeLessThanOrEqual(2);
+    await header.click();
+    await expect(header).toHaveAttribute("aria-expanded", "false");
+    expect((await readScrollState(page)).renderedItems).toBe(81);
+    expect(Math.abs(await offsetOfItem(page, key) - before)).toBeLessThanOrEqual(2);
+  });
+
   test("large lists render a bounded window with spacers", async ({ page }) => {
     await mountProjectsFixture(page, LARGE_FIXTURE);
 
@@ -592,8 +686,9 @@ test.describe("projects page virtualization", () => {
   });
 
   test("each team keeps its own saved position", async ({ page }) => {
-    const teamA = { ...LARGE_FIXTURE, teamId: "team-a", teamName: "Team A" };
-    const teamB = { ...LARGE_FIXTURE, teamId: "team-b", teamName: "Team B" };
+    // Identical content and display names still need distinct scroll sessions.
+    const teamA = { ...LARGE_FIXTURE, teamId: "team-a" };
+    const teamB = { ...LARGE_FIXTURE, teamId: "team-b" };
 
     await mountProjectsFixture(page, teamA);
     const { scrollHeight } = await readScrollState(page);
@@ -760,7 +855,7 @@ test.describe("projects page virtualization", () => {
   test("a full render that changes nothing leaves the page and scroll position in place", async ({ page }) => {
     const fixtureOptions = {
       projectCount: 40,
-      filesPerProject: 10,
+      filesPerProject: 45,
       expandedProjectIds: ["fixture-project-001", "fixture-project-002"],
     };
     await mountProjectsFixture(page, fixtureOptions);

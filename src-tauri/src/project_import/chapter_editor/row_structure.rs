@@ -240,6 +240,7 @@ pub(crate) fn permanently_delete_gtms_editor_row_sync(
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
 
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
     let chapter_file: StoredChapterFile =

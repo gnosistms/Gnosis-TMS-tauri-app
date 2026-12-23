@@ -125,6 +125,7 @@ pub(crate) fn restore_gtms_editor_field_from_history_sync(
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
 
     let commit_sha = validated_commit_sha(&input.commit_sha)?;
     let chapter_path =

@@ -184,7 +184,9 @@ const PROJECTS_LIST_CARD_GAP_PX = 16;
 const PROJECTS_LIST_BODY_TOP_PADDING_PX = 24;
 const PROJECTS_LIST_BODY_BOTTOM_PADDING_PX = 28;
 
-export const PROJECTS_VIRTUALIZATION_MIN_ITEMS = 60;
+// Keep a few dozen projects and their open files mounted. In this range
+// swapping controls in and out during a flick costs more than native scroll.
+export const PROJECTS_VIRTUALIZATION_MIN_ITEMS = 120;
 export const PROJECTS_VIRTUALIZATION_OVERSCAN_PX = 600;
 export const PROJECTS_VIRTUALIZATION_INITIAL_VIEWPORT_PX = 900;
 

@@ -58,11 +58,24 @@ export function commitProjectsPageHtml(root, html, state, options = {}) {
   }
   const previous = mounted.get(root);
   const background = options.scope === BACKGROUND_SCOPE && previous?.teamId === state.selectedTeamId;
+  const exportDialogKey = exportDialogRenderKey(state);
+  const next = {
+    teamId: state.selectedTeamId,
+    hasProjects: state.projects.length > 0 || (state.deletedProjects?.length ?? 0) > 0,
+    exportDialogKey,
+  };
+  // The render key already compared the whole list, including offscreen
+  // changes. Only an open export needs a separate page/dialog comparison.
+  if (!exportDialogKey) {
+    root.innerHTML = html;
+    mounted.set(root, next);
+    return true;
+  }
+
   const template = root.ownerDocument.createElement("template");
   template.innerHTML = html;
   const placeholder = template.content.querySelector(EXPORT_DIALOG)?.closest(".modal-backdrop");
   const retained = root.querySelector(EXPORT_DIALOG)?.closest(".modal-backdrop");
-  const exportDialogKey = exportDialogRenderKey(state);
   // Compare the page independently of the dialog and the separately patched
   // status surface. Typing in the dialog must not invalidate the project list.
   const comparison = template.content.cloneNode(true);
@@ -72,16 +85,11 @@ export function commitProjectsPageHtml(root, html, state, options = {}) {
   container.append(comparison);
   const pageHtml = container.innerHTML;
   const preserveExport = background && retained && placeholder && previous.exportDialogKey === exportDialogKey;
-  if (background && previous.pageHtml === pageHtml && (preserveExport || (!retained && !placeholder))) {
+  if (preserveExport && previous.pageHtml === pageHtml) {
     return false;
   }
   if (preserveExport) replaceAround(root, template, retained, placeholder);
-  else root.innerHTML = html;
-  mounted.set(root, {
-    teamId: state.selectedTeamId,
-    hasProjects: state.projects.length > 0 || (state.deletedProjects?.length ?? 0) > 0,
-    pageHtml,
-    exportDialogKey,
-  });
+  else root.replaceChildren(template.content);
+  mounted.set(root, { ...next, pageHtml });
   return true;
 }

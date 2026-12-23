@@ -99,8 +99,8 @@ pub(crate) use self::chapter_selection::{
 };
 pub(crate) use self::export_image_cache::initialize_export_image_cache;
 pub(crate) use self::git_conflicts::{
-    clear_imported_editor_conflict_entry, list_imported_editor_conflict_refs,
-    persist_imported_editor_conflict_entries, repo_has_imported_editor_conflicts,
+    list_imported_editor_conflict_refs, persist_imported_editor_conflict_entries,
+    prepare_imported_editor_conflicts, repo_has_imported_editor_conflicts,
     resolve_chapter_json_git_conflict_from_stage_texts,
     resolve_project_json_git_conflict_from_stage_texts, resolve_row_git_conflict_from_stage_texts,
     ImportedEditorConflictRef, PendingImportedEditorConflictEntry, ResolvedEditorConflictAction,
@@ -336,7 +336,32 @@ pub(crate) struct UpdateChapterWorkflowStatusResponse {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct EditorConflictResolutionInput {
+    language_code: String,
+    imported: bool,
+    remote_revision: String,
+    local_revision: String,
+    text_style: Option<String>,
+    delete_row: Option<bool>,
+    #[serde(default)]
+    remaining: BTreeMap<String, EditorConflictDraft>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorConflictDraft {
+    text: String,
+    footnote: String,
+    image_caption: String,
+    attribution: String,
+    image: Option<StoredFieldImage>,
+    timing: Option<EditorFieldTimingInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateEditorRowFieldsInput {
+    resolution: Option<EditorConflictResolutionInput>,
     pub(crate) installation_id: i64,
     repo_name: String,
     project_id: Option<String>,
@@ -532,6 +557,8 @@ pub(crate) struct ClearImportedEditorConflictInput {
     repo_name: String,
     project_id: Option<String>,
     chapter_id: String,
+    local_revision: String,
+    remote_revision: String,
     row_id: String,
 }
 
@@ -1431,7 +1458,12 @@ pub(crate) fn clear_gtms_editor_imported_conflict_sync(
     )?;
     ensure_repo_exists(&repo_path, "The local project repo is not available yet.")?;
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
-    clear_imported_editor_conflict_entry(&repo_path, &input.chapter_id, &input.row_id)?;
+    let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
+    let _guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    let chapter = find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
+    let current: StoredRowFile =
+        read_json_file(&validated_row_json_path(&chapter, &input.row_id)?, "row")?;
+    git_conflicts::clear_imported_editor_conflict_entry(&repo_path, &input, &current)?;
     Ok(())
 }
 

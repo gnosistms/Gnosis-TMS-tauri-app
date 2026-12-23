@@ -336,6 +336,8 @@ function buildMergedRowState(remoteRow, mergeResult) {
     imageCaptions: cloneRowFields(mergeResult?.mergedImageCaptions ?? remoteRow.imageCaptions),
     attributions: cloneRowFields(mergeResult?.mergedAttributions ?? remoteRow.attributions),
     images: cloneRowImages(mergeResult?.mergedImages ?? remoteRow.images),
+    timings: cloneRowTimings(mergeResult?.mergedTimings ?? remoteRow.timings),
+    textStyle: mergeResult?.mergedTextStyle ?? remoteRow.textStyle,
     fieldStates: cloneRowFieldStates(mergeResult?.mergedFieldStates ?? remoteRow.fieldStates),
     baseFields: cloneRowFields(remoteRow.fields),
     baseFootnotes: cloneRowFootnotes(remoteRow.footnotes),
@@ -352,18 +354,19 @@ function buildMergedRowState(remoteRow, mergeResult) {
     remotelyDeleted: false,
     conflictState: null,
   };
-  const hasUnsavedTextChanges = !rowTextContentEqual(
-    mergedRow.fields,
-    mergedRow.footnotes,
-    mergedRow.imageCaptions,
-    mergedRow.persistedFields,
-    mergedRow.persistedFootnotes,
-    mergedRow.persistedImageCaptions,
-    mergedRow.images,
-    mergedRow.persistedImages,
-    mergedRow.attributions,
-    mergedRow.persistedAttributions,
-  );
+  const hasUnsavedTextChanges = !rowTimingsEqual(mergedRow.timings, mergedRow.persistedTimings)
+    || !rowTextContentEqual(
+      mergedRow.fields,
+      mergedRow.footnotes,
+      mergedRow.imageCaptions,
+      mergedRow.persistedFields,
+      mergedRow.persistedFootnotes,
+      mergedRow.persistedImageCaptions,
+      mergedRow.images,
+      mergedRow.persistedImages,
+      mergedRow.attributions,
+      mergedRow.persistedAttributions,
+    );
 
   return {
     ...mergedRow,
@@ -445,7 +448,8 @@ export function applyEditorRowPersistSucceeded(row, payloadRow, persistedSnapsho
   const snapshotImages = cloneRowImages(persistedSnapshot?.images ?? row.images);
   const snapshotTimings = cloneRowTimings(persistedSnapshot?.timings ?? row.timings);
   const timingsChangedDuringSave = !rowTimingsEqual(row.timings, snapshotTimings);
-  const rowChangedDuringSave = timingsChangedDuringSave || !rowTextContentEqual(
+  const snapshotStyle = persistedSnapshot?.textStyle ?? row.persistedTextStyle ?? row.textStyle;
+  const rowChangedDuringSave = timingsChangedDuringSave || row.textStyle !== snapshotStyle || !rowTextContentEqual(
     row.fields,
     row.footnotes,
     row.imageCaptions,
@@ -464,6 +468,10 @@ export function applyEditorRowPersistSucceeded(row, payloadRow, persistedSnapsho
       baseImageCaptions: snapshotImageCaptions,
       baseAttributions: snapshotAttributions,
       baseImages: snapshotImages,
+      baseTimings: snapshotTimings,
+      localTimings: row.timings,
+      baseTextStyle: snapshotStyle,
+      localTextStyle: row.textStyle,
       baseFieldStates: row.persistedFieldStates,
       localFields: row.fields,
       localFootnotes: row.footnotes,
@@ -475,14 +483,19 @@ export function applyEditorRowPersistSucceeded(row, payloadRow, persistedSnapsho
     });
     if (mergeResult.status === "merged") {
       const mergedRow = buildMergedRowState(normalizedRow, mergeResult);
-      // Timing edited while the save was in flight: keep the newer local
-      // override (it re-persists via the dirty check) instead of the saved one.
-      return preservePendingRowWrites(
-        timingsChangedDuringSave
-          ? { ...mergedRow, timings: cloneRowTimings(row.timings) }
-          : mergedRow,
-        row,
-      );
+      return preservePendingRowWrites(mergedRow, row);
+    }
+    if (mergeResult.status === "conflict") {
+      return applyEditorRowConflictDetected(row, {
+        row: normalizedRow,
+        baseFields: snapshotFields,
+        baseFootnotes: snapshotFootnotes,
+        baseImageCaptions: snapshotImageCaptions,
+        baseAttributions: snapshotAttributions,
+        baseImages: snapshotImages,
+        baseTimings: snapshotTimings,
+        baseTextStyle: snapshotStyle,
+      });
     }
   }
 
@@ -617,6 +630,9 @@ export function applyEditorRowConflictDetected(row, payload = {}, options = {}) 
       baseFootnotes: cloneRowFootnotes(payload?.baseFootnotes),
       baseImageCaptions: cloneRowFields(payload?.baseImageCaptions),
       baseAttributions: cloneRowFields(payload?.baseAttributions),
+      baseImages: cloneRowImages(payload.baseImages ?? row.baseImages ?? row.persistedImages),
+      baseTimings: cloneRowTimings(payload.baseTimings ?? row.baseTimings ?? row.persistedTimings),
+      baseTextStyle: payload.baseTextStyle ?? row.persistedTextStyle,
       remoteRow: payload?.row ? normalizeEditorRow(payload.row) : null,
       remoteVersion,
     },
@@ -634,129 +650,8 @@ export function applyEditorRowConflictResolvedWithRemote(row) {
   };
 }
 
-export function applyEditorConflictResolutionSavedLocally(
-  row,
-  payloadRow,
-  nextLocalFields,
-  nextLocalFootnotes,
-  nextLocalImageCaptions,
-  options = {},
-) {
-  if (!row || !payloadRow) {
-    return row;
-  }
-
-  const persistedRow = normalizeEditorRow(payloadRow);
-  const localFields = cloneRowFields(nextLocalFields);
-  const localFootnotes = cloneRowFootnotes(nextLocalFootnotes);
-  const localImageCaptions = cloneRowFields(nextLocalImageCaptions);
-  const localAttributions = cloneRowFields(options?.nextLocalAttributions ?? row.attributions);
-
-  return {
-    ...persistedRow,
-    fields: localFields,
-    footnotes: localFootnotes,
-    imageCaptions: localImageCaptions,
-    attributions: localAttributions,
-    baseFields: cloneRowFields(persistedRow.fields),
-    baseFootnotes: cloneRowFootnotes(persistedRow.footnotes),
-    baseImageCaptions: cloneRowFields(persistedRow.imageCaptions),
-    baseAttributions: cloneRowFields(persistedRow.attributions),
-    persistedFields: cloneRowFields(persistedRow.fields),
-    persistedFootnotes: cloneRowFootnotes(persistedRow.footnotes),
-    persistedImageCaptions: cloneRowFields(persistedRow.imageCaptions),
-    persistedAttributions: cloneRowFields(persistedRow.attributions),
-    saveStatus: "conflict",
-    freshness: "conflict",
-    saveError: "",
-    remotelyDeleted: false,
-    conflictState: {
-      baseFields: cloneRowFields(persistedRow.fields),
-      baseFootnotes: cloneRowFootnotes(persistedRow.footnotes),
-      baseImageCaptions: cloneRowFields(persistedRow.imageCaptions),
-      baseAttributions: cloneRowFields(persistedRow.attributions),
-      remoteRow: row?.conflictState?.remoteRow ? normalizeEditorRow(row.conflictState.remoteRow) : null,
-      remoteVersion: normalizeConflictRemoteVersion(options?.remoteVersion ?? row?.conflictState?.remoteVersion ?? null),
-    },
-  };
-}
-
-export function applyEditorRowConflictSaveSucceeded(
-  row,
-  payloadRow,
-  nextLocalFields,
-  nextLocalFootnotes,
-  nextLocalImageCaptions,
-  options = {},
-) {
-  if (!row || !payloadRow) {
-    return row;
-  }
-
-  const remoteRow = normalizeEditorRow(payloadRow);
-  const localFields = cloneRowFields(nextLocalFields);
-  const localFootnotes = cloneRowFootnotes(nextLocalFootnotes);
-  const localImageCaptions = cloneRowFields(nextLocalImageCaptions);
-  const localAttributions = cloneRowFields(options?.nextLocalAttributions ?? row.attributions);
-  const hasRemainingConflict = !rowTextContentEqual(
-    localFields,
-    localFootnotes,
-    localImageCaptions,
-    remoteRow.fields,
-    remoteRow.footnotes,
-    remoteRow.imageCaptions,
-    {},
-    {},
-    localAttributions,
-    remoteRow.attributions,
-  );
-
-  if (!hasRemainingConflict) {
-    return {
-      ...remoteRow,
-      fields: localFields,
-      footnotes: localFootnotes,
-      imageCaptions: localImageCaptions,
-      attributions: localAttributions,
-      baseFields: cloneRowFields(remoteRow.fields),
-      baseFootnotes: cloneRowFootnotes(remoteRow.footnotes),
-      baseImageCaptions: cloneRowFields(remoteRow.imageCaptions),
-      baseAttributions: cloneRowFields(remoteRow.attributions),
-      persistedFields: cloneRowFields(remoteRow.fields),
-      persistedFootnotes: cloneRowFootnotes(remoteRow.footnotes),
-      persistedImageCaptions: cloneRowFields(remoteRow.imageCaptions),
-      persistedAttributions: cloneRowFields(remoteRow.attributions),
-      saveStatus: "idle",
-      freshness: "fresh",
-      conflictState: null,
-    };
-  }
-
-  return {
-    ...remoteRow,
-    fields: localFields,
-    footnotes: localFootnotes,
-    imageCaptions: localImageCaptions,
-    attributions: localAttributions,
-    baseFields: cloneRowFields(remoteRow.fields),
-    baseFootnotes: cloneRowFootnotes(remoteRow.footnotes),
-    baseImageCaptions: cloneRowFields(remoteRow.imageCaptions),
-    baseAttributions: cloneRowFields(remoteRow.attributions),
-    persistedFields: cloneRowFields(remoteRow.fields),
-    persistedFootnotes: cloneRowFootnotes(remoteRow.footnotes),
-    persistedImageCaptions: cloneRowFields(remoteRow.imageCaptions),
-    persistedAttributions: cloneRowFields(remoteRow.attributions),
-    saveStatus: "conflict",
-    freshness: "conflict",
-    saveError: "Translation text changed on disk.",
-    remotelyDeleted: false,
-    conflictState: {
-      baseFields: cloneRowFields(remoteRow.fields),
-      baseFootnotes: cloneRowFootnotes(remoteRow.footnotes),
-      baseImageCaptions: cloneRowFields(remoteRow.imageCaptions),
-      baseAttributions: cloneRowFields(remoteRow.attributions),
-      remoteRow,
-      remoteVersion: normalizeConflictRemoteVersion(options?.remoteVersion ?? row?.conflictState?.remoteVersion ?? null),
-    },
-  };
+// The native response includes the remaining journal overlay, if any.
+// Do not resurrect a resolved cell while waiting for an offline sync.
+export function applyEditorConflictResolutionSavedLocally(row, payloadRow) {
+  return payloadRow ? normalizeEditorRow(payloadRow) : row;
 }

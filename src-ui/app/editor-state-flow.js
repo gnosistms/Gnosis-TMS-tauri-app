@@ -565,6 +565,8 @@ export function normalizeEditorRow(row) {
         baseImageCaptions: cloneRowFields(importedConflict.baseRow?.imageCaptions),
         baseAttributions: cloneRowFields(importedConflict.baseRow?.attributions),
         baseImages: cloneRowImages(importedConflict.baseRow?.images),
+        baseTimings: cloneRowTimings(importedConflict.baseRow?.timings),
+        baseTextStyle: importedConflict.baseRow?.textStyle,
         remoteRow: importedConflict.remoteRow,
         remoteVersion: null,
       }

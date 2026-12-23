@@ -7,14 +7,18 @@ const FIELDS = [
   ["attribution", "Attribution", "Attribution"],
   ["imageCaption", "Caption", "ImageCaption"],
   ["imageUrl", "Image, audio, or video URL", "ImageUrl"],
+  ["timing", "Subtitle timing", "Timing", true],
+  ["textStyle", "Row style", "TextStyle", true],
+  ["lifecycle", "Row deletion", "Lifecycle", true],
 ];
 
 function passage(id, kind, label, base, local, remote, marker = null) {
-  const comparison = kind === "imageUrl"
+  const choiceOnly = FIELDS.some(([key, , , fixed]) => key === kind && fixed);
+  const comparison = choiceOnly || kind === "imageUrl"
     ? { combined: null, localParagraphMigration: false, remoteParagraphMigration: false }
     : buildConflictComparison(base, local, remote, { footnote: kind === "footnote" });
   return {
-    id, kind, label, marker, base, local, remote, ...comparison,
+    id, kind, label, marker, base, local, remote, choiceOnly, ...comparison,
     changed: local !== remote,
     value: comparison.combined ?? remote,
     choice: local === remote ? "unchanged" : "",
@@ -22,10 +26,11 @@ function passage(id, kind, label, base, local, remote, marker = null) {
 }
 
 export function buildConflictReview(modal) {
-  const items = FIELDS.map(([kind, label, suffix]) => passage(
-    kind, kind, label, modal.hasSharedBase ? modal[`base${suffix}`] ?? "" : null,
-    modal[`local${suffix}`] ?? "", modal[`remote${suffix}`] ?? "",
-  ));
+  const items = FIELDS.filter(([, , suffix, fixed]) => !fixed || modal[`local${suffix}`] != null)
+    .map(([kind, label, suffix]) => passage(
+      kind, kind, label, modal.hasSharedBase ? modal[`base${suffix}`] ?? "" : null,
+      modal[`local${suffix}`] ?? "", modal[`remote${suffix}`] ?? "",
+    ));
   const local = normalizeEditorFootnotes(modal.localFootnote);
   const remote = normalizeEditorFootnotes(modal.remoteFootnote);
   const base = normalizeEditorFootnotes(modal.baseFootnote);
@@ -66,6 +71,7 @@ export function chooseConflictPassage(modal, id, choice, manualValue) {
   if (!["local", "remote", "combined", "manual", "undo"].includes(choice)) return modal;
   const review = (modal.review ?? buildConflictReview(modal)).map((p) => {
     if (!p.changed || (id !== "all" && p.id !== id)) return p;
+    if (choice === "manual" && p.choiceOnly) return p;
     if (choice === "combined" && p.combined === null) return p;
     const value = choice === "manual" ? String(manualValue ?? "")
       : choice === "undo" ? p.combined ?? p.remote : p[choice];

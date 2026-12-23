@@ -1010,6 +1010,9 @@ async function installImportedConflictBackgroundReloadMock(page, options = {}) {
     function applyRowPatch(row, rowPatch = {}) {
       return {
         ...cloneRowForChapterLoad(row),
+        revisionToken: rowPatch.revisionToken ?? "",
+        textStyle: rowPatch.textStyle ?? row.textStyle,
+        timings: rowPatch.timings ?? {},
         fields: {
           ...(row.fields ?? {}),
           ...(typeof rowPatch.sourceText === "string" ? { es: rowPatch.sourceText } : {}),
@@ -5280,6 +5283,60 @@ test.describe("editor regressions", () => {
     expect(mockState.invocations.some((entry) => entry.command === "sync_gtms_project_editor_repo")).toBe(true);
     expect(mockState.invocations.some((entry) => entry.command === "load_gtms_chapter_editor_data")).toBe(true);
     expect(mockState.invocations.some((entry) => entry.command === "load_gtms_editor_row")).toBe(false);
+  });
+
+  test("conflict review saves one language at a time and defers sync while timing review remains", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    await mountEditorFixture(page, { rowCount: 3 }, { mockTauri: true });
+    await installImportedConflictBackgroundReloadMock(page, {
+      targetRowId: rowId,
+      localRowPatch: { sourceText: "Mine", revisionToken: "draft", timings: { vi: { startMs: 10, endMs: 900 } } },
+      remoteRowPatch: { sourceText: "Server", revisionToken: "disk", timings: { vi: { startMs: 20, endMs: 950 } } },
+    });
+    await runEditorBackgroundSync(page, { skipDirtyFlush: true, afterLocalCommit: true });
+    await page.evaluate(() => {
+      const handlers = globalThis.__gnosisMockTauriHandlers;
+      globalThis.__reviewInputs = [];
+      globalThis.__reviewSyncs = 0;
+      handlers.update_gtms_editor_row_fields = async ({ input }) => {
+        globalThis.__reviewInputs.push(input);
+        const row = window.__gnosisDebug.readEditorState().rows.find((r) => r.rowId === input.rowId);
+        const disk = { ...row, fields: input.fields, timings: input.timings, revisionToken: "saved", importedConflict: null };
+        const remaining = input.resolution.languageCode === "es"
+          ? { ...disk, timings: { vi: { startMs: 10, endMs: 900 } }, revisionToken: "remaining",
+            importedConflict: { conflictKind: "text-conflict", remoteRow: disk } }
+          : disk;
+        return { status: "saved", row: remaining, chapterBaseCommitSha: "saved" };
+      };
+      handlers.sync_gtms_project_editor_repo = async () => {
+        globalThis.__reviewSyncs += 1;
+        return { changedRowIds: [], deletedRowIds: [], insertedRowIds: [], newHeadSha: "saved" };
+      };
+    });
+    const button = (code) => page.locator(`[data-action="open-editor-conflict-resolution:${rowId}:${code}"]`);
+    const dialog = page.locator(".modal-card--editor-conflict");
+    const save = dialog.getByRole("button", { name: "Save and finalize" });
+    await button("es").click();
+    await dialog.locator('[data-action="choose-editor-conflict-passage:text:local"]').click();
+    await save.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(button("es")).toHaveCount(0);
+    await expect(button("vi")).toBeVisible();
+    expect(await page.evaluate(() => globalThis.__reviewSyncs)).toBe(0);
+    await button("vi").click();
+    await expect(dialog.locator('[data-editor-conflict-passage="timing"]')).toBeVisible();
+    await expect(save).toBeDisabled();
+    await dialog.locator('[data-action="choose-editor-conflict-passage:timing:local"]').click();
+    await save.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(button("vi")).toHaveCount(0);
+    const [first, second] = await page.evaluate(() => globalThis.__reviewInputs);
+    expect(first.fields.es).toBe("Mine");
+    expect(first.timings.vi.startMs).toBe(20);
+    expect(second.resolution.remoteRevision).toBe("saved");
+    expect(second.resolution.localRevision).toBe("remaining");
+    expect(second.timings.vi).toEqual({ startMs: 10, endMs: 900 });
+    await expect.poll(() => page.evaluate(() => globalThis.__reviewSyncs)).toBe(1);
   });
 
   test("conflict finalize responds to the first click after editing a long footnote", async ({ page }) => {

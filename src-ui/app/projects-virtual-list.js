@@ -11,12 +11,9 @@
 // Scroll performance: projects rows are short (~45px), so the visible range
 // advances every few dozen scrolled pixels. Rebuilding the whole window per
 // range change (the editor's approach, fine for its huge rows) makes momentum
-// scrolling jerky here. Instead the rendered range is a buffered superset of
-// the required range, patched incrementally: scrolls that stay inside the
-// buffer do no DOM work at all; when the buffer is exceeded, only the edge
-// items are inserted/removed and only inserted items are measured. The
-// session anchor is likewise derived from virtualizer coordinates, not a DOM
-// scan, so the per-scroll-event cost is arithmetic only.
+// scrolling jerky here. Patch the edges of the virtual window incrementally
+// and measure just the insertions. For shorter lists keep all rows mounted
+// and track the anchor from positions measured when layout changes.
 //
 // The scroll container (.page-body) also holds content above and below the
 // list (warnings, deleted-projects section), so the virtualizer runs with a
@@ -38,6 +35,7 @@ import {
 } from "./projects-list-model.js";
 import {
   captureVisibleProjectsAnchor,
+  measureProjectsAnchorLayout,
   readProjectsSessionAnchor,
   updateProjectsSessionAnchor,
 } from "./projects-scroll-session.js";
@@ -214,11 +212,28 @@ function updateSpacerHeight(spacer, height) {
 // Non-virtual mode: no windowing, but the session anchor still needs a
 // scroll-tracking owner and an at-mount restore so small teams get the same
 // leave-and-return and toggle-stability behavior.
-function createPlainProjectsScrollTracker(scrollContainer, teamId, projectIds) {
+function createPlainProjectsScrollTracker(scrollContainer, itemsContainer, teamId, projectIds) {
+  let layout;
+  const measure = () => {
+    layout = measureProjectsAnchorLayout(scrollContainer, itemsContainer);
+  };
+  // The observer supplies initial measurements and keeps them current when
+  // fonts load, headers wrap, or a notice above the list changes height.
+  const observer = new ResizeObserver(measure);
+  observer.observe(scrollContainer);
+  for (const item of itemsContainer.children) observer.observe(item);
+  const stack = itemsContainer.closest(".stack");
+  if (stack) observer.observe(stack);
+
+  const currentAnchor = (scrollTop) => {
+    if (!layout) measure();
+    return captureVisibleProjectsAnchor(layout, scrollTop);
+  };
   const handleScroll = () => {
-    const anchor = captureVisibleProjectsAnchor();
+    const scrollTop = scrollContainer.scrollTop;
+    const anchor = currentAnchor(scrollTop);
     updateProjectsSessionAnchor(anchor, teamId);
-    scheduleProjectsScrollSave(teamId, anchor, projectIds, scrollContainer.scrollTop);
+    scheduleProjectsScrollSave(teamId, anchor, projectIds, scrollTop);
   };
   scrollContainer.addEventListener("scroll", handleScroll, { passive: true });
 
@@ -231,11 +246,12 @@ function createPlainProjectsScrollTracker(scrollContainer, teamId, projectIds) {
       const headerKey = projectHeaderItemKey(parseProjectsListItemProjectId(anchor.itemKey));
       restoreAnchorAgainstDom(scrollContainer, headerKey, anchor.offsetTop ?? 0);
     }
-    updateProjectsSessionAnchor(captureVisibleProjectsAnchor(), teamId);
+    updateProjectsSessionAnchor(currentAnchor(scrollContainer.scrollTop), teamId);
   }
 
   return {
     destroy() {
+      observer.disconnect();
       scrollContainer.removeEventListener("scroll", handleScroll);
     },
   };
@@ -276,7 +292,7 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
   );
   const { items, context } = hooks.buildListState(appState);
   if (!shouldVirtualizeProjectsList(items)) {
-    activeController = createPlainProjectsScrollTracker(scrollContainer, teamId, projectIds);
+    activeController = createPlainProjectsScrollTracker(scrollContainer, itemsContainer, teamId, projectIds);
     return;
   }
 
@@ -338,28 +354,18 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
   const readRequiredRange = () => {
     const virtualItems = virtualizer.getVirtualItems();
     if (virtualItems.length === 0) {
-      return { startIndex: 0, endIndex: 0 };
+      return { startIndex: 0, endIndex: 0, top: 0, bottom: virtualizer.getTotalSize() };
     }
     const firstItem = virtualItems[0];
     const lastItem = virtualItems[virtualItems.length - 1];
+    // Virtual item positions include the content above the list. Total size
+    // excludes it. Reuse these bounds instead of summing every offscreen row.
     return {
-      startIndex: Number.isInteger(firstItem?.index) ? firstItem.index : 0,
-      endIndex: Number.isInteger(lastItem?.index) ? lastItem.index + 1 : 0,
+      startIndex: firstItem.index,
+      endIndex: lastItem.index + 1,
+      top: firstItem.start - scrollMargin,
+      bottom: virtualizer.getTotalSize() - (lastItem.end - scrollMargin),
     };
-  };
-
-  const applySpacersForRenderedRange = () => {
-    const itemHeights = itemHeightsForWindow(items, heightCache);
-    let topHeight = 0;
-    for (let index = 0; index < renderedStart; index += 1) {
-      topHeight += itemHeights[index];
-    }
-    let bottomHeight = 0;
-    for (let index = renderedEnd; index < itemHeights.length; index += 1) {
-      bottomHeight += itemHeights[index];
-    }
-    updateSpacerHeight(topSpacer, topHeight);
-    updateSpacerHeight(bottomSpacer, bottomHeight);
   };
 
   /**
@@ -484,13 +490,15 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
         rebuild = false;
 
         const insertedKeys = patchRenderedRange(targetStart, targetEnd);
-        applySpacersForRenderedRange();
+        updateSpacerHeight(topSpacer, required.top);
+        updateSpacerHeight(bottomSpacer, required.bottom);
+        // New measurements are inside the window. The offscreen totals can
+        // only change if the next pass moves one of the window boundaries.
         const heightsChanged = withResizeScrollAdjustment(isScrollDrivenRender, () =>
           measureItemsByKey(insertedKeys));
         if (!heightsChanged) {
           break;
         }
-        applySpacersForRenderedRange();
       }
     } finally {
       isRendering = false;
@@ -614,7 +622,6 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
   // and get measured as insertions).
   const handleResize = () => {
     withResizeScrollAdjustment(false, () => measureItemsByKey(renderedItemKeys()));
-    applySpacersForRenderedRange();
     renderWindow(true, "resize");
   };
   window.addEventListener("resize", handleResize);

@@ -43,8 +43,22 @@ pub(crate) struct ResolvedRowGitConflictPlan {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportedEditorConflictJournalFile {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_for_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision: Option<PreparedDecision>,
     entries: Vec<ImportedEditorConflictJournalEntry>,
+}
+
+// A crash after Git commits a decision but before journal cleanup must
+// neither revive the resolved cell nor hide a choice after a failed commit.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedDecision {
+    before: String,
+    row_path: String,
+    revision: String,
+    remaining: Option<ImportedEditorConflictJournalEntry>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,11 +105,37 @@ pub(crate) fn persist_imported_editor_conflict_entries(
     pending_entries: Vec<PendingImportedEditorConflictEntry>,
     remote_head_sha: Option<&str>,
 ) -> Result<Vec<ImportedEditorConflictRef>, String> {
+    persist_entries(repo_path, repo_path, pending_entries, remote_head_sha, None)
+}
+
+pub(crate) fn prepare_imported_editor_conflicts(
+    repo_path: &Path,
+    prepared: &Path,
+    entries: Vec<PendingImportedEditorConflictEntry>,
+    head: &str,
+) -> Result<Vec<ImportedEditorConflictRef>, String> {
+    persist_entries(
+        repo_path,
+        prepared,
+        entries,
+        Some(&git_output(prepared, &["rev-parse", "HEAD^1"])?),
+        Some(head.to_owned()),
+    )
+}
+
+fn persist_entries(
+    repo_path: &Path,
+    chapter_repo: &Path,
+    pending_entries: Vec<PendingImportedEditorConflictEntry>,
+    remote_head_sha: Option<&str>,
+    prepared_for_head: Option<String>,
+) -> Result<Vec<ImportedEditorConflictRef>, String> {
     if pending_entries.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut journal = read_imported_editor_conflict_journal(repo_path)?;
+    journal.prepared_for_head = prepared_for_head;
     let mut entries_by_path = BTreeMap::new();
     for entry in journal.entries.drain(..) {
         entries_by_path.insert(entry.row_path.clone(), entry);
@@ -108,7 +148,7 @@ pub(crate) fn persist_imported_editor_conflict_entries(
     let imported_at = current_unix_timestamp();
 
     for pending in pending_entries {
-        let chapter_id = chapter_id_for_row_path(repo_path, &pending.row_path)?;
+        let chapter_id = chapter_id_for_row_path(chapter_repo, &pending.row_path)?;
         entries_by_path.insert(
             pending.row_path.clone(),
             ImportedEditorConflictJournalEntry {
@@ -139,28 +179,245 @@ pub(crate) fn persist_imported_editor_conflict_entries(
         .collect())
 }
 
-pub(crate) fn clear_imported_editor_conflict_entry(
+pub(super) const REVIEW_REQUIRED: &str = "Resolve the pending conflict before editing this row.";
+const REFRESH_REVIEW: &str =
+    "This conflict changed. Reopen the chapter to review the latest versions.";
+
+pub(super) fn ensure_row_not_in_review(
+    repo: &Path,
+    chapter: &str,
+    row: &str,
+) -> Result<(), String> {
+    if read_imported_editor_conflict_entries(repo)?
+        .iter()
+        .any(|e| e.chapter_id == chapter && e.row_id == row)
+    {
+        return Err(REVIEW_REQUIRED.into());
+    }
+    Ok(())
+}
+
+fn different_languages(left: &StoredRowFile, right: &StoredRowFile) -> BTreeSet<String> {
+    let blank = StoredFieldValue::default();
+    left.fields
+        .keys()
+        .chain(right.fields.keys())
+        .filter(|code| {
+            let a = left.fields.get(*code).unwrap_or(&blank);
+            let b = right.fields.get(*code).unwrap_or(&blank);
+            a.plain_text != b.plain_text
+                || a.footnote != b.footnote
+                || a.image_caption != b.image_caption
+                || a.attribution != b.attribution
+                || a.image != b.image
+                || a.timing != b.timing
+        })
+        .cloned()
+        .collect()
+}
+
+// Validate both versions under the same lock as the commit. Never let an
+// ordinary save acknowledge an imported review, or a stale modal acknowledge
+// a newer one. Only publish this journal after the row commit succeeds.
+pub(super) struct ReviewUpdate(ImportedEditorConflictJournalFile);
+
+impl ReviewUpdate {
+    pub(super) fn stage(
+        &self,
+        repo: &Path,
+        path: &str,
+        updated: &StoredRowFile,
+    ) -> Result<(), String> {
+        let mut current = read_imported_editor_conflict_journal(repo)?;
+        let path = path.replace('\\', "/");
+        let entry = current
+            .entries
+            .iter()
+            .find(|e| e.row_path == path)
+            .ok_or(REFRESH_REVIEW)?;
+        let remaining = self
+            .0
+            .entries
+            .iter()
+            .find(|e| e.row_path == entry.row_path)
+            .cloned();
+        current.decision = Some(PreparedDecision {
+            before: git_output(repo, &["rev-parse", "HEAD"])?,
+            row_path: path,
+            revision: shared::row_revision_token(updated)?,
+            remaining,
+        });
+        write_imported_editor_conflict_journal(repo, &current)
+    }
+
+    pub(super) fn save(self, repo: &Path) -> Result<(), String> {
+        write_imported_editor_conflict_journal(repo, &self.0)
+    }
+}
+
+pub(super) fn prepare_review_update(
+    repo: &Path,
+    chapter: &str,
+    path: &str,
+    original: &StoredRowFile,
+    row: &mut Value,
+    resolution: Option<&EditorConflictResolutionInput>,
+) -> Result<Option<ReviewUpdate>, String> {
+    let Some(choice) = resolution else {
+        ensure_row_not_in_review(repo, chapter, &original.row_id)?;
+        return Ok(None);
+    };
+    let mut journal = read_imported_editor_conflict_journal(repo)?;
+    let index = journal
+        .entries
+        .iter()
+        .position(|e| e.chapter_id == chapter && e.row_id == original.row_id);
+    let code = &choice.language_code;
+    if choice.imported != index.is_some()
+        || choice.remote_revision != shared::row_revision_token(original)?
+        || code.trim().is_empty()
+    {
+        return Err(REFRESH_REVIEW.into());
+    }
+    let saved: StoredRowFile = serde_json::from_value(row.clone()).map_err(|_| REFRESH_REVIEW)?;
+    if different_languages(original, &saved)
+        .iter()
+        .any(|changed| changed != code)
+    {
+        return Err("Only the selected language can change during review.".into());
+    }
+    if let Some(style) = &choice.text_style {
+        if shared::normalize_editor_text_style_value(Some(style)) != *style {
+            return Err(REFRESH_REVIEW.into());
+        }
+        row["text_style"] = json!(style);
+    }
+    let Some(index) = index else {
+        if choice.delete_row.is_some() {
+            return Err(REFRESH_REVIEW.into());
+        }
+        if choice.remaining.is_empty() {
+            return Ok(None);
+        }
+        let mut snapshot = row.clone();
+        for (other, draft) in &choice.remaining {
+            if other == code || other.trim().is_empty() {
+                return Err(REFRESH_REVIEW.into());
+            }
+            let field = &mut snapshot["fields"][other];
+            field["plain_text"] = json!(draft.text);
+            field["footnote"] = json!(draft.footnote);
+            field["image_caption"] = json!(draft.image_caption);
+            field["attribution"] = json!(draft.attribution);
+            let old_image = original.fields.get(other).and_then(|f| f.image.as_ref());
+            if draft.image.as_ref() != old_image
+                && [old_image, draft.image.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|img| img.kind != "url")
+            {
+                return Err(
+                    "[project-conflict:uploaded_image] Cannot safely replace an uploaded file."
+                        .into(),
+                );
+            }
+            field["image"] = json!(draft.image);
+            set_timing(
+                &mut snapshot,
+                other,
+                draft.timing.map(|t| StoredSrtTiming {
+                    start_ms: t.start_ms,
+                    end_ms: t.end_ms,
+                }),
+            )?;
+        }
+        let draft: StoredRowFile =
+            serde_json::from_value(snapshot.clone()).map_err(|_| REFRESH_REVIEW)?;
+        if different_languages(&draft, &saved).is_empty() {
+            return Ok(None);
+        }
+        journal.entries.push(ImportedEditorConflictJournalEntry {
+            row_path: path.replace('\\', "/"),
+            chapter_id: chapter.into(),
+            row_id: original.row_id.clone(),
+            conflict_kind: "text-conflict".into(),
+            base_row: None,
+            local_row: snapshot,
+            remote_head_sha: None,
+            imported_at: current_unix_timestamp(),
+        });
+        // A live draft has no Git backup. Make it durable before the first
+        // commit. A failed commit leaves the proposed choice reviewable.
+        write_imported_editor_conflict_journal(repo, &journal)?;
+        return Ok(Some(ReviewUpdate(journal)));
+    };
+    let entry = &mut journal.entries[index];
+    let local: StoredRowFile =
+        serde_json::from_value(entry.local_row.clone()).map_err(|_| REFRESH_REVIEW)?;
+    let deletion = matches!(
+        entry.conflict_kind.as_str(),
+        "delete-local" | "delete-remote"
+    );
+    let mut remaining = different_languages(&local, original);
+    remaining.remove(code);
+    // Resolve all content first so a recoverable deletion also retains the
+    // user's choices in every language.
+    let decide_deletion = deletion && remaining.is_empty();
+    let style_conflict = row_text_style(&local) != row_text_style(original);
+    if choice.local_revision != shared::row_revision_token(&local)?
+        || decide_deletion != choice.delete_row.is_some()
+        || style_conflict != choice.text_style.is_some()
+        || choice
+            .text_style
+            .as_ref()
+            .is_some_and(|s| *s != row_text_style(&local) && *s != row_text_style(original))
+        || (!local.fields.contains_key(code) && !original.fields.contains_key(code))
+    {
+        return Err(REFRESH_REVIEW.into());
+    }
+    if choice.delete_row == Some(true) {
+        set_row_lifecycle_state(row, "deleted")?;
+    }
+    if remaining.is_empty() {
+        journal.entries.remove(index);
+    } else {
+        if let Some(field) = row["fields"].get(code) {
+            entry.local_row["fields"][code] = field.clone();
+        } else {
+            row_fields_object_mut(&mut entry.local_row)?.remove(code);
+        }
+        if let Some(style) = &choice.text_style {
+            entry.local_row["text_style"] = json!(style);
+        }
+    }
+    Ok(Some(ReviewUpdate(journal)))
+}
+
+// The legacy "use remote" shortcut skips the modal. It is safe only
+// for a single language with no outstanding deletion decision.
+pub(super) fn clear_imported_editor_conflict_entry(
     repo_path: &Path,
-    chapter_id: &str,
-    row_id: &str,
-) -> Result<bool, String> {
-    let normalized_chapter_id = chapter_id.trim();
-    let normalized_row_id = row_id.trim();
-    if normalized_chapter_id.is_empty() || normalized_row_id.is_empty() {
-        return Ok(false);
-    }
-
+    input: &ClearImportedEditorConflictInput,
+    current: &StoredRowFile,
+) -> Result<(), String> {
     let mut journal = read_imported_editor_conflict_journal(repo_path)?;
-    let previous_len = journal.entries.len();
-    journal.entries.retain(|entry| {
-        !(entry.chapter_id == normalized_chapter_id && entry.row_id == normalized_row_id)
-    });
-    if journal.entries.len() == previous_len {
-        return Ok(false);
+    let index = journal
+        .entries
+        .iter()
+        .position(|entry| entry.chapter_id == input.chapter_id && entry.row_id == input.row_id)
+        .ok_or(REFRESH_REVIEW)?;
+    let entry = &journal.entries[index];
+    let local: StoredRowFile =
+        serde_json::from_value(entry.local_row.clone()).map_err(|_| REFRESH_REVIEW)?;
+    if shared::row_revision_token(&local)? != input.local_revision
+        || shared::row_revision_token(current)? != input.remote_revision
+        || entry.conflict_kind.starts_with("delete-")
+        || different_languages(&local, current).len() > 1
+    {
+        return Err(REFRESH_REVIEW.into());
     }
-
-    write_imported_editor_conflict_journal(repo_path, &journal)?;
-    Ok(true)
+    journal.entries.remove(index);
+    write_imported_editor_conflict_journal(repo_path, &journal)
 }
 
 pub(super) fn overlay_imported_editor_conflict_rows(
@@ -206,15 +463,13 @@ pub(crate) fn resolve_row_git_conflict_from_stage_texts(
         (None, Some(remote_text), Some(local_text)) => {
             resolve_add_add_row_conflict(path, remote_text, local_text)
         }
-        (_, None, Some(_)) | (_, Some(_), None) => Ok(ResolvedRowGitConflictPlan {
-            action: ResolvedEditorConflictAction::Delete,
-            imported_conflict: None,
-        }),
+        (Some(base), None, Some(local)) => deletion_review(path, base, local, "delete-remote"),
+        (Some(base), Some(remote), None) => deletion_review(path, base, remote, "delete-local"),
         (_, Some(remote_text), Some(local_text)) => {
             resolve_three_way_row_conflict(path, base_text, remote_text, local_text)
         }
         _ => Err(format!(
-            "Could not resolve conflicted row '{path}': unsupported Git stage layout."
+            "[project-conflict:row_stages] Could not resolve conflicted row '{path}': unsupported Git stage layout."
         )),
     }
 }
@@ -227,12 +482,12 @@ pub(crate) fn resolve_chapter_json_git_conflict_from_stage_texts(
 ) -> Result<String, String> {
     let Some(remote_text) = remote_text else {
         return Err(format!(
-            "Could not resolve conflicted chapter metadata '{path}': the rebased remote stage is missing."
+            "[project-conflict:chapter_metadata] Could not resolve conflicted chapter metadata '{path}': the rebased remote stage is missing."
         ));
     };
     let Some(local_text) = local_text else {
         return Err(format!(
-            "Could not resolve conflicted chapter metadata '{path}': the replayed local stage is missing."
+            "[project-conflict:chapter_metadata] Could not resolve conflicted chapter metadata '{path}': the replayed local stage is missing."
         ));
     };
 
@@ -256,7 +511,7 @@ pub(crate) fn resolve_chapter_json_git_conflict_from_stage_texts(
             &remote_value,
         )?;
         return Err(format!(
-            "Could not resolve conflicted chapter metadata '{path}': unsupported local-only changes remain after applying the supported chapter merge rules (fields: {unsupported_fields})."
+            "[project-conflict:chapter_metadata] Could not resolve conflicted chapter metadata '{path}': unsupported local-only changes remain after applying the supported chapter merge rules (fields: {unsupported_fields})."
         ));
     }
 
@@ -390,12 +645,12 @@ pub(crate) fn resolve_project_json_git_conflict_from_stage_texts(
 ) -> Result<String, String> {
     let Some(remote_text) = remote_text else {
         return Err(format!(
-            "Could not resolve conflicted project metadata '{path}': the rebased remote stage is missing."
+            "[project-conflict:project_metadata] Could not resolve conflicted project metadata '{path}': the rebased remote stage is missing."
         ));
     };
     let Some(local_text) = local_text else {
         return Err(format!(
-            "Could not resolve conflicted project metadata '{path}': the replayed local stage is missing."
+            "[project-conflict:project_metadata] Could not resolve conflicted project metadata '{path}': the replayed local stage is missing."
         ));
     };
 
@@ -455,7 +710,7 @@ pub(crate) fn resolve_project_json_git_conflict_from_stage_texts(
 
     if !ambiguous_fields.is_empty() {
         return Err(format!(
-            "Could not resolve conflicted project metadata '{path}': concurrent changes to the same fields are ambiguous (fields: {}).",
+            "[project-conflict:project_metadata] Could not resolve conflicted project metadata '{path}': concurrent changes to the same fields are ambiguous (fields: {}).",
             ambiguous_fields.join(", ")
         ));
     }
@@ -530,22 +785,61 @@ fn read_imported_editor_conflict_journal(
     repo_path: &Path,
 ) -> Result<ImportedEditorConflictJournalFile, String> {
     let journal_path = imported_editor_conflict_journal_path(repo_path)?;
-    if !journal_path.exists() {
-        return Ok(ImportedEditorConflictJournalFile::default());
+    let bytes = match fs::read(&journal_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(_) => return Err(
+            "[project-conflict:journal_read] Could not read saved conflicts. Local changes were preserved.".into()
+        ),
+    };
+    let mut journal: ImportedEditorConflictJournalFile = serde_json::from_slice(&bytes)
+        .map_err(|_| "[project-conflict:journal_parse] Could not open saved conflicts. Keep the local checkout for recovery.".to_string())?;
+    if let Some(target) = journal.prepared_for_head.take() {
+        if !matches!(target.len(), 40 | 64) || !target.bytes().all(|v| v.is_ascii_hexdigit()) {
+            return Err("[project-conflict:journal_parse] Invalid review revision.".into());
+        }
+        // A prepared journal becomes active with the branch fast-forward. Before
+        // that point the original changes are still on the local branch.
+        if git_output(repo_path, &["merge-base", "HEAD", &target])? != target {
+            return Ok(Default::default());
+        }
     }
-
-    let bytes = fs::read(&journal_path).map_err(|error| {
-        format!(
-            "Could not read the imported editor conflict journal '{}': {error}",
-            journal_path.display()
-        )
-    })?;
-    serde_json::from_slice::<ImportedEditorConflictJournalFile>(&bytes).map_err(|error| {
-        format!(
-            "Could not parse the imported editor conflict journal '{}': {error}",
-            journal_path.display()
-        )
-    })
+    if let Some(decision) = journal.decision.take() {
+        if !matches!(decision.before.len(), 40 | 64)
+            || !decision.before.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("[project-conflict:journal_parse] Invalid decision revision.".into());
+        }
+        // Read committed data only. A staged or uncommitted file can still
+        // roll back. Check the first change after preparation even if the
+        // app was restarted and more commits have since been made.
+        let changes = git_output(
+            repo_path,
+            &[
+                "rev-list",
+                "--reverse",
+                &format!("{}..HEAD", decision.before),
+                "--",
+                &decision.row_path,
+            ],
+        )?;
+        if let Some(commit) = changes.lines().next() {
+            let text = git_output(
+                repo_path,
+                &["show", &format!("{commit}:{}", decision.row_path)],
+            )?;
+            let row: StoredRowFile = serde_json::from_str(&text).map_err(|_| {
+                "[project-conflict:journal_parse] Could not read the saved row decision."
+            })?;
+            if shared::row_revision_token(&row)? == decision.revision {
+                journal.entries.retain(|e| e.row_path != decision.row_path);
+                if let Some(remaining) = decision.remaining {
+                    journal.entries.push(remaining);
+                }
+            }
+        }
+    }
+    Ok(journal)
 }
 
 fn write_imported_editor_conflict_journal(
@@ -553,26 +847,57 @@ fn write_imported_editor_conflict_journal(
     journal: &ImportedEditorConflictJournalFile,
 ) -> Result<(), String> {
     let journal_path = imported_editor_conflict_journal_path(repo_path)?;
-    if journal.entries.is_empty() {
-        if journal_path.exists() {
-            fs::remove_file(&journal_path).map_err(|error| {
-                format!(
-                    "Could not remove the imported editor conflict journal '{}': {error}",
-                    journal_path.display()
-                )
-            })?;
-        }
-        return Ok(());
-    }
+    write_journal_atomic(&journal_path, journal)
+}
 
-    let bytes = serde_json::to_vec_pretty(journal)
-        .map_err(|error| format!("Could not serialize the imported conflict journal: {error}"))?;
-    fs::write(&journal_path, bytes).map_err(|error| {
-        format!(
-            "Could not write the imported editor conflict journal '{}': {error}",
-            journal_path.display()
-        )
-    })
+fn write_journal_atomic(
+    path: &Path,
+    journal: &ImportedEditorConflictJournalFile,
+) -> Result<(), String> {
+    use std::io::Write;
+    let failure = |_: std::io::Error| {
+        "[project-conflict:journal_write] Could not save conflict review. Keep your local copy and retry.".to_string()
+    };
+    if journal.entries.is_empty() {
+        return match fs::remove_file(path) {
+            Ok(()) => {
+                #[cfg(unix)]
+                if let Some(parent) = path.parent() {
+                    fs::File::open(parent)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(failure)?;
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(failure(e)),
+        };
+    }
+    let bytes = serde_json::to_vec(journal).map_err(|_| {
+        "[project-conflict:journal_encode] Could not encode saved conflicts.".to_string()
+    })?;
+    let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::now_v7().simple()));
+    let write = || -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        // Never unlink the old journal on replacement failure.
+        fs::rename(&temp, path)?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(failure)
 }
 
 fn imported_editor_conflict_journal_path(repo_path: &Path) -> Result<PathBuf, String> {
@@ -580,6 +905,11 @@ fn imported_editor_conflict_journal_path(repo_path: &Path) -> Result<PathBuf, St
 }
 
 fn resolve_repo_git_dir(repo_path: &Path) -> Result<PathBuf, String> {
+    // Ordinary project clones need no subprocess on the save path.
+    let direct = repo_path.join(".git");
+    if direct.is_dir() {
+        return Ok(direct);
+    }
     let git_dir = git_output(repo_path, &["rev-parse", "--git-dir"])?;
     if git_dir.trim().is_empty() {
         return Err(format!(
@@ -606,6 +936,39 @@ fn chapter_id_for_row_path(repo_path: &Path, row_path: &str) -> Result<String, S
     Ok(chapter_file.chapter_id)
 }
 
+// Keep the edited row visible while a deletion is awaiting review. A decision
+// to delete is recorded as a recoverable soft deletion in the editor.
+fn deletion_review(
+    path: &str,
+    base: &str,
+    edited: &str,
+    kind: &str,
+) -> Result<ResolvedRowGitConflictPlan, String> {
+    let mut survivor = parse_row_stage_with_value(path, edited, "edited")?;
+    if survivor.typed.row_id != parse_row_stage(path, base, "base")?.row_id {
+        return Err("[project-conflict:row_identity] The conflicting row IDs differ.".into());
+    }
+    if survivor.typed.lifecycle.state == "deleted" {
+        return Ok(ResolvedRowGitConflictPlan {
+            action: ResolvedEditorConflictAction::Delete,
+            imported_conflict: None,
+        });
+    }
+    set_row_lifecycle_state(&mut survivor.value, "active")?;
+    Ok(ResolvedRowGitConflictPlan {
+        action: ResolvedEditorConflictAction::Write {
+            text: serialize_json_with_trailing_newline(path, &survivor.value)?,
+        },
+        imported_conflict: Some(PendingImportedEditorConflictEntry {
+            row_path: path.to_string(),
+            row_id: survivor.typed.row_id,
+            conflict_kind: kind.to_string(),
+            base_row: Some(parse_json_stage(path, base, "base")?),
+            local_row: survivor.value,
+        }),
+    })
+}
+
 fn resolve_add_add_row_conflict(
     path: &str,
     remote_text: &str,
@@ -616,11 +979,44 @@ fn resolve_add_add_row_conflict(
     let remote_row = parse_row_stage(path, remote_text, "remote")?;
     let local_row = parse_row_stage(path, local_text, "local")?;
     if remote_row.row_id != local_row.row_id {
-        return Err(format!(
-            "The conflicting versions of '{path}' have different row IDs."
-        ));
+        return Err("[project-conflict:row_identity] The conflicting row IDs differ.".into());
     }
-    if remote_value == local_value {
+    if let Some(category) = unsupported_row_category(None, &local_value, &remote_value)? {
+        return Err(format!("[project-conflict:row_metadata:{category}] Cannot automatically combine the metadata of the new rows."));
+    }
+    if remote_row
+        .fields
+        .keys()
+        .chain(local_row.fields.keys())
+        .any(|code| {
+            let image = remote_row.fields.get(code).and_then(|f| f.image.as_ref());
+            let other = local_row.fields.get(code).and_then(|f| f.image.as_ref());
+            image != other
+                && [image, other]
+                    .into_iter()
+                    .flatten()
+                    .any(|img| img.kind != "url")
+        })
+    {
+        return Err("[project-conflict:uploaded_image] Cannot automatically merge competing uploaded files.".into());
+    }
+    if local_row.lifecycle.state != remote_row.lifecycle.state {
+        let (edited, kind) = if local_row.lifecycle.state == "deleted" {
+            (remote_text, "delete-local")
+        } else {
+            (local_text, "delete-remote")
+        };
+        let mut plan = deletion_review(path, edited, edited, kind)?;
+        if let Some(entry) = &mut plan.imported_conflict {
+            entry.base_row = None;
+        }
+        return Ok(plan);
+    }
+    if remote_value == local_value
+        || (different_languages(&remote_row, &local_row).is_empty()
+            && row_text_style(&remote_row) == row_text_style(&local_row)
+            && remote_row.lifecycle.state == local_row.lifecycle.state)
+    {
         return Ok(ResolvedRowGitConflictPlan {
             action: ResolvedEditorConflictAction::Write {
                 text: serialize_json_with_trailing_newline(path, &remote_value)?,
@@ -655,14 +1051,30 @@ fn resolve_three_way_row_conflict(
     let remote_stage = parse_row_stage_with_value(path, remote_text, "remote")?;
     let local_stage = parse_row_stage_with_value(path, local_text, "local")?;
 
-    if local_row_change_is_unsupported(
+    for stage in [Some(&local_stage), Some(&remote_stage), base_stage.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if stage.typed.text_style.as_deref().is_some_and(|s| {
+            !matches!(s.trim(), "" | "p" | "paragraph")
+                && row_text_style(&stage.typed) == DEFAULT_EDITOR_TEXT_STYLE
+        }) {
+            return Err("[project-conflict:row_metadata:text_style] Cannot automatically merge this row style.".into());
+        }
+    }
+    if local_stage.typed.row_id != remote_stage.typed.row_id
+        || base_stage
+            .as_ref()
+            .is_some_and(|b| b.typed.row_id != local_stage.typed.row_id)
+    {
+        return Err("[project-conflict:row_identity] The conflicting row IDs differ.".into());
+    }
+    if let Some(category) = unsupported_row_category(
         base_stage.as_ref().map(|stage| &stage.value),
         &local_stage.value,
         &remote_stage.value,
     )? {
-        return Err(format!(
-            "Could not resolve conflicted row '{path}': unsupported local-only changes remain outside the supported semantic merge fields."
-        ));
+        return Err(format!("[project-conflict:row_metadata:{category}] Could not resolve conflicted row '{path}': unsupported local-only changes. The original edits are preserved."));
     }
 
     let base_row = base_stage.as_ref().map(|stage| &stage.typed);
@@ -688,6 +1100,7 @@ fn resolve_three_way_row_conflict(
     let mut remote_flags = BTreeMap::new();
     let mut local_flags = BTreeMap::new();
     let mut conflict_slices = Vec::new();
+    let mut timings = BTreeMap::new();
 
     for language_code in candidate_language_codes {
         let base_field = base_row.and_then(|row| row.fields.get(&language_code));
@@ -773,11 +1186,27 @@ fn resolve_three_way_row_conflict(
         let base_image = base_field.and_then(|value| value.image.clone());
         let local_image = local_field.and_then(|value| value.image.clone());
         let remote_image = remote_field.and_then(|value| value.image.clone());
-        let (next_remote_image, next_local_image) = merge_image_slice(
-            base_image.clone(),
-            local_image.clone(),
-            remote_image.clone(),
+        let (next_remote_image, next_local_image, image_conflict) =
+            merge_optional_slice(base_image, local_image, remote_image);
+        if image_conflict {
+            if [next_remote_image.as_ref(), next_local_image.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|image| image.kind != "url")
+            {
+                return Err("[project-conflict:uploaded_image] Both versions changed an uploaded file. The original edits are preserved.".into());
+            }
+            conflict_slices.push("image");
+        }
+        let (remote_timing, local_timing, timing_conflict) = merge_optional_slice(
+            base_field.and_then(|field| field.timing),
+            local_field.and_then(|field| field.timing),
+            remote_field.and_then(|field| field.timing),
         );
+        if timing_conflict {
+            conflict_slices.push("timing");
+        }
+        timings.insert(language_code.clone(), (remote_timing, local_timing));
         remote_images.insert(language_code.clone(), next_remote_image);
         local_images.insert(language_code.clone(), next_local_image);
 
@@ -813,15 +1242,55 @@ fn resolve_three_way_row_conflict(
             Some(remote_row.structure.order_key.as_str()),
         ),
     )?;
-    let lifecycle_state = merge_lifecycle_state(
-        base_row
-            .map(|row| row.lifecycle.state.as_str())
-            .unwrap_or("active"),
-        &local_row.lifecycle.state,
-        &remote_row.lifecycle.state,
-    );
+    let local_deleted = local_row.lifecycle.state == "deleted";
+    let remote_deleted = remote_row.lifecycle.state == "deleted";
+    let deletion = if local_deleted != remote_deleted
+        && base_stage.as_ref().is_some_and(|base| {
+            base.typed.lifecycle.state == "active"
+                && &base.value
+                    != if local_deleted {
+                        &remote_stage.value
+                    } else {
+                        &local_stage.value
+                    }
+        }) {
+        conflict_slices.push("deletion");
+        Some(if local_deleted {
+            "delete-local"
+        } else {
+            "delete-remote"
+        })
+    } else {
+        None
+    };
+    let lifecycle_state = if deletion.is_some() {
+        "active".to_string()
+    } else {
+        merge_lifecycle_state(
+            base_row
+                .map(|row| row.lifecycle.state.as_str())
+                .unwrap_or("active"),
+            &local_row.lifecycle.state,
+            &remote_row.lifecycle.state,
+        )
+    };
     set_row_lifecycle_state(&mut remote_value, &lifecycle_state)?;
     set_row_lifecycle_state(&mut local_value, &lifecycle_state)?;
+    let (remote_style, local_style, style_conflict) = merge_string_slice(
+        &base_row.map(row_text_style).unwrap_or_default(),
+        &row_text_style(local_row),
+        &row_text_style(remote_row),
+    );
+    if style_conflict {
+        conflict_slices.push("text_style");
+    }
+    if remote_row.text_style.is_some()
+        || local_row.text_style.is_some()
+        || base_row.is_some_and(|b| b.text_style.is_some())
+    {
+        remote_value["text_style"] = json!(remote_style);
+        local_value["text_style"] = json!(local_style);
+    }
     let merged_comments = merge_editor_comment_slices(
         base_stage.as_ref().map(|stage| &stage.value),
         &local_stage.value,
@@ -842,13 +1311,17 @@ fn resolve_three_way_row_conflict(
     apply_field_state_updates(&mut remote_value, &remote_flags)?;
     apply_field_state_updates(&mut local_value, &local_flags)?;
 
+    for (code, (remote, local)) in timings {
+        set_timing(&mut remote_value, &code, remote)?;
+        set_timing(&mut local_value, &code, local)?;
+    }
     let imported_conflict = if conflict_slices.is_empty() {
         None
     } else {
         Some(PendingImportedEditorConflictEntry {
             row_path: path.to_string(),
             row_id: remote_row.row_id.clone(),
-            conflict_kind: "text-conflict".to_string(),
+            conflict_kind: deletion.unwrap_or("text-conflict").to_string(),
             base_row: base_stage.map(|stage| stage.value),
             local_row: local_value.clone(),
         })
@@ -981,23 +1454,38 @@ fn merge_string_slice(base: &str, local: &str, remote: &str) -> (String, String,
     (remote.to_string(), local.to_string(), true)
 }
 
-fn merge_image_slice(
-    base: Option<StoredFieldImage>,
-    local: Option<StoredFieldImage>,
-    remote: Option<StoredFieldImage>,
-) -> (Option<StoredFieldImage>, Option<StoredFieldImage>) {
-    let local_changed = local != base;
-    let remote_changed = remote != base;
-
-    if !local_changed {
-        return (remote.clone(), remote);
+pub(super) fn set_timing(
+    row: &mut Value,
+    code: &str,
+    timing: Option<StoredSrtTiming>,
+) -> Result<(), String> {
+    let field = row_fields_object_mut(row)?
+        .get_mut(code)
+        .and_then(Value::as_object_mut)
+        .ok_or("Missing subtitle field.")?;
+    match timing {
+        Some(value) => {
+            field.insert("timing".into(), json!(value));
+        }
+        None => {
+            field.remove("timing");
+        }
     }
+    Ok(())
+}
 
-    if !remote_changed || local == remote {
-        return (local.clone(), local);
+fn merge_optional_slice<T: Clone + PartialEq>(
+    base: Option<T>,
+    local: Option<T>,
+    remote: Option<T>,
+) -> (Option<T>, Option<T>, bool) {
+    if local == base || local == remote {
+        return (remote.clone(), remote, false);
     }
-
-    (remote.clone(), remote)
+    if remote == base {
+        return (local.clone(), local, false);
+    }
+    (remote, local, true)
 }
 
 fn merge_field_flags(
@@ -1010,7 +1498,10 @@ fn merge_field_flags(
     let remote_touched_any =
         remote.reviewed != base.reviewed || remote.please_check != base.please_check;
 
-    if local_touched_any && remote_touched_any {
+    if local_touched_any
+        && remote_touched_any
+        && (local.reviewed != remote.reviewed || local.please_check != remote.please_check)
+    {
         return StoredFieldEditorFlags {
             reviewed: false,
             please_check: true,
@@ -1204,18 +1695,38 @@ fn set_row_lifecycle_state(row_value: &mut Value, lifecycle_state: &str) -> Resu
     Ok(())
 }
 
-fn local_row_change_is_unsupported(
-    base_value: Option<&Value>,
-    local_value: &Value,
-    remote_value: &Value,
-) -> Result<bool, String> {
-    let mut base_stripped = base_value.cloned().unwrap_or(Value::Null);
-    let mut local_stripped = local_value.clone();
-    let mut remote_stripped = remote_value.clone();
-    strip_supported_row_merge_keys(&mut base_stripped)?;
-    strip_supported_row_merge_keys(&mut local_stripped)?;
-    strip_supported_row_merge_keys(&mut remote_stripped)?;
-    Ok(local_stripped != base_stripped && local_stripped != remote_stripped)
+// Only fixed schema names may enter telemetry. Do not return arbitrary JSON keys.
+fn unsupported_row_category(
+    base: Option<&Value>,
+    local: &Value,
+    remote: &Value,
+) -> Result<Option<&'static str>, String> {
+    let mut original = base.cloned().unwrap_or_default();
+    let mut ours = local.clone();
+    let mut theirs = remote.clone();
+    for row in [&mut original, &mut ours, &mut theirs] {
+        strip_supported_row_merge_keys(row)?;
+    }
+    if ours == original || ours == theirs {
+        return Ok(None);
+    }
+    Ok(Some(
+        [
+            "fields",
+            "origin",
+            "structure",
+            "status",
+            "format_metadata",
+            "format_state",
+            "lifecycle",
+            "guidance",
+            "variants",
+            "placeholders",
+        ]
+        .into_iter()
+        .find(|key| ours.get(*key) != original.get(*key) && ours.get(*key) != theirs.get(*key))
+        .unwrap_or("other"),
+    ))
 }
 
 fn local_chapter_metadata_change_is_unsupported(
@@ -1279,6 +1790,7 @@ fn strip_supported_row_merge_keys(value: &mut Value) -> Result<(), String> {
 
     // Editor comments merge semantically (union of additions, deletions honored), so a
     // local-only comment must not be treated as an unsupported change that blocks the merge.
+    row_object.remove("text_style");
     row_object.remove("editor_comments");
     row_object.remove("editor_comments_revision");
 
@@ -1313,6 +1825,8 @@ fn strip_supported_row_merge_keys(value: &mut Value) -> Result<(), String> {
                 field_object.remove("plain_text");
                 field_object.remove("footnote");
                 field_object.remove("image_caption");
+                field_object.remove("attribution");
+                field_object.remove("timing");
                 field_object.remove("image");
                 field_object.remove("html_preview");
                 field_object.remove("value_kind");
@@ -1554,7 +2068,7 @@ fn parse_row_stage_with_value(
 
 fn parse_row_stage(path: &str, text: &str, stage_label: &str) -> Result<StoredRowFile, String> {
     serde_json::from_str::<StoredRowFile>(text).map_err(|error| {
-        format!("Could not parse the {stage_label} row stage for '{path}': {error}")
+        format!("[project-conflict:row_stages] Could not parse the {stage_label} row stage for '{path}': {error}")
     })
 }
 
@@ -1564,7 +2078,7 @@ fn parse_chapter_stage(
     stage_label: &str,
 ) -> Result<StoredChapterFile, String> {
     serde_json::from_str::<StoredChapterFile>(text).map_err(|error| {
-        format!("Could not parse the {stage_label} chapter stage for '{path}': {error}")
+        format!("[project-conflict:chapter_metadata] Could not parse the {stage_label} chapter stage for '{path}': {error}")
     })
 }
 
@@ -1625,6 +2139,342 @@ fn current_unix_timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROW_PATH: &str = "chapters/a/rows/r.json";
+    fn fixture(en: &str, vi: &str) -> Value {
+        json!({"row_id":"r", "structure":{"order_key":"001"},"status":{"review_state":"unreviewed"},
+            "origin":{"source_row_number":1}, "fields":{"en":{"plain_text":en},"vi":{"plain_text":vi}}})
+    }
+
+    fn resolve(
+        base: &Value,
+        remote: &Value,
+        local: &Value,
+    ) -> (Value, Option<PendingImportedEditorConflictEntry>) {
+        let plan = resolve_row_git_conflict_from_stage_texts(
+            ROW_PATH,
+            Some(&base.to_string()),
+            Some(&remote.to_string()),
+            Some(&local.to_string()),
+        )
+        .unwrap();
+        let ResolvedEditorConflictAction::Write { text } = plan.action else {
+            panic!("expected a reviewable row")
+        };
+        (serde_json::from_str(&text).unwrap(), plan.imported_conflict)
+    }
+
+    #[test]
+    fn url_replacement_and_removal_preserve_both_versions_and_independent_changes() {
+        for remove in [false, true] {
+            let mut base = fixture("base", "base");
+            base["fields"]["vi"]["image"] = json!({"kind":"url","url":"https://example.test/base"});
+            let mut remote = base.clone();
+            remote["fields"]["vi"]["image"]["url"] = json!("https://example.test/server");
+            let mut local = base.clone();
+            local["fields"]["en"]["plain_text"] = json!("independent");
+            local["fields"]["vi"]["image"] = if remove {
+                Value::Null
+            } else {
+                json!({"kind":"url","url":"https://example.test/local"})
+            };
+            let (disk, pending) = resolve(&base, &remote, &local);
+            let saved = pending.unwrap().local_row;
+            assert_eq!(
+                disk["fields"]["vi"]["image"],
+                remote["fields"]["vi"]["image"]
+            );
+            assert_eq!(
+                saved["fields"]["vi"]["image"],
+                local["fields"]["vi"]["image"]
+            );
+            for row in [&disk, &saved] {
+                assert_eq!(row["fields"]["en"]["plain_text"], "independent");
+            }
+            local["fields"]["vi"]["image"] = json!({"kind":"upload","path":"local.png"});
+            assert!(
+                matches!(resolve_row_git_conflict_from_stage_texts(ROW_PATH,Some(&base.to_string()),Some(&remote.to_string()),Some(&local.to_string())),Err(e) if e.contains("uploaded_image"))
+            );
+        }
+    }
+
+    #[test]
+    fn clearing_a_timing_competes_with_a_change_and_style_choices_keep_both_values() {
+        let mut base = fixture("base", "base");
+        base["fields"]["en"]["timing"] = json!({"start_ms":100,"end_ms":1000});
+        let mut local = base.clone();
+        let mut remote = base.clone();
+        local["fields"]["en"]
+            .as_object_mut()
+            .unwrap()
+            .remove("timing");
+        remote["fields"]["en"]["timing"]["end_ms"] = json!(2000);
+        local["text_style"] = json!("heading1");
+        remote["text_style"] = json!("heading2");
+        let (disk, pending) = resolve(&base, &remote, &local);
+        let saved = pending.unwrap().local_row;
+        assert_eq!(disk["text_style"], "heading2");
+        assert_eq!(saved["text_style"], "heading1");
+        assert!(saved["fields"]["en"].get("timing").is_none());
+        assert_eq!(disk["fields"]["en"]["timing"]["end_ms"], 2000);
+        let (disk, pending) = resolve(&base, &base, &local);
+        assert!(pending.is_none());
+        assert_eq!(disk["text_style"], "heading1");
+        assert!(disk["fields"]["en"].get("timing").is_none());
+    }
+
+    fn test_repo() -> PathBuf {
+        let repo = std::env::temp_dir().join(format!("gtms-review-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(repo.join("chapters/a/rows")).unwrap();
+        git_output(&repo, &["init", "-q"]).unwrap();
+        fs::write(
+            repo.join("chapters/a/chapter.json"),
+            r#"{"chapter_id":"chapter","title":"Title"}"#,
+        )
+        .unwrap();
+        repo
+    }
+    fn decision(language: &str, local: &Value, remote: &Value) -> EditorConflictResolutionInput {
+        let token = |value: &Value| {
+            shared::row_revision_token(&serde_json::from_value(value.clone()).unwrap()).unwrap()
+        };
+        serde_json::from_value(json!({"languageCode":language,"imported":true,
+            "localRevision":token(local),"remoteRevision":token(remote)}))
+        .unwrap()
+    }
+    fn review(
+        repo: &Path,
+        remote: &Value,
+        updated: &mut Value,
+        choice: Option<&EditorConflictResolutionInput>,
+    ) -> Result<Option<ReviewUpdate>, String> {
+        prepare_review_update(
+            repo,
+            "chapter",
+            ROW_PATH,
+            &serde_json::from_value(remote.clone()).unwrap(),
+            updated,
+            choice,
+        )
+    }
+
+    #[test]
+    fn resolving_one_language_survives_reopen_and_rejects_ordinary_and_stale_writes() {
+        let repo = test_repo();
+        let (disk, pending) = resolve(
+            &fixture("a", "b"),
+            &fixture("remote", "theirs"),
+            &fixture("local", "mine"),
+        );
+        let pending = pending.unwrap();
+        let choice = decision("en", &pending.local_row, &disk);
+        persist_imported_editor_conflict_entries(&repo, vec![pending], None).unwrap();
+        let mut first = disk.clone();
+        first["fields"]["en"]["plain_text"] = json!("chosen");
+        assert!(review(&repo, &disk, &mut first, None).is_err());
+        let write = PreparedRowFileWrite {
+            path: repo.join(ROW_PATH),
+            relative_path: ROW_PATH.replace('/', "\\"),
+            original_text: None,
+            updated_text: String::new(),
+        };
+        assert!(shared::ensure_writes_not_in_review(&repo, &[write]).is_err());
+        let shortcut: ClearImportedEditorConflictInput = serde_json::from_value(json!({
+            "installationId":7,"repoName":"test","chapterId":"chapter","rowId":"r",
+            "localRevision":choice.local_revision,"remoteRevision":choice.remote_revision,
+        }))
+        .unwrap();
+        assert!(clear_imported_editor_conflict_entry(
+            &repo,
+            &shortcut,
+            &serde_json::from_value(disk.clone()).unwrap()
+        )
+        .is_err());
+        let mut unrelated = first.clone();
+        unrelated["fields"]["vi"]["plain_text"] = json!("unexpected");
+        assert!(review(&repo, &disk, &mut unrelated, Some(&choice)).is_err());
+        let update = review(&repo, &disk, &mut first, Some(&choice))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read_imported_editor_conflict_entries(&repo).unwrap()[0].local_row["fields"]["en"]
+                ["plain_text"],
+            "local"
+        );
+        update.save(&repo).unwrap();
+        let entries = read_imported_editor_conflict_entries(&repo).unwrap();
+        let remaining = &entries[0].local_row;
+        assert_eq!(remaining["fields"]["en"]["plain_text"], "chosen");
+        assert_eq!(remaining["fields"]["vi"]["plain_text"], "mine");
+        assert_eq!(
+            entries[0].base_row.as_ref().unwrap()["fields"]["vi"]["plain_text"],
+            "b"
+        );
+        assert!(review(&repo, &first, &mut first.clone(), Some(&choice)).is_err());
+        let second = decision("vi", remaining, &first);
+        review(&repo, &first, &mut first.clone(), Some(&second))
+            .unwrap()
+            .unwrap()
+            .save(&repo)
+            .unwrap();
+        assert!(!repo_has_imported_editor_conflicts(&repo).unwrap());
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn interruption_between_resolution_commit_and_journal_cleanup_replays_only_committed_decisions()
+    {
+        let repo = test_repo();
+        let (disk, pending) = resolve(
+            &fixture("a", "b"),
+            &fixture("remote", "theirs"),
+            &fixture("local", "mine"),
+        );
+        let pending = pending.unwrap();
+        let choice = decision("en", &pending.local_row, &disk);
+        let commit = || {
+            git_output(&repo, &["add", "chapters"]).unwrap();
+            git_output(
+                &repo,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "row",
+                ],
+            )
+            .unwrap();
+        };
+        fs::write(repo.join(ROW_PATH), disk.to_string()).unwrap();
+        commit();
+        persist_imported_editor_conflict_entries(&repo, vec![pending], None).unwrap();
+        let mut chosen = disk.clone();
+        chosen["fields"]["en"]["plain_text"] = json!("final");
+        let update = review(&repo, &disk, &mut chosen, Some(&choice))
+            .unwrap()
+            .unwrap();
+        update
+            .stage(
+                &repo,
+                ROW_PATH,
+                &serde_json::from_value(chosen.clone()).unwrap(),
+            )
+            .unwrap();
+        fs::write(repo.join(ROW_PATH), chosen.to_string()).unwrap();
+        assert_eq!(
+            read_imported_editor_conflict_entries(&repo).unwrap()[0].local_row["fields"]["en"]
+                ["plain_text"],
+            "local"
+        );
+        commit();
+        let entries = read_imported_editor_conflict_entries(&repo).unwrap();
+        assert_eq!(entries[0].local_row["fields"]["en"]["plain_text"], "final");
+        assert_eq!(entries[0].local_row["fields"]["vi"]["plain_text"], "mine");
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn live_review_preserves_other_language_drafts_before_returning_success() {
+        let repo = test_repo();
+        let disk = fixture("remote", "theirs");
+        let mut choice = decision("en", &disk, &disk);
+        choice.imported = false;
+        choice.remaining.insert("vi".into(),serde_json::from_value(json!({
+            "text":"mine","footnote":"note","imageCaption":"","attribution":"credit",
+            "timing":{"startMs":1,"endMs":500},"image":{"kind":"url","url":"https://example.test"}
+        })).unwrap());
+        let mut saved = fixture("chosen", "theirs");
+        let _update = review(&repo, &disk, &mut saved, Some(&choice))
+            .unwrap()
+            .unwrap();
+        let local = &read_imported_editor_conflict_entries(&repo).unwrap()[0].local_row;
+        assert_eq!(local["fields"]["vi"]["timing"]["end_ms"], 500);
+        assert_eq!(local["fields"]["vi"]["attribution"], "credit");
+        assert_eq!(local["fields"]["en"]["plain_text"], "chosen");
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn deletion_waits_until_the_last_language_has_been_reviewed() {
+        let repo = test_repo();
+        let mut deleted = fixture("remote", "theirs");
+        deleted["lifecycle"] = json!({"state":"deleted"});
+        let (disk, pending) = resolve(&fixture("a", "b"), &deleted, &fixture("local", "mine"));
+        let pending = pending.unwrap();
+        let mut choice = decision("en", &pending.local_row, &disk);
+        persist_imported_editor_conflict_entries(&repo, vec![pending], None).unwrap();
+        choice.delete_row = Some(true);
+        assert!(review(&repo, &disk, &mut disk.clone(), Some(&choice)).is_err());
+        choice.delete_row = None;
+        review(&repo, &disk, &mut disk.clone(), Some(&choice))
+            .unwrap()
+            .unwrap()
+            .save(&repo)
+            .unwrap();
+        let saved = read_imported_editor_conflict_entries(&repo).unwrap();
+        assert_eq!(saved[0].conflict_kind, "delete-remote");
+        let mut last = decision("vi", &saved[0].local_row, &disk);
+        last.delete_row = Some(true);
+        let mut result = disk.clone();
+        result["fields"]["vi"]["plain_text"] = json!("mine");
+        review(&repo, &disk, &mut result, Some(&last))
+            .unwrap()
+            .unwrap()
+            .save(&repo)
+            .unwrap();
+        assert_eq!(result["lifecycle"]["state"], "deleted");
+        assert_eq!(result["fields"]["en"]["plain_text"], "remote");
+        assert_eq!(result["fields"]["vi"]["plain_text"], "mine");
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn deleting_requires_an_explicit_choice_and_keeps_the_edited_text_recoverable() {
+        let repo = test_repo();
+        let mut deleted = fixture("original", "b");
+        deleted["lifecycle"] = json!({"state":"deleted"});
+        let (disk, entry) = resolve(&fixture("original", "b"), &deleted, &fixture("edit", "b"));
+        let entry = entry.unwrap();
+        let mut choice = decision("en", &entry.local_row, &disk);
+        persist_imported_editor_conflict_entries(&repo, vec![entry], None).unwrap();
+        let mut saved = disk.clone();
+        assert!(review(&repo, &disk, &mut saved, Some(&choice)).is_err());
+        choice.delete_row = Some(true);
+        review(&repo, &disk, &mut saved, Some(&choice))
+            .unwrap()
+            .unwrap()
+            .save(&repo)
+            .unwrap();
+        assert_eq!(saved["lifecycle"]["state"], "deleted");
+        assert_eq!(saved["fields"]["en"]["plain_text"], "edit");
+        assert!(!repo_has_imported_editor_conflicts(&repo).unwrap());
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn failed_atomic_replacement_does_not_unlink_the_existing_destination() {
+        let repo = test_repo();
+        let path = repo.join("saved");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("prior"), "untouched").unwrap();
+        let (_, entry) = resolve(&fixture("a", "b"), &fixture("r", "b"), &fixture("l", "b"));
+        persist_imported_editor_conflict_entries(&repo, vec![entry.unwrap()], None).unwrap();
+        let journal = read_imported_editor_conflict_journal(&repo).unwrap();
+        assert!(write_journal_atomic(&path, &journal)
+            .unwrap_err()
+            .contains("journal_write"));
+        assert_eq!(fs::read_to_string(path.join("prior")).unwrap(), "untouched");
+        assert!(fs::read_dir(&repo)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".tmp-")));
+        fs::remove_dir_all(repo).unwrap();
+    }
 
     #[test]
     fn row_conflicts_keep_remote_on_disk_and_local_in_journal_for_same_language_text() {
@@ -1780,6 +2630,100 @@ mod tests {
           }
         })
         .to_string()
+    }
+
+    #[test]
+    fn row_conflicts_allow_save_defaults_on_rows_without_attributions() {
+        let base = row_json_with_comments("original", 0, &[]);
+        let remote = row_json_with_comments("remote edit", 0, &[]);
+        let row: StoredRowFile = serde_json::from_str(&base).unwrap();
+        let mut local: Value = serde_json::from_str(&base).unwrap();
+        apply_editor_plain_text_updates(
+            &mut local,
+            &BTreeMap::from([("en".to_string(), "local edit".to_string())]),
+        )
+        .unwrap();
+        // An ordinary save writes a default empty attribution even on non-quote rows.
+        super::super::row_fields::apply_editor_attribution_updates(
+            &mut local,
+            &row_attribution_map(&row),
+        )
+        .unwrap();
+        assert_eq!(local["fields"]["en"]["attribution"], "");
+
+        let plan = resolve_row_git_conflict_from_stage_texts(
+            "chapters/ch-1/rows/row-1.json",
+            Some(&base),
+            Some(&remote),
+            Some(&local.to_string()),
+        )
+        .expect("the competing edits should reach the editor");
+        let ResolvedEditorConflictAction::Write { text } = plan.action else {
+            panic!("row should not be deleted");
+        };
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        let pending = plan.imported_conflict.unwrap();
+        assert_eq!(saved["fields"]["en"]["plain_text"], "remote edit");
+        assert_eq!(
+            pending.local_row["fields"]["en"]["plain_text"],
+            "local edit"
+        );
+        assert_eq!(
+            pending.base_row.unwrap()["fields"]["en"]["plain_text"],
+            "original"
+        );
+    }
+
+    #[test]
+    fn row_conflicts_still_reject_unknown_local_metadata_alongside_attribution() {
+        let base = json!({"fields": {"en": {"plain_text": "base"}}});
+        let remote = json!({"fields": {"en": {"plain_text": "remote"}}});
+        let local = json!({"fields": {"en": {
+            "plain_text": "local", "attribution": "", "unknown_metadata": true
+        }}});
+        assert_eq!(
+            unsupported_row_category(Some(&base), &local, &remote).unwrap(),
+            Some("fields")
+        );
+    }
+
+    #[test]
+    fn row_conflicts_merge_attributions_and_preserve_competing_values() {
+        let quote = |text: &str, attribution: &str| {
+            let mut row: Value =
+                serde_json::from_str(&row_json_with_comments(text, 0, &[])).unwrap();
+            row["text_style"] = json!("quote");
+            row["fields"]["en"]["attribution"] = json!(attribution);
+            row.to_string()
+        };
+        let base = quote("body", "original");
+        let local = quote("body", "local");
+        for remote_attribution in ["original", "remote"] {
+            let plan = resolve_row_git_conflict_from_stage_texts(
+                "chapters/ch-1/rows/row-1.json",
+                Some(&base),
+                Some(&quote("updated body", remote_attribution)),
+                Some(&local),
+            )
+            .unwrap();
+            let ResolvedEditorConflictAction::Write { text } = plan.action else {
+                panic!("row should not be deleted");
+            };
+            let saved: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(saved["fields"]["en"]["plain_text"], "updated body");
+            if remote_attribution == "original" {
+                assert_eq!(saved["fields"]["en"]["attribution"], "local");
+                assert!(plan.imported_conflict.is_none());
+            } else {
+                assert_eq!(saved["fields"]["en"]["attribution"], "remote");
+                let pending = plan.imported_conflict.unwrap();
+                assert_eq!(pending.local_row["fields"]["en"]["attribution"], "local");
+                assert_eq!(
+                    pending.local_row["fields"]["en"]["plain_text"],
+                    "updated body"
+                );
+            }
+        }
     }
 
     #[test]
