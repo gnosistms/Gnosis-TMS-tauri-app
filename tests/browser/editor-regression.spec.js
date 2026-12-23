@@ -751,6 +751,19 @@ async function readMockTauriState(page) {
   return await page.evaluate(() => window.__gnosisMockTauri?.inspect?.() ?? null);
 }
 
+async function deferMockRowSave(page, changes) {
+  await page.evaluate((savedChanges) => {
+    window.__gnosisMockTauriHandlers = {
+      async update_gtms_editor_row_fields({ input }) {
+        const { state } = await import("/app/state.js");
+        const row = state.editorChapter.rows.find((candidate) => candidate.rowId === input.rowId);
+        await new Promise((resolve) => { window.__finishRowSave = resolve; });
+        return { status: "saved", row: { ...row, fields: input.fields, ...savedChanges } };
+      },
+    };
+  }, changes);
+}
+
 async function flushDirtyRows(page) {
   return await page.evaluate(async () => {
     return await window.__gnosisDebug.flushDirtyRows();
@@ -1826,6 +1839,57 @@ test.describe("editor regressions", () => {
       await expect(page.locator('[data-action="open-editor-conflict-resolution:fixture-row-0002:vi"]')).toBeVisible();
     });
   }
+
+  test("a retained row shows the merged caption and author when a save completes", async ({ page }) => {
+    const rowId = "fixture-row-0001";
+    const url = await rasterPreviewUrl(page, 540);
+    await mountEditorFixture(page, {
+      rowCount: 80,
+      imagesByRowId: { [rowId]: { vi: { kind: "url", url } } },
+    }, { mockTauri: true });
+    await deferMockRowSave(page, {
+      imageCaptions: { vi: "Caption merged from WordPress" },
+      lastUpdate: { authorName: "Saved Author", operationType: "editor-update" },
+    });
+    const field = await activateMainEditorField(page, rowId, "es");
+    await field.fill("Local translation");
+    await page.locator("[data-editor-search-input]").focus();
+    await page.waitForFunction(() => !!window.__finishRowSave);
+    await expect(field).toHaveCount(0);
+    const row = page.locator('[data-editor-row-card][data-row-id="fixture-row-0001"]');
+    const preview = row.locator("[data-editor-language-image-preview-img]");
+    await expect.poll(() => preview.evaluate((img) => img.naturalHeight)).toBe(540);
+    const image = await preview.elementHandle();
+    await image.evaluate((img) => {
+      img.addEventListener("load", () => { img.dataset.reloaded = "true"; });
+    });
+    await page.evaluate(() => window.__finishRowSave());
+    await expect(row.locator(".translation-language-panel__image-caption-shell"))
+      .toContainText("Caption merged from WordPress");
+    await expect(row.locator(".translation-row__last-update")).toContainText("Saved Author");
+    await setTranslateScrollTop(page, 320);
+    await expect(page.locator('[data-editor-row-card][data-row-id="fixture-row-0004"]')).toBeAttached();
+    await expect(row).toContainText("Local translation");
+    expect(await preview.evaluate((current, previous) => current === previous, image)).toBe(true);
+    await expect(preview).not.toHaveAttribute("data-reloaded", "true");
+  });
+
+  test("a save that only changes the author keeps the focused filtered editor mounted", async ({ page }) => {
+    await mountEditorFixture(page, { rowCount: 6, searchQuery: "alpha 0001" }, { mockTauri: true });
+    await deferMockRowSave(page, {
+      lastUpdate: { authorName: "Saved Author", operationType: "editor-update" },
+    });
+    const field = await activateMainEditorField(page, "fixture-row-0001", "vi");
+    await field.fill("alpha 0001 saved text");
+    await field.press(await editorSaveShortcut(page));
+    await page.waitForFunction(() => !!window.__finishRowSave);
+    const focusedField = await activateMainEditorField(page, "fixture-row-0001", "vi");
+    const previous = await focusedField.elementHandle();
+    await page.evaluate(() => window.__finishRowSave());
+    await expect(page.locator(".translation-row__last-update").first()).toContainText("Saved Author");
+    expect(await focusedField.evaluate((current, original) => current === original, previous)).toBe(true);
+    await expect(focusedField).toBeFocused();
+  });
 
   test("an earlier save can finish without committing newer focused draft text", async ({ page }) => {
     await mountEditorFixture(page, { rowCount: 6 }, { mockTauri: true });

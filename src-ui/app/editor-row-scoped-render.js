@@ -9,17 +9,17 @@
 
 import { editorChapterFiltersAreActive } from "./editor-filters.js";
 import { state } from "./state.js";
-import { srtDisplayRowId } from "./editor-srt-grouping.js";
 
-export function renderEditorRowScoped(render, rowIdOrIds, reason) {
+export function renderEditorRowScoped(render, rowIdOrIds, reason, { affectsFilterMembership = true } = {}) {
   const rowIds = (Array.isArray(rowIdOrIds) ? rowIdOrIds : [rowIdOrIds])
-    .map((id) => srtDisplayRowId(state.editorChapter, id))
     .filter((rowId, index, ids) => typeof rowId === "string" && rowId && ids.indexOf(rowId) === index);
   if (rowIds.length === 0) {
     return;
   }
 
-  if (editorChapterFiltersAreActive(state.editorChapter?.filters)) {
+  // An attribution-only save cannot change membership. Keep the focused
+  // textarea and its undo stack mounted even during a search.
+  if (affectsFilterMembership && editorChapterFiltersAreActive(state.editorChapter?.filters)) {
     render?.({ scope: "translate-body" });
     return;
   }

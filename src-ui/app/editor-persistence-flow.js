@@ -1,6 +1,7 @@
 import {
   editorRowChangedLanguageCodes,
   resolveDirtyTrackedEditorRowIds,
+  rowFieldStatesEqual,
   rowHasFieldChanges,
   rowHasPersistedChanges,
   rowTextContentEqual,
@@ -14,6 +15,7 @@ import {
   normalizeEditorChapterFilterState,
 } from "./editor-filters.js";
 import { loadActiveEditorFieldHistory } from "./editor-history-flow.js";
+import { historyLastUpdateLabel } from "./editor-history.js";
 import { srtGroupingEnabled, srtGroupForRow } from "./editor-srt-grouping.js";
 import {
   applyOptimisticEditorHistoryEntry,
@@ -71,7 +73,7 @@ import {
 } from "./editor-footnotes.js";
 import { smartenInlineMarkupQuotes } from "./editor-inline-markup/smart-quotes.js";
 import { mapInlineMarkupVisiblePositionToRawInsertionOffset } from "./editor-inline-markup.js";
-import { chapterHasSrtSourceFormat, cloneRowTimings } from "./editor-timing.js";
+import { chapterHasSrtSourceFormat, cloneRowTimings, rowTimingsEqual } from "./editor-timing.js";
 import {
   assertQueuedEditorRowsReady,
   invokeQueuedEditorWriteCommand,
@@ -2622,6 +2624,7 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
         };
         reconcileDirtyTrackedEditorRows([value.rowId]);
         applyEditorSelectionsToProjectState(state.editorChapter);
+        renderEditorRowScoped(render, value.rowId, "row-text-merged");
         render?.({ scope: "translate-sidebar" });
         removeOptimisticHistoryForOperation(render, operation);
         const mergedCurrentRow = findEditorRowById(value.rowId, state.editorChapter) ?? updatedRow;
@@ -2708,8 +2711,7 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
     };
     reconcileDirtyTrackedEditorRows([value.rowId]);
     applyEditorSelectionsToProjectState(state.editorChapter);
-    // Keep interactive drafts mounted on acknowledgement. A concurrent merge
-    // (for example, a changed caption) still needs to refresh the suggestions.
+    // Only text and attachment changes should refresh sidebar suggestions.
     const historyOnly = previousRow && updatedRow
       && previousRow.textStyle === updatedRow.textStyle
       && previousRow.lifecycleState === updatedRow.lifecycleState
@@ -2718,6 +2720,15 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
         updatedRow.fields, updatedRow.footnotes, updatedRow.imageCaptions,
         previousRow.images, updatedRow.images, previousRow.attributions, updatedRow.attributions,
       );
+    // Overlapping cards survive window shifts. Patch merged content and
+    // visible metadata now, independently of the history refresh below.
+    const rowChanged = !historyOnly
+      || !rowFieldStatesEqual(previousRow.fieldStates, updatedRow.fieldStates)
+      || !rowTimingsEqual(previousRow.timings, updatedRow.timings);
+    const lastUpdateLabel = (row) => row?.lastUpdate ? historyLastUpdateLabel(row.lastUpdate) : "";
+    if (updatedRow && (rowChanged || lastUpdateLabel(previousRow) !== lastUpdateLabel(updatedRow))) {
+      renderEditorRowScoped(render, value.rowId, "row-text-saved", { affectsFilterMembership: rowChanged });
+    }
     if (!optionsForResult.isStale && activeHistoryIncludesAnyRow([value.rowId])) {
       loadActiveEditorFieldHistory(render, {
         clearOptimisticOperationId: operation?.operationId,

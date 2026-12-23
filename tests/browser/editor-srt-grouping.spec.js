@@ -318,7 +318,11 @@ test("virtualized grouped files scroll the view control away and map member upda
     });
     return Boolean(members);
   }).toBe(true);
-  await page.evaluate(async (id) => { await window.__gnosisDebug.patchFixtureRow(id, { fields: { vi: "updated second member" } }); }, members[1]);
+  const patched = await page.evaluate(async (id) => {
+    const result = await window.__gnosisDebug.patchFixtureRow(id, { fields: { vi: "updated second member" } });
+    return result.patchedRowIds;
+  }, members[1]);
+  expect(patched).toEqual([members[0]]);
   await expect(page.locator(`[data-editor-row-card][data-row-id="${members[0]}"]`)).toContainText("updated second member");
 });
 
