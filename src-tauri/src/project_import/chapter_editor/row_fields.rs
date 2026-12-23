@@ -424,6 +424,8 @@ pub(crate) fn update_gtms_editor_row_fields_sync(
     ensure_repo_exists(&repo_path, "The local project repo is not available yet.")?;
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
 
+    let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
+    let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
     if cfg!(debug_assertions) {
@@ -580,13 +582,22 @@ pub(crate) fn update_gtms_editor_row_fields_sync(
             chapter_base_commit_sha: current_repo_head_sha(&repo_path),
         });
     }
-    let merged_fields = merged_fields.unwrap_or_default();
-    let merged_footnotes = merged_footnotes.unwrap_or_default();
-    let merged_image_captions = merged_image_captions.unwrap_or_default();
-    let merged_attributions = merged_attributions.unwrap_or_default();
-    let merged_images = merged_images.unwrap_or_default();
-    let merged_timings = decode_editor_timing_map(&merged_timings.unwrap_or_default());
+    let mut merged_fields = merged_fields.unwrap_or_default();
+    let mut merged_footnotes = merged_footnotes.unwrap_or_default();
+    let mut merged_image_captions = merged_image_captions.unwrap_or_default();
+    let mut merged_attributions = merged_attributions.unwrap_or_default();
+    let mut merged_images = merged_images.unwrap_or_default();
+    let mut merged_timings = decode_editor_timing_map(&merged_timings.unwrap_or_default());
 
+    if let Some(choice) = &input.resolution {
+        // Do not even normalize defaults on unrelated cells during review.
+        merged_fields.retain(|code, _| code == &choice.language_code);
+        merged_footnotes.retain(|code, _| code == &choice.language_code);
+        merged_image_captions.retain(|code, _| code == &choice.language_code);
+        merged_attributions.retain(|code, _| code == &choice.language_code);
+        merged_images.retain(|code, _| code == &choice.language_code);
+        merged_timings.retain(|code, _| code == &choice.language_code);
+    }
     let mut row_value: Value = serde_json::from_str(&original_row_text).map_err(|error| {
         format!(
             "Could not parse row file '{}': {error}",
@@ -598,10 +609,30 @@ pub(crate) fn update_gtms_editor_row_fields_sync(
     apply_editor_image_caption_updates(&mut row_value, &merged_image_captions)?;
     apply_editor_attribution_updates(&mut row_value, &merged_attributions)?;
     apply_editor_timing_updates(&mut row_value, &merged_timings)?;
+    for code in input.base_timings.keys() {
+        if input
+            .resolution
+            .as_ref()
+            .is_some_and(|choice| code != &choice.language_code)
+        {
+            continue;
+        }
+        if !merged_timings.contains_key(code) && current_timings.contains_key(code) {
+            git_conflicts::set_timing(&mut row_value, code, None)?;
+        }
+    }
     for (language_code, image) in merged_images {
         apply_editor_field_image_update(&mut row_value, &language_code, image)?;
     }
 
+    let review_update = git_conflicts::prepare_review_update(
+        &repo_path,
+        &input.chapter_id,
+        &relative_row_json,
+        &original_row_file,
+        &mut row_value,
+        input.resolution.as_ref(),
+    )?;
     let updated_row_json = serde_json::to_string_pretty(&row_value).map_err(|error| {
         format!(
             "Could not serialize row file '{}': {error}",
@@ -632,7 +663,10 @@ pub(crate) fn update_gtms_editor_row_fields_sync(
             &updated_row_file,
             &languages,
         );
-        write_row_files_and_commit(
+        if let Some(update) = &review_update {
+            update.stage(&repo_path, &relative_row_json, &updated_row_file)?;
+        }
+        shared::commit_prechecked_rows_locked(
             app,
             &repo_path,
             &format!("Update row {}", input.row_id),
@@ -661,25 +695,24 @@ pub(crate) fn update_gtms_editor_row_fields_sync(
         eprintln!("[gtms row-save] unchanged row='{}'", input.row_id);
     }
 
-    if cfg!(debug_assertions) {
-        eprintln!(
-            "[gtms row-save] clear-imported-conflict:start row='{}'",
-            input.row_id
-        );
-    }
-    let _ = clear_imported_editor_conflict_entry(&repo_path, &input.chapter_id, &input.row_id);
-    if cfg!(debug_assertions) {
-        eprintln!("[gtms row-save] done row='{}'", input.row_id);
+    let mut row = Some(editor_row_from_stored_row_file_with_update(
+        &repo_path,
+        &chapter_path,
+        next_row,
+    )?);
+    if let Some(update) = review_update {
+        update.save(&repo_path)?;
+        row = git_conflicts::overlay_imported_editor_conflict_row(
+            &repo_path,
+            &input.chapter_id,
+            row,
+        )?;
     }
 
     Ok(SaveEditorRowWithConcurrencyResponse {
         row_id: input.row_id,
         status: "saved".to_string(),
-        row: Some(editor_row_from_stored_row_file_with_update(
-            &repo_path,
-            &chapter_path,
-            next_row,
-        )?),
+        row,
         word_counts: next_word_counts,
         base_fields: input.base_fields,
         base_footnotes: input.base_footnotes,
@@ -1219,7 +1252,6 @@ struct BatchRowWrites<'a> {
 fn commit_batch_row_writes(
     app: &AppHandle,
     repo_path: &Path,
-    chapter_id: &str,
     commit_message: &str,
     metadata: CommitMetadata<'_>,
     writes: BatchRowWrites<'_>,
@@ -1240,9 +1272,6 @@ fn commit_batch_row_writes(
     } else {
         Some(git_output(repo_path, &["rev-parse", "--short", "HEAD"])?)
     };
-    for row_id in writes.changed_row_ids {
-        let _ = clear_imported_editor_conflict_entry(repo_path, chapter_id, row_id);
-    }
     Ok(commit_sha)
 }
 
@@ -1288,17 +1317,16 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
     // Legacy batch callers omit base_fields and retain their existing behavior.
     let mut conflicts = Vec::new();
     let imported_conflict_ids: BTreeSet<String> =
-        if rows_by_id.values().any(|row| row.base_fields.is_some()) {
-            git_conflicts::list_imported_editor_conflict_refs(&repo_path)?
-                .into_iter()
-                .filter(|entry| entry.chapter_id == input.chapter_id)
-                .map(|entry| entry.row_id)
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
+        git_conflicts::list_imported_editor_conflict_refs(&repo_path)?
+            .into_iter()
+            .filter(|entry| entry.chapter_id == input.chapter_id)
+            .map(|entry| entry.row_id)
+            .collect();
     for (row_id, batch_row) in &mut rows_by_id {
-        if batch_row.base_fields.is_none() && batch_row.base_attributions.is_none() {
+        if !imported_conflict_ids.contains(row_id)
+            && batch_row.base_fields.is_none()
+            && batch_row.base_attributions.is_none()
+        {
             continue;
         }
         let edit = load_editable_row_file(&repo_path, &chapter_path, row_id)?;
@@ -1485,9 +1513,6 @@ pub(crate) fn update_gtms_editor_row_fields_batch_sync(
     } else {
         Some(git_output(&repo_path, &["rev-parse", "--short", "HEAD"])?)
     };
-    for row_id in &changed_row_ids {
-        let _ = clear_imported_editor_conflict_entry(&repo_path, &input.chapter_id, row_id);
-    }
 
     Ok(UpdateEditorRowFieldsBatchResponse {
         row_ids: changed_row_ids,
@@ -1893,7 +1918,6 @@ pub(crate) fn apply_gtms_editor_ai_review_results_batch_sync(
     commit_batch_row_writes(
         app,
         &repo_path,
-        &input.chapter_id,
         &format!(
             "AI review {} row{} {}",
             changed_row_ids.len(),
@@ -1967,6 +1991,8 @@ pub(crate) fn update_gtms_editor_row_text_style_sync(
     ensure_repo_exists(&repo_path, "The local project repo is not available yet.")?;
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
 
+    let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
+    let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
     let chapter_file: StoredChapterFile =
@@ -1998,7 +2024,7 @@ pub(crate) fn update_gtms_editor_row_text_style_sync(
             )
         })?;
         let updated_row_text = format!("{updated_row_json}\n");
-        write_row_files_and_commit(
+        shared::write_row_files_and_commit_locked(
             app,
             &repo_path,
             &format!("Update row {} text style", input.row_id),

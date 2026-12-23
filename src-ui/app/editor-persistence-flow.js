@@ -2358,52 +2358,53 @@ export async function resolveEditorRowConflict(render, rowId, resolution, operat
       const team = selectedProjectsTeam();
       const context = findChapterContextById(state.editorChapter?.chapterId);
       const repoScope = projectRepoScope({ team, project: context?.project ?? null });
-      if (Number.isFinite(team?.installationId) && context?.project?.name && context?.chapter?.id && repoScope) {
-        try {
-          await enqueueRepoWrite({
-            scope: repoScope,
-            kind: "editor:clearImportedConflict",
-            operationType: "localMetadataWrite",
-            priority: "blockingLocal",
-            sourceScreen: "editor",
-            metadata: {
-              projectId: context.project.id,
-              chapterId: context.chapter.id,
-              rowId,
-            },
-            errorTarget: {
-              repoScope,
-              projectId: context.project.id,
-              chapterId: context.chapter.id,
-              rowId,
-            },
-            run: () => invokeEditorWriteCommand("clear_gtms_editor_imported_conflict", {
-              input: {
-                installationId: team.installationId,
-                projectId: context.project.id,
-                repoName: context.project.name,
-                chapterId: context.chapter.id,
-                rowId,
-              },
-            }, { render, actionKind: "sharedWrite", rowId }),
-          });
-          publishRepoInvalidation({
-            keys: [editorChapterInvalidationKey(repoScope, context.chapter.id)],
+      if (!Number.isFinite(team?.installationId) || !context?.project?.name || !context?.chapter?.id || !repoScope) return;
+      try {
+        await enqueueRepoWrite({
+          scope: repoScope,
+          kind: "editor:clearImportedConflict",
+          operationType: "localMetadataWrite",
+          priority: "blockingLocal",
+          sourceScreen: "editor",
+          metadata: {
+            projectId: context.project.id,
+            chapterId: context.chapter.id,
+            rowId,
+          },
+          errorTarget: {
             repoScope,
-            sourceScreen: "editor",
-            metadata: {
+            projectId: context.project.id,
+            chapterId: context.chapter.id,
+            rowId,
+          },
+          run: () => invokeEditorWriteCommand("clear_gtms_editor_imported_conflict", {
+            input: {
+              installationId: team.installationId,
               projectId: context.project.id,
+              repoName: context.project.name,
               chapterId: context.chapter.id,
+              localRevision: row.revisionToken ?? "",
+              remoteRevision: row.conflictState.remoteRow?.revisionToken ?? "",
               rowId,
-              operation: "clearImportedConflict",
             },
-          });
-        } catch (error) {
-          if (!handleEditorPermissionDenied(error, render)) {
-            showNoticeBadge(error?.message ?? String(error), render);
-          }
-          return;
+          }, { render, actionKind: "sharedWrite", rowId }),
+        });
+        publishRepoInvalidation({
+          keys: [editorChapterInvalidationKey(repoScope, context.chapter.id)],
+          repoScope,
+          sourceScreen: "editor",
+          metadata: {
+            projectId: context.project.id,
+            chapterId: context.chapter.id,
+            rowId,
+            operation: "clearImportedConflict",
+          },
+        });
+      } catch (error) {
+        if (!handleEditorPermissionDenied(error, render)) {
+          showNoticeBadge(error?.message ?? String(error), render);
         }
+        return;
       }
     }
     updateEditorChapterRow(rowId, (currentRow) => applyEditorRowConflictResolvedWithRemote(currentRow));
@@ -2601,6 +2602,10 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
         baseAttributions: payload?.baseAttributions ?? value.input?.baseAttributions ?? {},
         baseImages: currentRowForMerge?.persistedImages ?? currentRowForMerge?.baseImages ?? {},
         baseFieldStates: currentRowForMerge?.persistedFieldStates ?? {},
+        baseTimings: value.input?.baseTimings ?? currentRowForMerge?.persistedTimings,
+        localTimings: currentRowForMerge?.timings ?? value.timings,
+        baseTextStyle: currentRowForMerge?.persistedTextStyle,
+        localTextStyle: currentRowForMerge?.textStyle,
         localFields: currentRowForMerge?.fields ?? value.fields,
         localFootnotes: currentRowForMerge?.footnotes ?? value.footnotes,
         localImageCaptions: currentRowForMerge?.imageCaptions ?? value.imageCaptions,
@@ -2631,35 +2636,6 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
         if (rowHasFieldChanges(mergedCurrentRow) && focusedEditorRowId() !== value.rowId) {
           void persistEditorRow(render, value.rowId, operations, { waitForDurable: false });
         }
-        return;
-      }
-
-      if (rowTextContentEqual(
-        value.fields,
-        value.footnotes,
-        value.imageCaptions,
-        payload?.row?.fields,
-        payload?.row?.footnotes,
-        payload?.row?.imageCaptions,
-        {},
-        {},
-        value.attributions,
-        payload?.row?.attributions,
-      )) {
-        updateEditorChapterRow(
-          value.rowId,
-          (currentRow) => applyEditorRowPersistSucceeded(currentRow, payload?.row, {
-            fields: value.fields,
-            footnotes: value.footnotes,
-            imageCaptions: value.imageCaptions,
-            attributions: value.attributions,
-            images: value.images,
-            timings: value.timings,
-          }),
-        );
-        reconcileDirtyTrackedEditorRows([value.rowId]);
-        render?.();
-        removeOptimisticHistoryForOperation(render, operation);
         return;
       }
 

@@ -397,36 +397,20 @@ test("applyEditorRowPersistFailed stores an error status", () => {
   assert.equal(updatedRow.saveError, "save failed");
 });
 
-test("applyEditorConflictResolutionSavedLocally keeps the GitHub version until sync finishes", () => {
-  const updatedRow = applyEditorConflictResolutionSavedLocally(
-    row({
-      fields: { es: "local draft" },
-      persistedFields: { es: "remote old" },
-      conflictState: {
-        remoteRow: {
-          rowId: "row-1",
-          fields: { es: "remote old" },
-          fieldStates: { es: { reviewed: false, pleaseCheck: false } },
-        },
-        remoteVersion: {
-          authorName: "The Octocat",
-          committedAt: "2026-04-14T00:00:00Z",
-          commitSha: "abcdef12",
-        },
-      },
-    }),
-    persistedPayload({ fields: { es: "resolved local" } }),
-    { es: "resolved local" },
-    { es: "" },
-    { es: "" },
-  );
-
-  assert.deepEqual(updatedRow.fields, { es: "resolved local" });
-  assert.deepEqual(updatedRow.persistedFields, { es: "resolved local" });
-  assert.equal(updatedRow.saveStatus, "conflict");
-  assert.equal(updatedRow.freshness, "conflict");
-  assert.deepEqual(updatedRow.conflictState.remoteRow.fields, { es: "remote old" });
-  assert.equal(updatedRow.conflictState.remoteVersion.authorName, "The Octocat");
+test("offline resolution replaces the old comparison with only the remaining journal choices", () => {
+  const remoteRow = { rowId: "row-1", fields: { es: "resolved", vi: "remote" } };
+  const partial = applyEditorConflictResolutionSavedLocally(row(), {
+    ...remoteRow, fields: { es: "resolved", vi: "local" },
+    importedConflict: { conflictKind: "text-conflict", remoteRow },
+  });
+  assert.equal(partial.conflictState.remoteRow.fields.es, "resolved");
+  assert.equal(partial.fields.vi, "local");
+  assert.equal(partial.conflictState.remoteRow.fields.vi, "remote");
+  assert.equal(partial.saveStatus, "conflict");
+  const complete = applyEditorConflictResolutionSavedLocally(partial, remoteRow);
+  assert.equal(complete.conflictState, null);
+  assert.equal(complete.saveStatus, "idle");
+  assert.equal(complete.freshness, "fresh");
 });
 
 test("quote attribution edits persist independently and preserve newer typing during a save", () => {

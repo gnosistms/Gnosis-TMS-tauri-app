@@ -10,18 +10,14 @@ import {
 import {
   applyEditorConflictResolutionSavedLocally,
   applyEditorRowConflictDetected,
-  applyEditorRowConflictSaveSucceeded,
-  applyEditorRowPersistSucceeded,
 } from "./editor-persistence-state.js";
-import { rowTextContentEqual } from "./editor-row-persistence-model.js";
 import { findChapterContextById, selectedProjectsTeam } from "./project-context.js";
-import { invoke } from "./runtime.js";
 import {
   createEditorConflictResolutionModalState,
   state,
 } from "./state.js";
 import { showNoticeBadge } from "./status-feedback.js";
-import { cloneRowFields, findEditorRowById } from "./editor-utils.js";
+import { findEditorRowById } from "./editor-utils.js";
 import {
   buildEditorConflictResolutionModalState,
   buildEditorConflictResolutionSaveState,
@@ -102,15 +98,6 @@ function activeEditorMutationInput(rowId) {
   };
 }
 
-async function loadLatestEditorRowSnapshot(rowId) {
-  const input = activeEditorMutationInput(rowId);
-  if (!input) {
-    return null;
-  }
-
-  return invoke("load_gtms_editor_row", { input });
-}
-
 export function openEditorConflictResolutionModal(render, rowId, languageCode, operations = {}) {
   if (!rowId || !languageCode || !state.editorChapter?.chapterId) {
     return;
@@ -130,7 +117,9 @@ export function openEditorConflictResolutionModal(render, rowId, languageCode, o
   const fresh = buildEditorConflictResolutionModalState(row, languageCode);
   // Only restore a draft against exactly the same inputs. A new remote edit
   // requires a fresh comparison rather than silently reusing old decisions.
-  const sameInputs = draft && draft.hasSharedBase === fresh.hasSharedBase && ["Text", "Footnote", "ImageCaption", "Attribution", "ImageUrl"]
+  const sameInputs = draft && draft.hasSharedBase === fresh.hasSharedBase
+    && draft.remoteRevision === fresh.remoteRevision && draft.localRevision === fresh.localRevision
+    && ["Text", "Footnote", "ImageCaption", "Attribution", "ImageUrl", "Timing", "TextStyle", "Lifecycle"]
     .every((suffix) => draft[`local${suffix}`] === fresh[`local${suffix}`]
       && draft[`remote${suffix}`] === fresh[`remote${suffix}`]
       && draft[`base${suffix}`] === fresh[`base${suffix}`]);
@@ -275,6 +264,9 @@ export async function saveEditorConflictResolution(render, operations = {}) {
     attributionsToPersist,
     imagesToPersist,
     baseImages,
+    resolution,
+    timingsToPersist,
+    baseTimings,
   } = buildEditorConflictResolutionSaveState(row, languageCode, modal);
 
   state.editorChapter = {
@@ -292,6 +284,9 @@ export async function saveEditorConflictResolution(render, operations = {}) {
     payload = await invokeEditorWriteCommand("update_gtms_editor_row_fields", {
       input: {
         ...input,
+        resolution,
+        timings: timingsToPersist,
+        baseTimings,
         fields: fieldsToPersist,
         footnotes: footnotesToPersist,
         imageCaptions: imageCaptionsToPersist,
@@ -305,7 +300,7 @@ export async function saveEditorConflictResolution(render, operations = {}) {
     }, { render, actionKind: "sharedWrite", rowId });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (state.editorChapter?.chapterId) {
+    if (state.editorChapter?.chapterId === input.chapterId) {
       state.editorChapter = {
         ...state.editorChapter,
         conflictResolutionModal: {
@@ -319,50 +314,31 @@ export async function saveEditorConflictResolution(render, operations = {}) {
     return;
   }
 
-  if (!state.editorChapter?.chapterId) {
-    return;
-  }
-
-  let savedLocalRowPayload = null;
+  if (state.editorChapter?.chapterId !== input.chapterId) return;
   if (payload?.status === "conflict") {
-    if (payload?.row && rowTextContentEqual(
-      fieldsToPersist,
-      footnotesToPersist,
-      imageCaptionsToPersist,
-      payload.row.fields,
-      payload.row.footnotes,
-      payload.row.imageCaptions,
-      {},
-      {},
-      attributionsToPersist,
-      payload.row.attributions,
-    )) {
-      savedLocalRowPayload = payload.row;
-    } else {
-      const updatedRow =
-        typeof operations.updateEditorChapterRow === "function"
-          ? operations.updateEditorChapterRow(
-            rowId,
-            (currentRow) => applyEditorRowConflictDetected(currentRow, payload, {
-              localFields: nextLocalFields,
-              localFootnotes: nextLocalFootnotes,
-              localImageCaptions: nextLocalImageCaptions,
-              localAttributions: nextLocalAttributions,
-            }),
-          )
-          : null;
-      lockConflictFilter();
-      state.editorChapter = {
-        ...state.editorChapter,
-        conflictResolutionModal: buildEditorConflictResolutionModalState(
-          updatedRow ?? findEditorRowById(rowId, state.editorChapter),
-          languageCode,
-        ),
-      };
-      render?.();
-      showNoticeBadge("Translation text changed on GitHub again. Review the latest version.", render, 2400);
-      return;
-    }
+    const updatedRow =
+      typeof operations.updateEditorChapterRow === "function"
+        ? operations.updateEditorChapterRow(
+          rowId,
+          (currentRow) => applyEditorRowConflictDetected(currentRow, payload, {
+            localFields: nextLocalFields,
+            localFootnotes: nextLocalFootnotes,
+            localImageCaptions: nextLocalImageCaptions,
+            localAttributions: nextLocalAttributions,
+          }),
+        )
+        : null;
+    lockConflictFilter();
+    state.editorChapter = {
+      ...state.editorChapter,
+      conflictResolutionModal: buildEditorConflictResolutionModalState(
+        updatedRow ?? findEditorRowById(rowId, state.editorChapter),
+        languageCode,
+      ),
+    };
+    render?.();
+    showNoticeBadge("Translation text changed on GitHub again. Review the latest version.", render, 2400);
+    return;
   } else if (payload?.status === "deleted" || !payload?.row) {
     state.editorChapter = {
       ...state.editorChapter,
@@ -374,27 +350,10 @@ export async function saveEditorConflictResolution(render, operations = {}) {
     };
     render?.();
     return;
-  } else {
-    savedLocalRowPayload = payload.row;
   }
 
-  const locallySavedRow =
-    typeof operations.updateEditorChapterRow === "function"
-      ? operations.updateEditorChapterRow(
-        rowId,
-        (currentRow) => applyEditorConflictResolutionSavedLocally(
-          currentRow,
-          savedLocalRowPayload,
-          nextLocalFields,
-          nextLocalFootnotes,
-          nextLocalImageCaptions,
-          {
-            nextLocalAttributions,
-            remoteVersion: currentRow?.conflictState?.remoteVersion ?? modal.remoteVersion ?? null,
-          },
-        ),
-      )
-      : null;
+  operations.updateEditorChapterRow?.(rowId,
+    (currentRow) => applyEditorConflictResolutionSavedLocally(currentRow, payload.row));
   state.editorChapter = {
     ...state.editorChapter,
     wordCounts:
@@ -409,150 +368,15 @@ export async function saveEditorConflictResolution(render, operations = {}) {
   if (typeof operations.reconcileDirtyTrackedEditorRows === "function") {
     operations.reconcileDirtyTrackedEditorRows([rowId]);
   }
-  lockConflictFilter();
-  render?.();
-
-  const syncPayload =
-    typeof operations.syncEditorBackgroundNow === "function"
-      ? await operations.syncEditorBackgroundNow(render, {
-        skipDirtyFlush: true,
-        afterLocalCommit: true,
-      })
-      : null;
-
-  if (!state.editorChapter?.chapterId) {
-    return;
-  }
-
-  if (syncPayload === null) {
-    // The resolution is already committed locally (the save above succeeded, or we
-    // would have returned earlier). A null sync result here is not data loss: it covers
-    // being offline, navigating away, a queued/slow remoteSync that ran past its overdue
-    // window, or a transient push failure. In every case the background sync carries the
-    // saved resolution to GitHub on its next pass, and the separate background-sync
-    // status indicator surfaces any real push error. So dismiss the modal with a soft
-    // "still syncing" notice instead of a blocking "did not complete — try again" error,
-    // which alarmed users and invited a needless re-finalize of an already-saved row.
-    if (editorChapterHasUnresolvedConflicts(state.editorChapter)) {
-      lockConflictFilter();
-    } else {
-      resetConflictFilterIfClear();
-    }
-    closeConflictResolutionModalState();
-    render?.();
-    showNoticeBadge("Resolution saved. Syncing to GitHub in the background.", render, 2400);
-    return;
-  }
-
-  let finalRow = locallySavedRow ?? findEditorRowById(rowId, state.editorChapter);
-  let latestRowPayload = null;
-  let latestRowLoadFailed = false;
-  try {
-    latestRowPayload = await loadLatestEditorRowSnapshot(rowId);
-  } catch {
-    latestRowLoadFailed = true;
-  }
-
-  if (!state.editorChapter?.chapterId) {
-    return;
-  }
-
-  if (latestRowPayload?.row) {
-    const currentRow = findEditorRowById(rowId, state.editorChapter);
-    if (currentRow && !rowTextContentEqual(
-      currentRow.fields,
-      currentRow.footnotes,
-      currentRow.imageCaptions,
-      latestRowPayload.row.fields,
-      latestRowPayload.row.footnotes,
-      latestRowPayload.row.imageCaptions,
-      {},
-      {},
-      currentRow.attributions,
-      latestRowPayload.row.attributions,
-    )) {
-      finalRow =
-        typeof operations.updateEditorChapterRow === "function"
-          ? operations.updateEditorChapterRow(
-            rowId,
-            (candidateRow) => applyEditorRowConflictDetected(candidateRow, {
-              row: latestRowPayload.row,
-              baseFields: cloneRowFields(latestRowPayload.row.fields),
-              baseFootnotes: cloneRowFields(latestRowPayload.row.footnotes),
-              baseImageCaptions: cloneRowFields(latestRowPayload.row.imageCaptions),
-              baseAttributions: cloneRowFields(latestRowPayload.row.attributions),
-              remoteVersion: latestRowPayload.rowVersion ?? null,
-            }, {
-              localFields: cloneRowFields(currentRow.fields),
-              localFootnotes: cloneRowFields(currentRow.footnotes),
-              localImageCaptions: cloneRowFields(currentRow.imageCaptions),
-              localAttributions: cloneRowFields(currentRow.attributions),
-            }),
-          )
-          : currentRow;
-    } else if (currentRow && typeof operations.updateEditorChapterRow === "function") {
-      finalRow = operations.updateEditorChapterRow(
-        rowId,
-        (candidateRow) => applyEditorRowPersistSucceeded(candidateRow, latestRowPayload.row),
-      );
-      if (typeof operations.reconcileDirtyTrackedEditorRows === "function") {
-        operations.reconcileDirtyTrackedEditorRows([rowId]);
-      }
-    }
-  } else if (latestRowLoadFailed && typeof operations.updateEditorChapterRow === "function") {
-    finalRow = operations.updateEditorChapterRow(
-      rowId,
-      (currentRow) => applyEditorRowConflictSaveSucceeded(
-        currentRow,
-        savedLocalRowPayload,
-        nextLocalFields,
-        nextLocalFootnotes,
-        nextLocalImageCaptions,
-        {
-          nextLocalAttributions,
-          remoteVersion: currentRow?.conflictState?.remoteVersion ?? modal.remoteVersion ?? null,
-        },
-      ),
-    );
-    showNoticeBadge("The row synced, but the latest version details could not be reloaded.", render, 2400);
-  } else if (!latestRowPayload?.row) {
-    state.editorChapter = {
-      ...state.editorChapter,
-      conflictResolutionModal: {
-        ...state.editorChapter.conflictResolutionModal,
-        status: "idle",
-        error: "The latest row state could not be loaded.",
-      },
-    };
-    render?.();
-    return;
-  }
-
-  if (editorChapterHasUnresolvedConflicts(state.editorChapter)) {
-    lockConflictFilter();
-  } else {
-    resetConflictFilterIfClear();
-  }
-
-  if (
-    finalRow?.conflictState?.remoteRow
-    && conflictedLanguageCodesForRow(finalRow, state.editorChapter.languages).has(languageCode)
-  ) {
-    state.editorChapter = {
-      ...state.editorChapter,
-      conflictResolutionModal: buildEditorConflictResolutionModalState(finalRow, languageCode),
-    };
-    render?.();
-    return;
-  }
-
+  // The local commit and journal are authoritative even when offline.
+  // Background sync handles subsequent remote edits through its normal reload.
+  const pending = editorChapterHasUnresolvedConflicts(state.editorChapter);
+  if (pending) lockConflictFilter();
+  else resetConflictFilterIfClear();
   closeConflictResolutionModalState();
   render?.();
-  if (
-    typeof operations.loadActiveEditorFieldHistory === "function"
-    && state.editorChapter?.activeRowId === rowId
-    && state.editorChapter?.activeLanguageCode === languageCode
-  ) {
-    operations.loadActiveEditorFieldHistory(render);
+  if (state.editorChapter?.activeRowId === rowId) operations.loadActiveEditorFieldHistory?.(render);
+  if (!pending) {
+    await operations.syncEditorBackgroundNow?.(render, { skipDirtyFlush: true, afterLocalCommit: true });
   }
 }

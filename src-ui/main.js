@@ -398,6 +398,7 @@ function currentProjectsRenderKey() {
     screenHtml: renderProjectsScreen(state, { fullList: true, includeRedundancyProgress: false }),
     statusSurfaceHtml: renderFloatingStatusSurface(currentStatusSurfaceModel()),
     extraParts: [
+      state.selectedTeamId,
       renderAppUpdateModal(state),
       renderNavigationLoadingModal(state),
       renderTeamResourceMigrationModal(state),
@@ -417,6 +418,9 @@ function skipUnchangedProjectsRender(options) {
     || PROJECTS_SCOPED_RENDER_SCOPES.has(options?.scope)
     || lastProjectsRenderKey === null
     || app.firstElementChild?.getAttribute("data-screen") !== "projects"
+    // Progress only patches badges and overlays. Even computing the comparison
+    // key here would render every expanded file, including offscreen ones.
+    || deferProjectsBackgroundRender(app, state, options)
     || currentProjectsRenderKey() !== lastProjectsRenderKey
   ) {
     return false;
@@ -1283,6 +1287,8 @@ window.__gnosisDebug = {
   },
   setProjectsVirtualizationDisabled(disabled = true) {
     const applied = setProjectsVirtualizationDisabled(disabled);
+    // The comparison key deliberately ignores the virtual window.
+    lastProjectsRenderKey = null;
     render();
     return { virtualizationDisabled: applied };
   },

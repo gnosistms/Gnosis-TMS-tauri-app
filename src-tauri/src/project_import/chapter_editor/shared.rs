@@ -64,6 +64,39 @@ pub(in crate::project_import) fn write_row_files_and_commit_locked(
     metadata: CommitMetadata<'_>,
     writes: &[PreparedRowFileWrite],
 ) -> Result<String, String> {
+    ensure_writes_not_in_review(repo_path, writes)?;
+    commit_prechecked_rows_locked(app, repo_path, commit_message, metadata, writes)
+}
+
+pub(super) fn ensure_writes_not_in_review(
+    repo_path: &Path,
+    writes: &[PreparedRowFileWrite],
+) -> Result<(), String> {
+    let pending = git_conflicts::list_imported_editor_conflict_refs(repo_path)?;
+    if !pending.is_empty() {
+        let blocked: std::collections::BTreeSet<_> = pending
+            .into_iter()
+            .map(|entry| entry.row_path.replace('\\', "/"))
+            .collect();
+        if writes
+            .iter()
+            .any(|write| blocked.contains(&write.relative_path.replace('\\', "/")))
+        {
+            return Err(git_conflicts::REVIEW_REQUIRED.into());
+        }
+    }
+    Ok(())
+}
+
+// Call only after checking the journal under the same lock. The resolution
+// command checks both revisions before entering this shared commit path.
+pub(super) fn commit_prechecked_rows_locked(
+    app: &AppHandle,
+    repo_path: &Path,
+    commit_message: &str,
+    metadata: CommitMetadata<'_>,
+    writes: &[PreparedRowFileWrite],
+) -> Result<String, String> {
     crate::git_commit::ensure_local_commit_preconditions(app, repo_path)?;
 
     let mut written_count = 0usize;
@@ -160,6 +193,7 @@ pub(in crate::project_import) fn write_row_files_and_commit_with_removals_locked
     writes: &[PreparedRowFileWrite],
     removed_relative_paths: &[String],
 ) -> Result<String, String> {
+    ensure_writes_not_in_review(repo_path, writes)?;
     crate::git_commit::ensure_local_commit_preconditions(app, repo_path)?;
     let removed_relative_paths = removed_relative_paths
         .iter()

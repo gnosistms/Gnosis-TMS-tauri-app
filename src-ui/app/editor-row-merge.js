@@ -1,3 +1,5 @@
+import { cloneRowTimings, timingValuesEqual } from "./editor-timing.js";
+import { normalizeEditorRowTextStyle } from "./editor-row-text-style.js";
 import { editorFieldImageEqual, imageUrlIsResolvable, normalizeEditorFieldImage } from "./editor-images.js";
 import { serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
 import { normalizeEditorRow } from "./editor-state-flow.js";
@@ -222,13 +224,37 @@ export function mergeEditorRowVersions(input = {}) {
     remoteRow.fieldStates,
   );
 
+  // A cue is a single interval. Never splice the start of one edit
+  // together with the end of another, even on a line-clean Git merge.
+  const mergedTimings = cloneRowTimings(remoteRow.timings);
+  const timingConflicts = [];
+  for (const languageCode of unionKeys(input.baseTimings, input.localTimings)) {
+    const base = input.baseTimings?.[languageCode];
+    const local = input.localTimings?.[languageCode];
+    const remote = remoteRow.timings?.[languageCode];
+    if (timingValuesEqual(local, base)) continue;
+    if (!timingValuesEqual(remote, base) && !timingValuesEqual(remote, local)) {
+      timingConflicts.push({ languageCode, contentKind: "timing" });
+    } else if (local) {
+      mergedTimings[languageCode] = { ...local };
+    } else {
+      delete mergedTimings[languageCode];
+    }
+  }
+  const baseStyle = normalizeEditorRowTextStyle(input.baseTextStyle ?? remoteRow.textStyle);
+  const localStyle = normalizeEditorRowTextStyle(input.localTextStyle ?? baseStyle);
+  const mergedTextStyle = localStyle === baseStyle ? remoteRow.textStyle : localStyle;
   const conflicts = [
     ...fieldMerge.conflicts,
     ...footnoteMerge.conflicts,
     ...imageCaptionMerge.conflicts,
     ...attributionMerge.conflicts,
     ...imageMerge.conflicts,
+    ...timingConflicts,
   ];
+  if (localStyle !== baseStyle && remoteRow.textStyle !== baseStyle && localStyle !== remoteRow.textStyle) {
+    conflicts.push({ contentKind: "text-style" });
+  }
   if (conflicts.length > 0) {
     return {
       status: "conflict",
@@ -253,6 +279,8 @@ export function mergeEditorRowVersions(input = {}) {
     mergedImageCaptions: imageCaptionMerge.mergedMap,
     mergedAttributions: attributionMerge.mergedMap,
     mergedImages: imageMerge.mergedImages,
+    mergedTimings,
+    mergedTextStyle,
     mergedFieldStates: fieldStateMerge.mergedFieldStates,
     conflicts: [],
   };
@@ -260,6 +288,10 @@ export function mergeEditorRowVersions(input = {}) {
 
 export function mergeDirtyEditorRowWithRemote(row, remoteRow) {
   return mergeEditorRowVersions({
+    baseTimings: row?.baseTimings ?? row?.persistedTimings,
+    localTimings: row?.timings,
+    baseTextStyle: row?.persistedTextStyle,
+    localTextStyle: row?.textStyle,
     baseFields: row?.baseFields,
     baseFootnotes: row?.baseFootnotes,
     baseImageCaptions: row?.baseImageCaptions,

@@ -81,6 +81,7 @@ pub(crate) fn save_gtms_editor_language_image_url_sync(
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
 
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
@@ -769,6 +770,7 @@ fn enrich_wordpress_caption_sync(
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
     let row_json_path = validated_row_json_path(&chapter_path, &input.row_id)?;
@@ -902,6 +904,7 @@ pub(crate) fn upload_gtms_editor_language_image_sync(
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
 
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
@@ -1075,6 +1078,7 @@ pub(crate) fn remove_gtms_editor_language_image_sync(
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
 
     let chapter_path =
         find_chapter_path_by_id(app, &repo_path.join("chapters"), &input.chapter_id)?;
@@ -1302,6 +1306,7 @@ pub(crate) fn duplicate_gtms_editor_language_image_sync(
     ensure_valid_git_repo(&repo_path, "The local project repo is missing or invalid.")?;
     let repo_lock = crate::repo_sync_shared::repo_sync_lock(&repo_path);
     let _repo_lock_guard = crate::repo_sync_shared::acquire_repo_sync_lock(&repo_lock);
+    git_conflicts::ensure_row_not_in_review(&repo_path, &input.chapter_id, &input.row_id)?;
 
     if input.source_language_code.trim().is_empty()
         || input.destination_language_code.trim().is_empty()
@@ -3338,9 +3343,12 @@ mod tests {
             let baseline = body
                 .find("fs::read_to_string")
                 .expect("command should read a row baseline");
+            let review = body
+                .find("ensure_row_not_in_review")
+                .expect("command should check for pending review");
             assert!(
-                lock < baseline,
-                "{function_name} must lock before reading its row baseline"
+                lock < review && review < baseline,
+                "{function_name} must lock and check pending review before reading its row baseline"
             );
         }
     }

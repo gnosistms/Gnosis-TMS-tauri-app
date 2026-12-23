@@ -331,3 +331,17 @@ test("reports AI safety-filter declines as tagged warnings", () => {
   );
   assert.equal(withoutCategory.options.tags.ai_refusal_category, "unspecified");
 });
+
+test("project conflict reports group by known fields and exclude all row details", () => {
+  const report = (category) => resolveCommandFailureReport(
+    "sync_gtms_project_editor_repo",
+    new Error("Failed to sync [project-conflict:" + category + "] chapters/private/rows/42.json private text"),
+  );
+  assert.deepEqual(report("row_metadata:fields").options.fingerprint, ["project-conflict", "row_metadata", "fields"]);
+  assert.equal(report("journal_write").options.tags.conflict_category, "journal_write");
+  for (const kind of ["row_metadata:private", "private:fields", "uploaded_image", "chapter_metadata"]) {
+    assert.doesNotMatch(JSON.stringify(report(kind)), /private|42\.json/);
+  }
+  assert.equal(resolveCommandFailureReport("update_gtms_editor_row_fields",
+    "Resolve the pending conflict before editing this row."), null);
+});

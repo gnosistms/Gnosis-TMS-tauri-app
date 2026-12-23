@@ -50,12 +50,12 @@ const INPUT_ATTRIBUTES = {
 
 function renderPassage(passage, modal, { first = false } = {}) {
   const busy = modal.status === "loading";
-  const editing = modal.editingPassageId === passage.id;
+  const editing = !passage.choiceOnly && modal.editingPassageId === passage.id;
   const canCombine = passage.combined !== null;
   const localBase = modal.hasSharedBase ? passage.base : null;
   const remoteBase = modal.hasSharedBase ? passage.base : passage.local ?? "";
   const labels = { local: "Local changes", remote: "GitHub changes", combined: "Both edits combined", manual: "Manually edited" };
-  const status = labels[passage.choice] ?? (canCombine ? "Suggested · not accepted" : "Choose a version or edit the result");
+  const status = labels[passage.choice] ?? (canCombine ? "Suggested · not accepted" : passage.choiceOnly ? "Choose a version" : "Choose a version or edit the result");
   const pane = (side, base) => `
     <section class="editor-conflict-modal__column">
       <header class="editor-conflict-modal__pane-header">
@@ -74,13 +74,13 @@ function renderPassage(passage, modal, { first = false } = {}) {
     <section class="editor-conflict-modal__result">
       <header class="editor-conflict-modal__result-header">
         <div><strong>Result</strong> <span class="editor-conflict-modal__result-status" data-editor-conflict-result-status>${status}</span></div>
-        <div class="editor-conflict-modal__result-actions">${passage.choice ? choiceButton(passage, "undo", "Undo choice", busy) : ""}${secondaryButton(editing ? "Preview" : "Edit text", `edit-editor-conflict-passage:${passage.id}`, { compact: true, disabled: busy })}</div>
+        <div class="editor-conflict-modal__result-actions">${passage.choice ? choiceButton(passage, "undo", "Undo choice", busy) : ""}${passage.choiceOnly ? "" : secondaryButton(editing ? "Preview" : "Edit text", `edit-editor-conflict-passage:${passage.id}`, { compact: true, disabled: busy })}</div>
       </header>
       <div class="editor-conflict-modal__result-preview${modal.showMarkup ? " editor-conflict-modal__source" : ""}" ${editing ? "hidden" : ""}>${renderValue(passage.value, modal.showMarkup)}</div>
-      <label class="field editor-conflict-modal__final-field" ${editing ? "" : "hidden"}>
+      ${passage.choiceOnly ? "" : `<label class="field editor-conflict-modal__final-field" ${editing ? "" : "hidden"}>
         <span class="field__label">Resolved ${escapeHtml(passage.label.toLowerCase())}</span>
         <textarea class="field__textarea editor-conflict-modal__final-input" data-editor-conflict-passage-input="${escapeHtml(passage.id)}" ${INPUT_ATTRIBUTES[passage.kind]} aria-label="Resolved ${escapeHtml(passage.label.toLowerCase())}" rows="1" ${busy ? "disabled" : ""}>${escapeHtml(passage.value ?? "")}</textarea>
-      </label>
+      </label>`}
     </section>
     ${modal.hasSharedBase ? `<details class="editor-conflict-modal__original"><summary>Show shared version</summary><div class="editor-conflict-modal__version-text${modal.showMarkup ? " editor-conflict-modal__source" : ""}">${renderValue(passage.base ?? "", modal.showMarkup)}</div></details>` : ""}
   </section>`;
@@ -110,6 +110,7 @@ export function renderEditorConflictResolutionModal(state) {
           <p class="editor-conflict-modal__metadata">${escapeHtml(chapter.fileTitle ?? "")} · ${escapeHtml(language)}${index >= 0 ? ` · Row ${targets[index].rowNumber}` : ""}</p></div>
           ${targets.length > 1 ? `<nav class="editor-conflict-modal__navigation" aria-label="Conflicted rows">${secondaryButton("Previous", "navigate-editor-conflict:previous", { compact: true, disabled: busy || index <= 0 })}<span>${index + 1} / ${targets.length}</span>${secondaryButton("Next", "navigate-editor-conflict:next", { compact: true, disabled: busy || index >= targets.length - 1 })}</nav>` : ""}
         </header>
+        ${modal.deletionDeferred ? '<p class="editor-conflict-modal__cause">After reviewing all languages, you can keep the row or move it to Deleted.</p>' : ""}
         ${compatible ? `<p class="editor-conflict-modal__cause">${hasParagraphChange ? "Paragraph spacing and text edits can be combined." : "These changes can be combined. Review the suggested result before saving."}</p>` : ""}
         <div class="editor-conflict-modal__toolbar"><span>${modal.hasSharedBase ? "Changes against the shared version" : "Shared original unavailable · comparing local and GitHub versions"}</span>
           <button class="button button--secondary button--compact" data-action="toggle-editor-conflict-markup" aria-pressed="${Boolean(modal.showMarkup)}" ${busy ? "disabled" : ""}>${modal.showMarkup ? "Hide markup" : "Show markup"}</button></div>

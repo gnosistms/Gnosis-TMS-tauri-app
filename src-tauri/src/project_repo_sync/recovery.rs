@@ -165,9 +165,13 @@ pub(super) fn recover_project(
         }
         pending_repo_migrations(&prepared, &RepoKind::Project)?;
         mark_project_repo_synced(project, &prepared)?;
-        import_conflicted_rows(repo, &prepared, head)
+        let pending = import_conflicted_rows(repo, &prepared, head, branch)?;
+        Ok((
+            pending,
+            git_output(&prepared, &["rev-parse", "HEAD"], None)?,
+        ))
     };
-    let conflicts = match prepare() {
+    let (conflicts, recovered_head) = match prepare() {
         Ok(conflicts) => conflicts,
         Err(error) => {
             let _ = fs::remove_dir_all(&attempt);
@@ -194,7 +198,7 @@ pub(super) fn recover_project(
         PROJECT_REPO_SYNC_STATUS_IMPORTED_EDITOR_CONFLICTS
     };
     Ok(ProjectRepoSyncOutcome {
-        current_head_oid: Some(head.to_owned()),
+        current_head_oid: Some(recovered_head),
         repo_sync_status: status.into(),
         message: Some(
             "Recovered the project from GitHub and saved the previous local checkout.".into(),
@@ -203,12 +207,14 @@ pub(super) fn recover_project(
     })
 }
 
-fn import_conflicted_rows(
+pub(super) fn import_conflicted_rows(
     repo: &Path,
     prepared: &Path,
     head: &str,
+    branch: &str,
 ) -> Result<Vec<super::ImportedEditorConflictRef>, String> {
     let mut pending = Vec::new();
+    let mut restored = false;
     let rebasing = repo_has_rebase_in_progress_local(repo);
     for (path, stages) in load_unmerged_git_stage_sets(repo)? {
         let relative = Path::new(&path);
@@ -226,34 +232,101 @@ fn import_conflicted_rows(
         } else {
             stages.remote_oid
         };
-        let Some(local) = read_git_stage_text(repo, local_oid.as_deref())? else {
-            continue;
-        };
+        let base = read_git_stage_text(repo, stages.base_oid.as_deref())?;
+        let mut local = read_git_stage_text(repo, local_oid.as_deref())?;
+        // A stopped rebase may have more local commits after the stopped
+        // patch. Use the original branch's final row when available.
+        if rebasing {
+            if let Ok(final_row) = git_output(
+                repo,
+                &["show", &format!("refs/heads/{branch}:{path}")],
+                None,
+            ) {
+                local = Some(final_row);
+            }
+        }
         let Some(remote_path) = recovered_row_path(repo, prepared, relative) else {
             continue;
         };
-        let Ok(remote) = fs::read_to_string(prepared.join(&remote_path)) else {
-            continue;
+        let target = prepared.join(&remote_path);
+        let remote = match fs::read_to_string(&target) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("Could not read a row during recovery. {e}")),
         };
-        // The editor can compare supported rows on the verified server checkout.
-        // Other files and manually edited conflict markers remain in the saved original.
+        if local.is_none() && remote.is_none() {
+            continue;
+        }
+        // Keep the verified server checkout as the baseline. The saved
+        // original still holds unsupported files and hand-edited markers.
+        let deletion = local.is_none()
+            || remote.is_none()
+            || [&local, &remote].iter().any(|v| {
+                v.as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .is_some_and(|row| row["lifecycle"]["state"] == "deleted")
+            });
         let Ok(merged) = resolve_row_git_conflict_from_stage_texts(
             &remote_path,
-            None,
-            Some(&remote),
-            Some(&local),
+            if deletion { base.as_deref() } else { None },
+            remote.as_deref(),
+            local.as_deref(),
         ) else {
             continue;
         };
-        if let Some(entry) = merged.imported_conflict {
+        if let Some(mut entry) = merged.imported_conflict {
+            if deletion {
+                let super::ResolvedEditorConflictAction::Write { text } = merged.action else {
+                    continue;
+                };
+                let parent = target.parent().ok_or("Missing recovery row directory.")?;
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Could not create a recovery row directory. {e}"))?;
+                if !parent.canonicalize().is_ok_and(|dir| {
+                    prepared
+                        .canonicalize()
+                        .is_ok_and(|root| dir.starts_with(root))
+                }) || fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink())
+                {
+                    return Err("Invalid recovery row path.".into());
+                }
+                fs::write(&target, text)
+                    .map_err(|e| format!("Could not recover an edited row. {e}"))?;
+                git_output(prepared, &["add", "--", &remote_path], None)?;
+                restored = true;
+            } else {
+                entry.base_row = base
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str(text).ok());
+            }
             pending.push(entry);
         }
+    }
+    if restored && !git_output(prepared, &["diff", "--cached", "--name-only"], None)?.is_empty() {
+        for key in ["user.name", "user.email"] {
+            let identity = git_output(repo, &["config", "--get", key], None)?;
+            git_output(prepared, &["config", "--local", key, &identity], None)?;
+        }
+        git_output(
+            prepared,
+            &[
+                "commit",
+                "-qm",
+                "Keep edited rows available for deletion review",
+            ],
+            None,
+        )?;
     }
     persist_imported_editor_conflict_entries(prepared, pending, Some(head))
 }
 
 fn recovered_row_path(repo: &Path, prepared: &Path, relative: &Path) -> Option<String> {
-    if prepared.join(relative).is_file() {
+    if prepared.join(relative).is_file()
+        || prepared
+            .join(relative.parent()?.parent()?)
+            .join("chapter.json")
+            .is_file()
+    {
         return relative.to_str().map(str::to_owned);
     }
     let rows = relative.parent()?;

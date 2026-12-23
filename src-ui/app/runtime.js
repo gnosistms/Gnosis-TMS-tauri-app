@@ -257,6 +257,28 @@ export function resolveCommandFailureReport(command, error) {
     };
   }
   const rawMessage = String(error?.message ?? error ?? "").trim();
+  // Native details may include a project path, custom metadata or row text.
+  // Send only bounded diagnostic categories, even for future native versions.
+  const conflict = rawMessage.match(/\[project-conflict:([^:\]]+)(?::([^\]]+))?\]/);
+  if (conflict) {
+    const category = [
+      "row_metadata", "row_identity", "row_stages", "uploaded_image", "unsupported_file",
+      "chapter_metadata", "project_metadata", "journal_read", "journal_parse", "journal_write", "journal_encode",
+    ].includes(conflict[1]) ? conflict[1] : "other";
+    const field = category === "row_metadata" && [
+      "fields", "origin", "structure", "status", "format_metadata", "format_state",
+      "lifecycle", "guidance", "variants", "placeholders", "text_style",
+    ].includes(conflict[2]) ? conflict[2] : "other";
+    return {
+      error: `Project conflict (${category}, ${field})`,
+      options: {
+        tags: { conflict_category: category, conflict_field: field },
+        fingerprint: ["project-conflict", category, field],
+      },
+    };
+  }
+  if (rawMessage === "Resolve the pending conflict before editing this row."
+    || rawMessage === "This conflict changed. Reopen the chapter to review the latest versions.") return null;
   const normalizedMessage = rawMessage.toLowerCase();
   if (normalizedMessage.startsWith("auth_required:") || normalizedMessage.startsWith("auth_session_changed:")) {
     return null;
