@@ -178,6 +178,14 @@
 .studio-progress .button__spinner { display: inline-block; flex: 0 0 16px; border-color: currentColor; border-top-color: transparent; }
 .studio-modal { max-width: 900px; max-height: 90vh; overflow: auto; }
 .studio-history { max-width: 850px; margin: 0 auto; }
+
+/* Keep the outline and footer outside the layer. The whole step painted
+   more reliably than the details element alone when reviewing passages. */
+.studio-step:has(> [data-studio-disclosure="sample-passages"][open]),
+.studio-history:has(> .studio-entry:nth-of-type(5)) {
+  will-change: transform;
+}
+
 .studio-entry h3 { margin-top: 0; }
 .studio-entry summary, .studio-step summary { cursor: pointer; }
 .studio-main textarea { min-height: 90px; }

@@ -11,6 +11,11 @@
   color: var(--text);
 }
 
+/* Keep multi-entry reports on one layer during native scrolling. */
+.rr:has(> .rr-entry + .rr-entry) {
+  will-change: transform;
+}
+
 .rr-muted {
   margin: 0;
   color: var(--muted);

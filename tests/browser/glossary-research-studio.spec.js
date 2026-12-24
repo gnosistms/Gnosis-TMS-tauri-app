@@ -247,6 +247,9 @@ test("research content preserves its position during progress renders and keeps 
     s.passages = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, text: `Sample paragraph ${i}`, references: [] }));
     document.querySelector('#app').innerHTML = renderGlossaryResearchStudio(state);
   });
+  const sample = page.locator('[data-studio-disclosure="sample-passages"]');
+  await sample.locator("summary").click();
+  await expect(page.locator(".studio-step")).toHaveCSS("will-change", "transform");
   for (const width of [1280, 700]) {
     await page.setViewportSize({ width, height: 700 });
     const positions = await page.evaluate(async () => {
@@ -265,7 +268,8 @@ test("research content preserves its position during progress renders and keeps 
       restoreStudioDisclosures(root, snapshot);
       return { before, after: { content: root.querySelector('.studio-content').scrollTop, outline: root.querySelector('.studio-outline').scrollTop, outlineLeft: root.querySelector('.studio-outline').scrollLeft } };
     });
-    expect(positions.before.content).toBeGreaterThan(0);
+    expect(positions.before.content).toBe(400);
+    await expect(sample).toHaveJSProperty("open", true);
     expect(positions.after).toEqual(positions.before);
     const footer = await page.locator('.studio-footer').boundingBox();
     expect(footer.y + footer.height).toBeLessThanOrEqual(700);

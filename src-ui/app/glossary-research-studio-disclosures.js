@@ -69,7 +69,10 @@ export function restoreStudioDisclosures(root, snapshot) {
   if (review && content && !snapshot.formsReview) {
     // Reveal the newly completed review once, within the research scroll region.
     // Later edits and progress renders retain the user's own reading position.
-    content.scrollTop += review.getBoundingClientRect().top - content.getBoundingClientRect().top
+    // WebKit can truncate a fractional scrollTop. Round the destination
+    // so the review starts at the nearest pixel to the content padding.
+    const offset = review.getBoundingClientRect().top - content.getBoundingClientRect().top
       - (Number.parseFloat(getComputedStyle(content).paddingTop) || 0);
+    content.scrollTop = Math.round(content.scrollTop + offset);
   }
 }

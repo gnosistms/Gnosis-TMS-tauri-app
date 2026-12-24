@@ -158,6 +158,13 @@
   gap: 16px;
 }
 
+/* Teams, Members, Glossaries and QA keep every card mounted. Give WebKit
+   one layer for the list once there's about a screenful of cards. Target
+   the direct parent so the surrounding page and notices stay separate. */
+.stack:has(> .card--list-row:nth-child(5)) {
+  will-change: transform;
+}
+
 .stack--deleted-projects {
   margin-top: 4px;
 }
@@ -888,6 +895,12 @@
 
 .table-card--glossary-editor .term-grid__body {
   background: var(--panel-surface);
+}
+
+/* Both term editors share this body. Keep the header and rounded table
+   frame outside the layer, and skip short filtered results. */
+.term-grid__body:has(> .term-grid--row:nth-child(12)) {
+  will-change: transform;
 }
 
 .glossary-list,
