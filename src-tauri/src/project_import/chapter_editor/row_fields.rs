@@ -176,28 +176,9 @@ fn merge_editor_image_maps(
 }
 
 fn normalize_editor_footnote_merge_value(value: &str) -> String {
-    let normalized = normalize_editor_footnote_value(value);
-    if normalized.is_empty() {
-        return normalized;
-    }
-
-    let entries = parse_labeled_footnote_text_for_merge(&normalized);
-    if entries.len() <= 1 {
-        return normalized;
-    }
-
-    entries
-        .into_iter()
-        .map(|entry| {
-            let label = format!("[{}]", entry.marker);
-            if entry.text.is_empty() {
-                label
-            } else {
-                format!("{label} {}", entry.text)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    // Match the editor's compact marker-1 format for comparison only.
+    // The merge still returns the original spelling of the chosen value.
+    serialize_editor_footnote_entries(&parse_editor_footnote_entries(value.trim()))
 }
 
 pub(super) struct ParsedFootnoteEntry {
@@ -1098,6 +1079,45 @@ mod tests {
         );
 
         assert_eq!(merged, Some(map(&[("vi", "")])));
+    }
+
+    #[test]
+    fn merge_editor_footnote_maps_accepts_single_labeled_note_edits_and_deletions() {
+        let compact = map(&[("es", "Una nota")]);
+        let labeled = map(&[("es", "[1] Una nota")]);
+        for (base, stored) in [(&compact, &labeled), (&labeled, &compact)] {
+            for text in ["", "Corregida"] {
+                let draft = map(&[("es", text)]);
+                assert_eq!(
+                    merge_editor_footnote_maps(base, &draft, stored),
+                    Some(draft)
+                );
+            }
+        }
+        // Comparing equivalent notes should not rewrite the stored spelling.
+        assert_eq!(
+            merge_editor_footnote_maps(&compact, &compact, &labeled),
+            Some(labeled)
+        );
+        assert_eq!(
+            normalize_editor_footnote_merge_value("  Una nota\n"),
+            "Una nota"
+        );
+    }
+
+    #[test]
+    fn merge_editor_footnote_maps_preserves_empty_notes_markers_and_real_conflicts() {
+        let edited = map(&[("es", "Corregida")]);
+        for (base, stored) in [
+            ("", "[1]"),
+            ("Una nota", "[2] Una nota"),
+            ("Una nota", "[1] Cambio remoto"),
+        ] {
+            assert_eq!(
+                merge_editor_footnote_maps(&map(&[("es", base)]), &edited, &map(&[("es", stored)])),
+                None
+            );
+        }
     }
 
     #[test]
