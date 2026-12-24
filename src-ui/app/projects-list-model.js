@@ -1,7 +1,7 @@
 // Flat item model for the projects page list.
 //
-// The projects screen renders one visual "card" per project, but the DOM is a
-// flat sequence of sibling row items so the list can be virtualized: a project
+// The projects screen renders one visual "card" per project. The flat model
+// keeps individual rows addressable even when mounted together. A project
 // contributes a header item plus, while expanded, one item per file row and
 // per deleted-files-section row. Card chrome (borders, radius, shadow) is
 // composed from per-item segment classes at render time.
@@ -174,6 +174,37 @@ export function buildProjectsListItems(source, options = {}) {
   }
 
   return items;
+}
+
+// Keep a header and up to 24 files together. Larger projects would stall
+// scrolling if we had to create hundreds of controls at a project boundary.
+// For those, advance by roughly one screen of rows until the remainder fits.
+const MAX_PROJECT_GROUP_ITEMS = 25;
+const LARGE_PROJECT_CHUNK_ITEMS = 16;
+
+// Map each row to its stable, half-open DOM group. Adjacent small projects
+// can share a group. Header-only lists already scroll well on a single layer.
+export function buildProjectsRenderGroups(items) {
+  if (items.every((item) => item.isCardStart)) {
+    return null;
+  }
+
+  const groups = new Array(items.length);
+  let start = 0;
+  let index = 0;
+  while (start < items.length) {
+    let end = Math.min(start + MAX_PROJECT_GROUP_ITEMS, items.length);
+    while (end > start && !items[end - 1].isCardEnd) {
+      end -= 1;
+    }
+    if (end === start) {
+      end = start + LARGE_PROJECT_CHUNK_ITEMS;
+    }
+    groups.fill({ index, start, end }, start, end);
+    start = end;
+    index += 1;
+  }
+  return groups;
 }
 
 // Estimated heights feed the virtualizer before an item has been measured.

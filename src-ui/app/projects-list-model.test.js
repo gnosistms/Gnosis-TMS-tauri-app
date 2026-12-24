@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 const {
   buildProjectsListItems,
+  buildProjectsRenderGroups,
   calculateProjectsVirtualWindow,
   estimateProjectsListItemHeight,
   parseProjectsListItemProjectId,
@@ -35,6 +36,49 @@ test("collapsed projects contribute a single header item that is both card edges
   assert.equal(items[0].key, "p:p1");
   assert.equal(items[0].isCardStart, true);
   assert.equal(items[0].isCardEnd, true);
+  assert.equal(buildProjectsRenderGroups(items), null);
+});
+
+test("render groups pack small projects and keep ordinary expanded projects intact", () => {
+  const items = buildProjectsListItems({
+    projects: [
+      project("closed"),
+      project("empty"),
+      project("files", { files: Array.from({ length: 24 }, (_, i) => String(i)) }),
+      project("deleted", { deletedFiles: ["a", "b"] }),
+    ],
+    expandedProjects: new Set(["empty", "files", "deleted"]),
+    expandedDeletedFiles: new Set(["deleted"]),
+  });
+  const groups = buildProjectsRenderGroups(items);
+  assert.deepEqual([...new Set(groups)], [
+    { index: 0, start: 0, end: 3 },
+    { index: 1, start: 3, end: 28 },
+    { index: 2, start: 28, end: items.length },
+  ]);
+  for (const [index, group] of groups.entries()) {
+    assert.ok(index >= group.start && index < group.end);
+  }
+});
+
+test("render groups split a large project without splitting the following project", () => {
+  const items = buildProjectsListItems({
+    projects: [
+      project("large", { files: Array.from({ length: 300 }, (_, i) => String(i)) }),
+      project("small", { files: ["a", "b"] }),
+    ],
+    expandedProjects: new Set(["large", "small"]),
+  });
+  const groups = buildProjectsRenderGroups(items);
+  let start = 0;
+  for (const [index, group] of [...new Set(groups)].entries()) {
+    assert.equal(group.index, index);
+    assert.equal(group.start, start);
+    assert.ok(group.end > start && group.end - start <= 25);
+    start = group.end;
+  }
+  assert.equal(start, items.length);
+  assert.equal(groups.at(-1), groups.at(-3));
 });
 
 test("expanded projects flatten into header, sorted file rows, and deleted section", () => {

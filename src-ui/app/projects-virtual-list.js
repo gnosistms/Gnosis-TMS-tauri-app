@@ -10,9 +10,9 @@
 //
 // Scroll performance: projects rows are short (~45px), so the visible range
 // advances every few dozen scrolled pixels. Rebuilding the whole window per
-// range change (the editor's approach, fine for its huge rows) makes momentum
-// scrolling jerky here. Patch the edges of the virtual window incrementally
-// and measure just the insertions. For shorter lists keep all rows mounted
+// range change makes momentum scrolling jerky here. Patch the edges by whole
+// projects or bounded groups of files, keeping per-row geometry for anchors.
+// Measure just the insertions. For shorter lists keep all rows mounted
 // and track the anchor from positions measured when layout changes.
 //
 // The scroll container (.page-body) also holds content above and below the
@@ -21,6 +21,7 @@
 
 import {
   Virtualizer,
+  defaultRangeExtractor,
   elementScroll,
   observeElementOffset,
   observeElementRect,
@@ -28,6 +29,7 @@ import {
 import {
   PROJECTS_VIRTUALIZATION_INITIAL_VIEWPORT_PX,
   PROJECTS_VIRTUALIZATION_MIN_ITEMS,
+  buildProjectsRenderGroups,
   calculateProjectsVirtualWindow,
   estimateProjectsListItemHeight,
   parseProjectsListItemProjectId,
@@ -44,14 +46,10 @@ import {
   scheduleProjectsScrollSave,
 } from "./projects-scroll-store.js";
 
-// Items rendered beyond the viewport, kept deliberately minimal. WKWebView
-// does not pre-rasterize offscreen rows: anything inserted ahead of the
-// viewport just paints late as one large block when it scrolls into view
-// (tested — a 24-item runway made hard-flick flicker chunkier, not smoother,
-// matching the editor's tuning experience). Rendering just-in-time keeps
-// per-frame patches at one or two rows and confines paint latency to a
-// single row at the leading edge.
-const PROJECTS_VIRTUALIZER_OVERSCAN_ITEMS = 2;
+// Allow about 600px for preparing the next group of short file rows.
+// Headers are taller and share one layer, so keep their smaller buffer.
+const PROJECTS_VIRTUALIZER_OVERSCAN_ITEMS = 6;
+const PROJECTS_FILE_OVERSCAN_ITEMS = 12;
 
 let activeController = null;
 
@@ -261,7 +259,7 @@ function createPlainProjectsScrollTracker(scrollContainer, itemsContainer, teamI
  * Mount the controller for the current render. `hooks` injects the screen
  * layer (no app → screens imports):
  *   buildListState(appState) -> { items, context }
- *   renderItemsRange(items, context, startIndex, endIndex) -> html string
+ *   renderItemsRange(items, context, startIndex, endIndex, groups) -> html string
  */
 export function initializeProjectsVirtualization(root, appState, hooks) {
   activeController?.destroy?.();
@@ -298,6 +296,7 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
 
   const heightCache = getProjectsItemHeightCache(teamId);
   const itemIndexByKey = new Map(items.map((item, index) => [item.key, index]));
+  const groups = buildProjectsRenderGroups(items);
   const scrollMargin = measureListScrollMargin(scrollContainer, list);
 
   // Contiguous index range currently in the DOM ([start, end)); -1 marks
@@ -324,7 +323,19 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
         : 40;
     },
     getItemKey: (index) => items[index]?.key ?? index,
-    overscan: PROJECTS_VIRTUALIZER_OVERSCAN_ITEMS,
+    overscan: groups ? PROJECTS_FILE_OVERSCAN_ITEMS : PROJECTS_VIRTUALIZER_OVERSCAN_ITEMS,
+    rangeExtractor: (range) => {
+      if (!groups) {
+        return defaultRangeExtractor(range);
+      }
+      // Snap both edges outwards after overscan. TanStack uses an inclusive
+      // end index, while the DOM patch and group bounds are half-open.
+      const first = groups[Math.max(0, range.startIndex - range.overscan)];
+      const last = groups[Math.min(range.count - 1, range.endIndex + range.overscan)];
+      return defaultRangeExtractor({
+        ...range, startIndex: first.start, endIndex: last.end - 1, overscan: 0,
+      });
+    },
     scrollMargin,
     initialRect: {
       width: scrollContainer.clientWidth || 0,
@@ -368,6 +379,16 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
     };
   };
 
+  // The DOM contains one child per group, or one per row for headers only.
+  const childIndex = (index) => groups ? groups[index].index : index;
+  const renderedItemAt = (index) => {
+    if (index < renderedStart || index >= renderedEnd) {
+      return null;
+    }
+    const child = itemsContainer.children[childIndex(index) - childIndex(renderedStart)];
+    return groups ? child?.children[index - groups[index].start] : child;
+  };
+
   /**
    * Bring the DOM to exactly [targetStart, targetEnd): trim departed edge
    * items, insert arriving ones, full rebuild only when the ranges are
@@ -387,13 +408,13 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
       || targetStart >= renderedEnd
       || targetEnd <= renderedStart;
     if (disjoint) {
-      itemsContainer.innerHTML = hooks.renderItemsRange(items, context, targetStart, targetEnd);
+      itemsContainer.innerHTML = hooks.renderItemsRange(items, context, targetStart, targetEnd, groups);
       collectKeys(targetStart, targetEnd);
     } else {
-      for (let count = targetStart - renderedStart; count > 0; count -= 1) {
+      for (let count = childIndex(targetStart) - childIndex(renderedStart); count > 0; count -= 1) {
         itemsContainer.firstElementChild?.remove();
       }
-      for (let count = renderedEnd - targetEnd; count > 0; count -= 1) {
+      for (let count = childIndex(renderedEnd - 1) - childIndex(targetEnd - 1); count > 0; count -= 1) {
         itemsContainer.lastElementChild?.remove();
       }
       // Drop whitespace text nodes stranded at the edges by the removals so
@@ -407,14 +428,14 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
       if (targetStart < renderedStart) {
         itemsContainer.insertAdjacentHTML(
           "afterbegin",
-          hooks.renderItemsRange(items, context, targetStart, renderedStart),
+          hooks.renderItemsRange(items, context, targetStart, renderedStart, groups),
         );
         collectKeys(targetStart, renderedStart);
       }
       if (targetEnd > renderedEnd) {
         itemsContainer.insertAdjacentHTML(
           "beforeend",
-          hooks.renderItemsRange(items, context, renderedEnd, targetEnd),
+          hooks.renderItemsRange(items, context, renderedEnd, targetEnd, groups),
         );
         collectKeys(renderedEnd, targetEnd);
       }
@@ -433,9 +454,7 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
         continue;
       }
 
-      const itemElement = itemsContainer.querySelector(
-        `[data-projects-item-key="${CSS.escape(itemKey)}"]`,
-      );
+      const itemElement = renderedItemAt(itemIndex);
       if (!isHtmlElement(itemElement)) {
         continue;
       }
@@ -539,7 +558,7 @@ export function initializeProjectsVirtualization(root, appState, hooks) {
     }
 
     // Rendered range is contiguous, so the element is addressable by index.
-    let element = itemsContainer.children[hit.index - renderedStart] ?? null;
+    let element = renderedItemAt(hit.index);
     if (!isHtmlElement(element) || element.dataset.projectsItemKey !== item.key) {
       element = findRenderedItemElement(item.key);
     }

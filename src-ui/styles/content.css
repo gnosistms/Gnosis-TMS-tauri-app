@@ -556,6 +556,22 @@
   overflow-anchor: none;
 }
 
+/* Keep short headers on a shared layer. In expanded virtual lists, stable
+   groups let WebKit reuse the visible content as neighboring projects mount.
+   The tall spacers stay outside these layers. */
+.project-vlist__group,
+.project-vlist__items--collapsed {
+  will-change: transform;
+}
+
+/* Extend the layer's paint bounds by about six file rows above and below.
+   Without this, WKWebView can start painting a mounted group only as it
+   enters the viewport. Transparent shadows don't change the scroll extent
+   or intercept pointer events. See plans/expanded-projects-drawing.md. */
+.project-vlist__group {
+  box-shadow: 0 -300px transparent, 0 300px transparent;
+}
+
 .project-vlist__item--card-start {
   padding-top: 16px;
 }

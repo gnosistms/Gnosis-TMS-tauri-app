@@ -374,6 +374,25 @@ test.describe("projects page virtualization", () => {
     expect(state.bottomSpacer).toBe(0);
   });
 
+  test("a fully mounted list requests a shared compositing layer only when collapsed", async ({ page }) => {
+    await mountProjectsFixture(page, { projectCount: 33, filesPerProject: 20 });
+    const list = page.locator("[data-projects-virtual-items]");
+    await expect(list.locator("[data-projects-item-key]")).toHaveCount(33);
+    await expect(list).toHaveCSS("will-change", "transform");
+    await expect(list.locator(".project-vlist__item").first()).toHaveCSS("will-change", "auto");
+
+    await scrollProjectsPage(page, 1000);
+    const key = "p:fixture-project-016";
+    const header = page.locator('[data-action="toggle-project:fixture-project-016"]');
+    const offset = await offsetOfItem(page, key);
+    await header.click();
+    await expect(list).toHaveCSS("will-change", "auto");
+    await expect(header).toHaveAttribute("aria-expanded", "true");
+    await header.click();
+    await expect(list).toHaveCSS("will-change", "transform");
+    expect(Math.abs(await offsetOfItem(page, key) - offset)).toBeLessThanOrEqual(2);
+  });
+
   test("a medium list scrolls without replacing or remeasuring rows", async ({ page }) => {
     await mountProjectsFixture(page, {
       projectCount: 33, filesPerProject: 48, expandedProjectIds: ["fixture-project-001"],
@@ -471,12 +490,53 @@ test.describe("projects page virtualization", () => {
   test("large lists render a bounded window with spacers", async ({ page }) => {
     await mountProjectsFixture(page, LARGE_FIXTURE);
 
+    await expect(page.locator("[data-projects-virtual-items]")).toHaveCSS("will-change", "auto");
+    await expect(page.locator(".project-vlist__group").first()).toHaveCSS("will-change", "transform");
+    await expect(page.locator('[data-projects-virtual-spacer="bottom"]')).toHaveCSS("will-change", "auto");
     const initial = await readScrollState(page);
     // 120 projects x (1 header + 15 files) = 1920 items; only a window mounts.
     expect(initial.renderedItems).toBeLessThan(120);
     expect(initial.topSpacer).toBe(0);
     expect(initial.bottomSpacer).toBeGreaterThan(10_000);
     expect(initial.firstKey).toBe("p:fixture-project-001");
+  });
+
+  test("scrolling mounts complete projects and retains overlapping file controls", async ({ page }) => {
+    await mountProjectsFixture(page, { projectCount: 8, filesPerProject: 16, expandAll: true });
+    const second = page.locator('[data-projects-item-project="fixture-project-002"]');
+    await expect(second).toHaveCount(17);
+    const control = await second.locator("select").first().elementHandle();
+    const before = await renderedItemKeys(page);
+    await scrollProjectsPage(page, 1100);
+    const after = await renderedItemKeys(page);
+    expect(after.at(-1)).not.toBe(before.at(-1));
+    expect(await control.evaluate((element) => element.isConnected)).toBe(true);
+    const mounted = await page.locator(".project-vlist__group").evaluateAll((groups) =>
+      groups.map((group) => ({
+        projects: new Set([...group.children].map((row) => row.dataset.projectsItemProject)).size,
+        rows: group.childElementCount,
+      })));
+    expect(mounted.length).toBeGreaterThan(1);
+    for (const group of mounted) {
+      expect(group).toEqual({ projects: 1, rows: 17 });
+    }
+  });
+
+  test("a single large project scrolls in bounded groups and restores a file anchor", async ({ page }) => {
+    const fixture = { projectCount: 1, filesPerProject: 300, expandAll: true };
+    await mountProjectsFixture(page, fixture);
+    await scrollProjectsPage(page, 7000);
+    const middle = await readScrollState(page);
+    expect(middle.renderedItems).toBeLessThan(120);
+    expect(middle.topSpacer).toBeGreaterThan(0);
+    expect(middle.bottomSpacer).toBeGreaterThan(0);
+    const anchor = await topVisibleAnchor(page);
+    expect(anchor.key).toMatch(/^f:fixture-project-001:/);
+    await page.evaluate(async (options) => {
+      window.__gnosisDebug.showStartAuthMessage("leaving projects");
+      await window.__gnosisDebug.mountProjectsFixture(options);
+    }, fixture);
+    await expect.poll(() => topVisibleAnchor(page)).toEqual(anchor);
   });
 
   test("scrolling moves the window and keeps DOM bounded", async ({ page }) => {
@@ -900,6 +960,7 @@ test.describe("projects page virtualization", () => {
     // All collapsed: 120 header items, virtualized.
     const collapsed = await readScrollState(page);
     expect(collapsed.renderedItems).toBeLessThan(120);
+    await expect(page.locator("[data-projects-virtual-items]")).toHaveCSS("will-change", "transform");
 
     await page.locator('[data-action="toggle-project:fixture-project-001"]').click();
     await page.waitForTimeout(120);

@@ -9,8 +9,8 @@ import {
   renderProjectCardHeader,
 } from "./project-list-render.js";
 
-// Renders the flat item model from projects-list-model.js. Each item is a
-// sibling row; card chrome (borders, radius, shadow, inter-card gap) comes
+// Renders the flat item model from projects-list-model.js. Each row's
+// card chrome (borders, radius, shadow, inter-card gap) comes
 // from segment classes so any contiguous run of a project's items composes
 // into the same visuals as the old single-article card.
 
@@ -107,18 +107,27 @@ export function renderProjectsListItem(item, context, { isFirstItem = false } = 
   `;
 }
 
-export function renderProjectsListItemsRange(items, context, startIndex, endIndex) {
+export function renderProjectsListItemsRange(items, context, startIndex, endIndex, groups = null) {
   const safeStart = Math.max(0, startIndex);
   const safeEnd = Math.min(Array.isArray(items) ? items.length : 0, endIndex);
   let markup = "";
   for (let index = safeStart; index < safeEnd; index += 1) {
+    const group = groups?.[index];
+    if (group?.start === index) {
+      markup += '<div class="project-vlist__group">';
+    }
     markup += renderProjectsListItem(items[index], context, { isFirstItem: index === 0 });
+    if (group?.end === index + 1) {
+      markup += "</div>";
+    }
   }
   return markup;
 }
 
 export function renderProjectsVirtualList(items, context, windowState = null) {
   const itemCount = Array.isArray(items) ? items.length : 0;
+  const collapsed = itemCount > 0 && items.every((item) => item.type === "project-header");
+  const itemsClass = collapsed ? " project-vlist__items--collapsed" : "";
   const startIndex = windowState ? windowState.startIndex : 0;
   const endIndex = windowState ? windowState.endIndex : itemCount;
   const topSpacerHeight = windowState ? windowState.topSpacerHeight : 0;
@@ -131,7 +140,7 @@ export function renderProjectsVirtualList(items, context, windowState = null) {
         data-projects-virtual-spacer="top"
         style="height: ${topSpacerHeight}px;"
       ></div>
-      <div class="project-vlist__items" data-projects-virtual-items>
+      <div class="project-vlist__items${itemsClass}" data-projects-virtual-items>
         ${renderProjectsListItemsRange(items, context, startIndex, endIndex)}
       </div>
       <div
