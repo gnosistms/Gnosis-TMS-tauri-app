@@ -126,6 +126,8 @@ const {
 const {
   restoreEditorFieldHistory,
 } = await import("./editor-history-flow.js");
+const { applyEditorRowFieldValue } = await import("./editor-persistence-state.js");
+const { reconcileDirtyTrackedEditorRows } = await import("./editor-dirty-row-state.js");
 const { handleEditorImageCaptionEnrichedEvent } = await import("./editor-image-flow.js");
 const {
   replaceSelectedEditorRows,
@@ -1753,6 +1755,51 @@ test("replace selected fails before Tauri when a selected row is edited while qu
   assert.match(state.editorChapter.replace.error, /selected rows/);
 });
 
+test("restoring Vietnamese history preserves the Spanish footnote through a later edit and deletion", async () => {
+  installEditorFixture();
+  const sourceNote = "Nota de la edición";
+  const restored = { commitSha: "earlier", plainText: "Bản dịch[2][7]", footnote: "[2] Ghi chú\n\n[7] Khác" };
+  const chapter = state.editorChapter;
+  chapter.languages.push({ code: "vi", name: "Vietnamese" });
+  chapter.activeRowId = "row-1";
+  chapter.activeLanguageCode = "vi";
+  chapter.history = { ...chapter.history, rowId: "row-1", languageCode: "vi", entries: [restored] };
+  chapter.rows = normalizeEditorRows([{
+    rowId: "row-1", fields: { es: "Texto[1]", vi: "Nuevo" }, footnotes: { es: sourceNote, vi: "" },
+  }]);
+  const operations = { updateEditorChapterRow, applyEditorSelectionsToProjectState, reconcileDirtyTrackedEditorRows() {} };
+  invokeHandler = async (command, { input }) => {
+    if (command === "restore_gtms_editor_field_from_history") return restored;
+    if (command === "load_gtms_editor_field_history") return { entries: [] };
+    if (command === "update_gtms_editor_row_fields") {
+      return { status: "saved", row: { rowId: input.rowId, fields: input.fields, footnotes: input.footnotes } };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  };
+  await restoreEditorFieldHistory(() => {}, restored.commitSha, operations);
+  await waitForRepoWriteQueueIdle("7:project-1:fixture-project");
+  const row = state.editorChapter.rows[0];
+  assert.deepEqual(row.footnotes, {
+    es: [{ marker: 1, text: sourceNote }],
+    vi: [{ marker: 2, text: "Ghi chú" }, { marker: 7, text: "Khác" }],
+  });
+  assert.deepEqual(row.persistedFootnotes, row.footnotes);
+  assert.notEqual(row.footnotes.vi[0], row.persistedFootnotes.vi[0]);
+
+  const editAndSave = async (patch) => {
+    updateEditorChapterRow("row-1", (current) => ({ ...current, ...patch, saveStatus: "dirty" }));
+    state.editorChapter.dirtyRowIds = new Set(["row-1"]);
+    await flushDirtyEditorRows(() => {}, operations);
+  };
+  await editAndSave({ fields: { ...row.fields, vi: "Đã sửa[2][7]" } });
+  const edited = state.editorChapter.rows[0];
+  await editAndSave({ fields: { ...edited.fields, es: "Texto" }, footnotes: { ...edited.footnotes, es: [] } });
+  const saves = invokeLog.filter(({ command }) => command === "update_gtms_editor_row_fields");
+  assert.deepEqual(saves.map(({ payload: { input } }) => [input.baseFootnotes.es, input.footnotes.es]),
+    [[sourceNote, sourceNote], [sourceNote, ""]]);
+  assert.equal(saves[1].payload.input.footnotes.vi, restored.footnote);
+});
+
 test("restore history coalesces queued repeated restores to the latest commit", async () => {
   installEditorFixture();
   state.editorChapter = {
@@ -1905,6 +1952,118 @@ test("restore history rolls back the optimistic row when the queued restore fail
   assert.equal(state.editorChapter.rows[0].fields.es, "hola");
   assert.equal(state.editorChapter.rows[0].saveStatus, "idle");
   assert.equal(state.editorChapter.history.restoringCommitSha, null);
+});
+
+async function restoreVietnameseWhileEditing({ editLanguage, fail = false, switchLanguage = false, queueSave = false }) {
+  installEditorFixture();
+  const entry = { commitSha: "prior", plainText: "Bản dịch[1]", footnote: "[1] Ghi chú" };
+  const chapter = state.editorChapter;
+  chapter.languages.push({ code: "vi", name: "Vietnamese" });
+  chapter.activeRowId = "row-1";
+  chapter.activeLanguageCode = "vi";
+  chapter.rows = normalizeEditorRows([{
+    rowId: "row-1", fields: { es: "Texto[1]", vi: "Bản dịch" }, footnotes: { es: "Guardada", vi: "" },
+  }]);
+  chapter.history = { ...chapter.history, rowId: "row-1", languageCode: "vi", entries: [entry] };
+  const operations = { updateEditorChapterRow, applyEditorSelectionsToProjectState, reconcileDirtyTrackedEditorRows };
+  invokeHandler = async (command, { input }) => {
+    if (command === "load_gtms_editor_field_history") return { entries: [] };
+    if (command === "update_gtms_editor_row_fields") {
+      return { status: "saved", row: { rowId: input.rowId, fields: input.fields, footnotes: input.footnotes } };
+    }
+    assert.equal(command, "restore_gtms_editor_field_from_history");
+    if (switchLanguage) state.editorChapter.activeLanguageCode = "es";
+    if (editLanguage) {
+      updateEditorChapterRow("row-1", (row) =>
+        applyEditorRowFieldValue(row, editLanguage, "New draft", "footnote", { marker: 1 }));
+      reconcileDirtyTrackedEditorRows(["row-1"]);
+      if (queueSave) await flushDirtyEditorRows(() => {}, operations, { waitForDurable: false });
+    }
+    if (fail) throw new Error("restore failed");
+    return { ...entry, chapterBaseCommitSha: "restored-head" };
+  };
+  await restoreEditorFieldHistory(() => {}, entry.commitSha, operations);
+  await waitForRepoWriteQueueIdle("7:project-1:fixture-project");
+  return state.editorChapter.rows[0];
+}
+
+test("a failed restore rolls back Vietnamese but keeps a newer Spanish note dirty", async () => {
+  const row = await restoreVietnameseWhileEditing({ editLanguage: "es", fail: true, switchLanguage: true });
+  assert.deepEqual(row.footnotes.es, [{ marker: 1, text: "New draft" }]);
+  assert.deepEqual(row.persistedFootnotes.es, [{ marker: 1, text: "Guardada" }]);
+  assert.equal(row.fields.vi, "Bản dịch");
+  assert.deepEqual(row.footnotes.vi, []);
+  assert.equal(row.baseFields.vi, "Bản dịch");
+  assert.deepEqual(row.baseFootnotes.vi, []);
+  assert.equal(row.saveStatus, "dirty");
+  assert.ok(state.editorChapter.dirtyRowIds.has("row-1"));
+});
+
+test("a queued Spanish save never writes the rejected Vietnamese restore", async () => {
+  const row = await restoreVietnameseWhileEditing({
+    editLanguage: "es", fail: true, switchLanguage: true, queueSave: true,
+  });
+  const saves = invokeLog.filter(({ command }) => command === "update_gtms_editor_row_fields");
+  assert.equal(saves[0].payload.input.fields.vi, "Bản dịch");
+  assert.equal(saves[0].payload.input.footnotes.vi, "");
+  assert.equal(saves[0].payload.input.footnotes.es, "New draft");
+  assert.equal(saves.length, 1);
+  assert.equal(row.saveStatus, "idle");
+});
+
+test("a successful restore keeps a newer note dirty and saves it against the restored version", async () => {
+  const row = await restoreVietnameseWhileEditing({ editLanguage: "vi" });
+  assert.deepEqual(row.footnotes.vi, [{ marker: 1, text: "New draft" }]);
+  assert.deepEqual(row.persistedFootnotes.vi, [{ marker: 1, text: "Ghi chú" }]);
+  assert.deepEqual(row.baseFootnotes.vi, row.persistedFootnotes.vi);
+  assert.equal(row.baseFields.vi, "Bản dịch[1]");
+  assert.equal(row.saveStatus, "dirty");
+  assert.ok(state.editorChapter.dirtyRowIds.has("row-1"));
+
+  await flushDirtyEditorRows(() => {}, {
+    updateEditorChapterRow, applyEditorSelectionsToProjectState, reconcileDirtyTrackedEditorRows,
+  });
+  const saves = invokeLog.filter(({ command }) => command === "update_gtms_editor_row_fields");
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].payload.input.baseFootnotes.vi, "Ghi chú");
+  assert.equal(saves[0].payload.input.footnotes.vi, "New draft");
+  assert.equal(state.editorChapter.dirtyRowIds.size, 0);
+});
+
+test("switching languages during a restore settles the original row without changing focus", async () => {
+  const row = await restoreVietnameseWhileEditing({ switchLanguage: true });
+  assert.equal(state.editorChapter.activeLanguageCode, "es");
+  assert.equal(state.editorChapter.chapterBaseCommitSha, "restored-head");
+  assert.equal(row.saveStatus, "idle");
+  assert.equal(state.editorChapter.dirtyRowIds.size, 0);
+});
+
+test("a failed history restore keeps a newer note edit but rolls back its merge base", async () => {
+  installEditorFixture();
+  const chapter = state.editorChapter;
+  chapter.activeRowId = "row-1";
+  chapter.activeLanguageCode = "es";
+  chapter.rows = normalizeEditorRows([{ rowId: "row-1", fields: { es: "Texto[1]" }, footnotes: { es: "Guardada" } }]);
+  chapter.history = {
+    ...chapter.history, rowId: "row-1", languageCode: "es",
+    entries: [{ commitSha: "earlier", plainText: "Anterior[1]", footnote: "Anterior" }],
+  };
+  const draft = [{ marker: 1, text: "Nueva edición" }];
+  invokeHandler = async (command) => {
+    assert.equal(command, "restore_gtms_editor_field_from_history");
+    updateEditorChapterRow("row-1", (row) => ({ ...row, footnotes: { es: draft } }));
+    throw new Error("restore failed");
+  };
+  await restoreEditorFieldHistory(() => {}, "earlier", {
+    updateEditorChapterRow, applyEditorSelectionsToProjectState, reconcileDirtyTrackedEditorRows() {},
+  });
+  await waitForRepoWriteQueueIdle("7:project-1:fixture-project");
+  const row = state.editorChapter.rows[0];
+  assert.deepEqual(row.footnotes.es, draft);
+  assert.equal(row.baseFields.es, "Texto[1]");
+  assert.equal(row.persistedFields.es, "Texto[1]");
+  assert.deepEqual(row.persistedFootnotes.es, [{ marker: 1, text: "Guardada" }]);
+  assert.deepEqual(row.baseFootnotes.es, row.persistedFootnotes.es);
 });
 
 test("unreview all accepts a chapter containing a settled soft-deleted row", async () => {

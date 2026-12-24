@@ -13,10 +13,10 @@ import {
   cancelEditorReplaceUndoModalState,
   currentActiveEditorHistoryEntryByCommitSha,
   currentEditorHistoryRequestMatches,
-  editorRowMatchesHistoryPayload,
   historyEntryCanOpenReplaceUndo,
   openEditorReplaceUndoModalState,
   removeOptimisticEditorHistoryEntry,
+  settleEditorRowHistoryRestore,
 } from "./editor-history-state.js";
 import { buildEditorReplaceUndoNotice, normalizeEditorReplaceUndoModalState } from "./editor-replace.js";
 import { findChapterContextById, selectedProjectsTeam } from "./project-context.js";
@@ -30,6 +30,7 @@ import {
   hasEditorRow,
 } from "./editor-utils.js";
 import { ensureEditorRowReadyForWrite } from "./editor-row-sync-flow.js";
+import { renderEditorRowScoped } from "./editor-row-scoped-render.js";
 import { requestEditorOperation } from "./editor-operation-queue.js";
 import {
   assertQueuedEditorRowsReady,
@@ -107,11 +108,11 @@ function applyOptimisticHistoryRestore(value, operations) {
     applyEditorSelectionsToProjectState,
     render,
   } = operations;
+  captureHistoryRestoreBaseline(value);
   if (!value?.restoreEntry || typeof updateEditorChapterRow !== "function") {
     return;
   }
 
-  captureHistoryRestoreBaseline(value);
   updateEditorChapterRow(value.rowId, (currentRow) => ({
     ...applyEditorRowHistoryRestored(currentRow, value.languageCode, value.restoreEntry),
     saveStatus: "saving",
@@ -122,35 +123,19 @@ function applyOptimisticHistoryRestore(value, operations) {
   render?.();
 }
 
-function rollbackOptimisticHistoryRestore(value, message, operations) {
+function rollbackOptimisticHistoryRestore(value, operations) {
   const {
     updateEditorChapterRow,
     reconcileDirtyTrackedEditorRows,
     applyEditorSelectionsToProjectState,
   } = operations;
   const baseline = consumeHistoryRestoreBaseline(value);
-  if (!baseline || typeof updateEditorChapterRow !== "function") {
+  if (!baseline || !value.restoreEntry || state.editorChapter?.chapterId !== value.chapterId) {
     return;
   }
 
-  updateEditorChapterRow(value.rowId, (currentRow) => {
-    if (editorRowMatchesHistoryPayload(currentRow, value.languageCode, value.restoreEntry)) {
-      return baseline;
-    }
-
-    return {
-      ...currentRow,
-      persistedFields: baseline.persistedFields,
-      persistedFootnotes: baseline.persistedFootnotes,
-      persistedImageCaptions: baseline.persistedImageCaptions,
-      persistedAttributions: baseline.persistedAttributions,
-      persistedImages: baseline.persistedImages,
-      persistedFieldStates: baseline.persistedFieldStates,
-      persistedTextStyle: baseline.persistedTextStyle,
-      saveStatus: "error",
-      saveError: message || "The selected history entry could not be restored.",
-    };
-  });
+  updateEditorChapterRow(value.rowId, (row) =>
+    settleEditorRowHistoryRestore(row, value.languageCode, value.restoreEntry, baseline, null));
   reconcileDirtyTrackedEditorRows?.([value.rowId]);
   applyEditorSelectionsToProjectState?.(state.editorChapter);
 }
@@ -313,6 +298,9 @@ export async function restoreEditorFieldHistory(render, commitSha, operations = 
   }
 
   const row = await ensureEditorRowReadyForWrite(render, editorChapter.activeRowId);
+  if (state.editorChapter?.chapterId !== editorChapter.chapterId
+    || state.editorChapter.activeRowId !== editorChapter.activeRowId
+    || state.editorChapter.activeLanguageCode !== editorChapter.activeLanguageCode) return;
   if (!row || (row.saveStatus !== "idle" && row.saveStatus !== "saving")) {
     showNoticeBadge("Save the current row before restoring history.", render);
     return;
@@ -325,7 +313,7 @@ export async function restoreEditorFieldHistory(render, commitSha, operations = 
     return;
   }
 
-  state.editorChapter = applyEditorHistoryRestoreRequested(editorChapter, commitSha);
+  state.editorChapter = applyEditorHistoryRestoreRequested(state.editorChapter, commitSha);
   render?.();
 
   const operationValue = {
@@ -391,35 +379,37 @@ export async function restoreEditorFieldHistory(render, commitSha, operations = 
     },
     onSuccess: (payload, operation) => {
       const value = operation?.value ?? operationValue;
-      consumeHistoryRestoreBaseline(value);
-      if (
-        state.editorChapter?.chapterId === value.chapterId
-        && state.editorChapter.activeRowId === value.rowId
-        && state.editorChapter.activeLanguageCode === value.languageCode
-      ) {
-        updateEditorChapterRow(
-          value.rowId,
-          (currentRow) => applyEditorRowHistoryRestored(currentRow, value.languageCode, payload),
-        );
+      const baseline = consumeHistoryRestoreBaseline(value);
+      if (!baseline || state.editorChapter?.chapterId !== value.chapterId) return;
 
-        state.editorChapter = applyEditorHistoryRestoreSucceeded({
-          ...state.editorChapter,
-          wordCounts:
-            payload?.wordCounts && typeof payload.wordCounts === "object"
-              ? payload.wordCounts
-              : state.editorChapter.wordCounts,
-          chapterBaseCommitSha: nextChapterBaseCommitSha(payload, state.editorChapter),
-        });
-        reconcileDirtyTrackedEditorRows([value.rowId]);
-        applyEditorSelectionsToProjectState(state.editorChapter);
+      updateEditorChapterRow(value.rowId, (row) =>
+        settleEditorRowHistoryRestore(row, value.languageCode, value.restoreEntry, baseline, payload));
+      state.editorChapter = {
+        ...state.editorChapter,
+        wordCounts:
+          payload?.wordCounts && typeof payload.wordCounts === "object"
+            ? payload.wordCounts
+            : state.editorChapter.wordCounts,
+        chapterBaseCommitSha: nextChapterBaseCommitSha(payload, state.editorChapter),
+      };
+      const stillSelected = state.editorChapter.activeRowId === value.rowId
+        && state.editorChapter.activeLanguageCode === value.languageCode;
+      if (stillSelected) {
+        state.editorChapter = applyEditorHistoryRestoreSucceeded(state.editorChapter);
+      }
+      reconcileDirtyTrackedEditorRows([value.rowId]);
+      applyEditorSelectionsToProjectState(state.editorChapter);
+      if (stillSelected) {
         render?.();
         loadActiveEditorFieldHistory(render);
+      } else {
+        renderEditorRowScoped(render, value.rowId, "history-restored");
       }
     },
     onError: (error, operation) => {
       const value = operation?.value ?? operationValue;
       const message = error instanceof Error ? error.message : String(error);
-      rollbackOptimisticHistoryRestore(value, message, {
+      rollbackOptimisticHistoryRestore(value, {
         updateEditorChapterRow,
         reconcileDirtyTrackedEditorRows,
         applyEditorSelectionsToProjectState,
@@ -432,6 +422,8 @@ export async function restoreEditorFieldHistory(render, commitSha, operations = 
       ) {
         state.editorChapter = applyEditorHistoryRestoreFailed(state.editorChapter);
         render?.();
+      } else if (state.editorChapter?.chapterId === value.chapterId) {
+        renderEditorRowScoped(render, value.rowId, "history-rollback");
       }
       showNoticeBadge(message || "The selected history entry could not be restored.", render);
     },

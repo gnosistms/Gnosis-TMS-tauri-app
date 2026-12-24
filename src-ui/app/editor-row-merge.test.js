@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { mergeDirtyEditorRowWithRemote, mergeEditorRowVersions } from "./editor-row-merge.js";
+import { applyEditorRowHistoryRestored } from "./editor-history-state.js";
 
 function rowFixture(overrides = {}) {
   return {
@@ -58,6 +59,27 @@ test("mergeDirtyEditorRowWithRemote auto-merges disjoint language text changes",
     es: "hola remoto",
     en: "hello local",
   });
+});
+
+test("a background merge keeps the deletion of a restored note and its marker together", () => {
+  const restored = applyEditorRowHistoryRestored(rowFixture(), "en", {
+    plainText: "hello[1]", footnote: "[1] Note",
+  });
+  const result = mergeDirtyEditorRowWithRemote(
+    {
+      ...restored,
+      fields: { ...restored.fields, en: "hello" },
+      footnotes: { ...restored.footnotes, en: [] },
+    },
+    remoteRowFixture({
+      fields: { es: "hola remoto", en: "hello[1]" },
+      footnotes: { es: "", en: "Note" },
+    }),
+  );
+
+  assert.equal(result.status, "merged");
+  assert.deepEqual(result.mergedFields, { es: "hola remoto", en: "hello" });
+  assert.deepEqual(result.mergedFootnotes.en, []);
 });
 
 test("mergeDirtyEditorRowWithRemote promotes same-language text overlaps to conflict", () => {

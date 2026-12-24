@@ -1,5 +1,6 @@
 import { historyEntryCanUndoReplace, reconcileExpandedEditorHistoryGroupKeys } from "./editor-history.js";
-import { serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
+import { cloneRowFootnotes, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
+import { rowHasFieldChanges, rowHasPersistedChanges } from "./editor-row-persistence-model.js";
 import {
   cloneRowFields,
   cloneRowFieldStates,
@@ -413,11 +414,6 @@ export function applyEditorRowHistoryRestored(row, languageCode, payload) {
     return row;
   }
 
-  const nextValue = payload?.plainText ?? "";
-  const nextFootnote = payload?.footnote ?? "";
-  const nextImageCaption = payload?.imageCaption ?? "";
-  const nextAttribution = payload?.attribution ?? "";
-  const nextImage = normalizeEditorFieldImage(payload?.image);
   const nextTextStyle =
     typeof payload?.textStyle === "string" && payload.textStyle.trim()
       ? payload.textStyle
@@ -434,56 +430,99 @@ export function applyEditorRowHistoryRestored(row, languageCode, payload) {
     row = { ...row, fields, attributions, baseFields: cloneRowFields(fields), persistedFields: cloneRowFields(fields),
       baseAttributions: cloneRowFields(attributions), persistedAttributions: cloneRowFields(attributions) };
   }
-  const nextImages = cloneRowImages(row.images);
-  const nextPersistedImages = cloneRowImages(row.persistedImages);
-  if (nextImage) {
-    nextImages[languageCode] = nextImage;
-    nextPersistedImages[languageCode] = nextImage;
-  } else {
-    delete nextImages[languageCode];
-    delete nextPersistedImages[languageCode];
-  }
+
+  // Each snapshot needs its own copy. History carries labeled note text,
+  // while the editor and background merges use marker/text entries.
+  const restoreText = (values, text) => ({ ...cloneRowFields(values), [languageCode]: text ?? "" });
+  const restoreNotes = (notes) => cloneRowFootnotes({ ...notes, [languageCode]: payload?.footnote ?? "" });
+  const restoreImages = (images) => cloneRowImages({ ...images, [languageCode]: payload?.image });
 
   return {
     ...row,
     textStyle: nextTextStyle,
-    fields: {
-      ...cloneRowFields(row.fields),
-      [languageCode]: nextValue,
-    },
-    footnotes: {
-      ...cloneRowFields(row.footnotes),
-      [languageCode]: nextFootnote,
-    },
-    imageCaptions: {
-      ...cloneRowFields(row.imageCaptions),
-      [languageCode]: nextImageCaption,
-    },
-    attributions: {
-      ...cloneRowFields(row.attributions),
-      [languageCode]: nextAttribution,
-    },
-    images: nextImages,
-    persistedFields: {
-      ...cloneRowFields(row.persistedFields),
-      [languageCode]: nextValue,
-    },
-    persistedFootnotes: {
-      ...cloneRowFields(row.persistedFootnotes),
-      [languageCode]: nextFootnote,
-    },
-    persistedImageCaptions: {
-      ...cloneRowFields(row.persistedImageCaptions),
-      [languageCode]: nextImageCaption,
-    },
-    persistedAttributions: {
-      ...cloneRowFields(row.persistedAttributions),
-      [languageCode]: nextAttribution,
-    },
-    persistedImages: nextPersistedImages,
+    persistedTextStyle: nextTextStyle,
+    fields: restoreText(row.fields, payload?.plainText),
+    footnotes: restoreNotes(row.footnotes),
+    imageCaptions: restoreText(row.imageCaptions, payload?.imageCaption),
+    attributions: restoreText(row.attributions, payload?.attribution),
+    images: restoreImages(row.images),
+    baseFields: restoreText(row.baseFields ?? row.persistedFields, payload?.plainText),
+    baseFootnotes: restoreNotes(row.baseFootnotes ?? row.persistedFootnotes),
+    baseImageCaptions: restoreText(row.baseImageCaptions ?? row.persistedImageCaptions, payload?.imageCaption),
+    baseAttributions: restoreText(row.baseAttributions ?? row.persistedAttributions, payload?.attribution),
+    baseImages: restoreImages(row.baseImages ?? row.persistedImages),
+    persistedFields: restoreText(row.persistedFields, payload?.plainText),
+    persistedFootnotes: restoreNotes(row.persistedFootnotes),
+    persistedImageCaptions: restoreText(row.persistedImageCaptions, payload?.imageCaption),
+    persistedAttributions: restoreText(row.persistedAttributions, payload?.attribution),
+    persistedImages: restoreImages(row.persistedImages),
     saveStatus: "idle",
     saveError: "",
   };
+}
+
+// A restore owns one language. Its result can arrive after a new edit or a
+// change of selection, so never replace the whole row with an old snapshot.
+export function settleEditorRowHistoryRestore(row, languageCode, entry, baseline, payload) {
+  const saved = payload ? applyEditorRowHistoryRestored(baseline, languageCode, payload) : baseline;
+  // If the entry was absent from the sidebar, no preview was applied.
+  const preview = entry ?? {
+    plainText: baseline.fields[languageCode],
+    footnote: baseline.footnotes[languageCode],
+    imageCaption: baseline.imageCaptions[languageCode],
+    attribution: baseline.attributions[languageCode],
+    image: baseline.images[languageCode],
+    textStyle: baseline.textStyle,
+  };
+  const next = { ...row };
+  const copyColumn = (key, code) => {
+    next[key] = { ...next[key] };
+    if (Object.hasOwn(saved[key] ?? {}, code)) {
+      next[key][code] = saved[key][code];
+    } else {
+      delete next[key][code];
+    }
+  };
+
+  // Keep the draft's text and markers together. The next save must compare
+  // them against the actual result, even when that result is a rollback.
+  if (editorRowMatchesHistoryPayload(row, languageCode, preview)) {
+    for (const key of ["fields", "footnotes", "imageCaptions", "attributions", "images"]) {
+      copyColumn(key, languageCode);
+    }
+  }
+  for (const key of [
+    "baseFields", "baseFootnotes", "baseImageCaptions", "baseAttributions", "baseImages",
+    "persistedFields", "persistedFootnotes", "persistedImageCaptions", "persistedAttributions", "persistedImages",
+  ]) {
+    copyColumn(key, languageCode);
+  }
+  const previewStyle = preview.textStyle || baseline.textStyle;
+  if (row.textStyle === previewStyle) next.textStyle = saved.textStyle;
+  next.persistedTextStyle = saved.persistedTextStyle;
+
+  // Leaving quote style folds each language's attribution into its text.
+  if (baseline.textStyle === "quote" && (previewStyle !== "quote" || saved.textStyle !== "quote")) {
+    for (const code of Object.keys(baseline.fields)) {
+      if (code === languageCode) continue;
+      if (row.fields[code] === row.persistedFields[code] && row.attributions[code] === row.persistedAttributions[code]) {
+        copyColumn("fields", code);
+        copyColumn("attributions", code);
+      }
+      for (const key of ["baseFields", "persistedFields", "baseAttributions", "persistedAttributions"]) {
+        copyColumn(key, code);
+      }
+    }
+  }
+
+  if (row.freshness === "conflict" || row.saveStatus === "conflict") return next;
+  next.saveStatus = rowHasFieldChanges(next) ? "dirty" : "idle";
+  next.saveError = "";
+  const stale = row.freshness === "stale" || row.freshness === "staleDirty";
+  next.freshness = rowHasPersistedChanges(next)
+    ? (stale ? "staleDirty" : "dirty")
+    : (stale ? "stale" : "fresh");
+  return next;
 }
 
 function historyImageKey(image) {
@@ -502,7 +541,7 @@ export function editorRowMatchesHistoryPayload(row, languageCode, payload) {
 
   return (
     String(row.fields?.[languageCode] ?? "") === String(payload?.plainText ?? "")
-    && serializeEditorFootnotesForLegacy(row.footnotes?.[languageCode]) === String(payload?.footnote ?? "")
+    && serializeEditorFootnotesForLegacy(row.footnotes?.[languageCode]) === serializeEditorFootnotesForLegacy(payload?.footnote)
     && String(row.imageCaptions?.[languageCode] ?? "") === String(payload?.imageCaption ?? "")
     && String(row.attributions?.[languageCode] ?? "") === String(payload?.attribution ?? "")
     && historyImageKey(row.images?.[languageCode]) === historyImageKey(payload?.image)

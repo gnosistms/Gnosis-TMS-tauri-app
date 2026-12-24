@@ -6320,6 +6320,7 @@ test.describe("editor regressions", () => {
       '[data-editor-row-field][data-row-id="fixture-row-0001"][data-language-code="vi"][data-content-kind="footnote"]',
     );
     await expect(footnoteField).toBeVisible();
+    await expect(footnoteField).toBeFocused();
     await page.keyboard.type("Grouped footnote");
     await page.locator("[data-editor-search-input]").click();
 
@@ -7608,6 +7609,16 @@ test.describe("editor regressions", () => {
   test("history restore updates the active field through the backend flow", async ({ page }) => {
     await mountEditorFixture(page, { rowCount: 18 }, { mockTauri: true });
 
+    // Start with an existing Spanish note before the Vietnamese edit.
+    await page.evaluate(async () => {
+      const { state } = await import("/app/state.js");
+      const { normalizeEditorRow } = await import("/app/editor-state-flow.js");
+      const [row] = state.editorChapter.rows;
+      state.editorChapter.rows[0] = normalizeEditorRow({
+        ...row, fields: { ...row.fields, es: "Texto[1]" }, footnotes: { ...row.footnotes, es: "Nota de la edición" },
+      });
+    });
+
     const firstField = await activateMainEditorField(page, "fixture-row-0001", "vi");
     await firstField.evaluate((element) => {
       element.focus();
@@ -7627,6 +7638,8 @@ test.describe("editor regressions", () => {
     await expect(page.locator(".history-tabs__item--active")).toHaveText("History");
     await expect(activeField).toBeFocused();
 
+    const sourceNote = page.locator('[data-editor-footnote-display][data-row-id="fixture-row-0001"][data-language-code="es"]');
+    await expect(sourceNote).toContainText("Nota de la edición");
     const restoreButton = page.getByRole("button", { name: "Restore" }).first();
     await restoreButton.click();
 
@@ -7636,6 +7649,7 @@ test.describe("editor regressions", () => {
       const mockState = await readMockTauriState(page);
       return mockState?.histories?.["fixture-chapter::fixture-row-0001::vi"]?.[0]?.operationType ?? null;
     }).toBe("restore");
+    await expect(sourceNote).toContainText("Nota de la edición");
   });
 
   test("footnotes open from the action row, save through row persistence, and stay visible in history", async ({ page }) => {

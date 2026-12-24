@@ -322,20 +322,38 @@ function rebaseRowTextInputForRun(operationValue) {
     return input;
   }
 
-  input.baseFields = cloneRowFields(currentRow.persistedFields ?? currentRow.baseFields);
-  input.baseFootnotes = serializeFootnoteMapForLegacy(currentRow.persistedFootnotes ?? currentRow.baseFootnotes);
-  const persistedCaptions = cloneRowFields(currentRow.persistedImageCaptions ?? currentRow.baseImageCaptions);
-  for (const [code, caption] of Object.entries(persistedCaptions)) {
-    const queuedCaption = input.imageCaptions[code] ?? "";
-    // Carry a background import through a queued text save. A queued caption
-    // edit (including an intentional clear) still owns its submitted value.
-    if (queuedCaption === (input.baseImageCaptions[code] ?? "")
-      && queuedCaption !== (currentRow.imageCaptions?.[code] ?? "")) {
-      input.imageCaptions[code] = caption;
-    }
+  // A save queued behind History may include an optimistic restore in an
+  // untouched language. Carry its settled text and notes together, without
+  // overwriting an intentional edit (including a deletion) in this save.
+  const persistedFields = cloneRowFields(currentRow.persistedFields ?? currentRow.baseFields);
+  const persistedFootnotes = serializeFootnoteMapForLegacy(currentRow.persistedFootnotes ?? currentRow.baseFootnotes);
+  const carryForward = (queued, persisted, code) => {
+    if (Object.hasOwn(persisted, code)) queued[code] = persisted[code];
+    else delete queued[code];
+  };
+  for (const code of new Set([...Object.keys(input.fields), ...Object.keys(input.footnotes)])) {
+    if (input.fields[code] !== input.baseFields[code] || input.footnotes[code] !== input.baseFootnotes[code]) continue;
+    if (input.fields[code] === persistedFields[code] && input.footnotes[code] === persistedFootnotes[code]) continue;
+    if (input.fields[code] === currentRow.fields?.[code]
+      && (input.footnotes[code] ?? "") === serializeEditorFootnotesForLegacy(currentRow.footnotes?.[code])) continue;
+    carryForward(input.fields, persistedFields, code);
+    carryForward(input.footnotes, persistedFootnotes, code);
   }
-  input.baseImageCaptions = persistedCaptions;
-  input.baseAttributions = cloneRowFields(currentRow.persistedAttributions ?? currentRow.baseAttributions);
+  input.baseFields = persistedFields;
+  input.baseFootnotes = persistedFootnotes;
+  // Captions can also arrive from a background import while a save waits.
+  for (const [key, baseKey, persistedKey] of [
+    ["imageCaptions", "baseImageCaptions", "persistedImageCaptions"],
+    ["attributions", "baseAttributions", "persistedAttributions"],
+  ]) {
+    const persisted = cloneRowFields(currentRow[persistedKey] ?? currentRow[baseKey]);
+    for (const code of new Set([...Object.keys(input[key]), ...Object.keys(persisted)])) {
+      if (input[key][code] === input[baseKey][code] && input[key][code] !== currentRow[key]?.[code]) {
+        carryForward(input[key], persisted, code);
+      }
+    }
+    input[baseKey] = persisted;
+  }
   input.baseTimings = cloneRowTimings(currentRow.persistedTimings ?? currentRow.baseTimings);
   return input;
 }
@@ -2558,6 +2576,8 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
     rebaseBaseOnRun,
   };
 
+  // Compare subsequent edits with the values actually sent after rebasing.
+  let submittedInput = input;
   const applyRowTextSavePayload = (payload, operation, optionsForResult = {}) => {
     const value = operation?.value ?? operationValue;
     if (state.editorChapter?.chapterId !== value.chapterId) {
@@ -2668,10 +2688,10 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
     const updatedRow = updateEditorChapterRow(
       value.rowId,
       (currentRow) => applyEditorRowPersistSucceeded(currentRow, payload?.row, {
-        fields: value.fields,
-        footnotes: value.footnotes,
-        imageCaptions: value.imageCaptions,
-        attributions: value.attributions,
+        fields: submittedInput.fields,
+        footnotes: submittedInput.footnotes,
+        imageCaptions: submittedInput.imageCaptions,
+        attributions: submittedInput.attributions,
         images: value.images,
         timings: value.timings,
       }),
@@ -2761,9 +2781,10 @@ async function persistEditorRow(render, rowId, operations = {}, options = {}) {
           row: currentRow,
         };
       }
+      submittedInput = rebaseRowTextInputForRun(operation.value);
       return invokeQueuedEditorWriteCommand(
         "update_gtms_editor_row_fields",
-        { input: rebaseRowTextInputForRun(operation.value) },
+        { input: submittedInput },
         operation.value.permissionContext,
         render,
       );

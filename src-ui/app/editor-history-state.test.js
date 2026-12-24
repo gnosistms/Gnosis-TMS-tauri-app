@@ -23,7 +23,9 @@ import {
   historyEntryCanOpenReplaceUndo,
   openEditorReplaceUndoModalState,
   removeOptimisticEditorHistoryEntry,
+  settleEditorRowHistoryRestore,
 } from "./editor-history-state.js";
+import { normalizeEditorRow } from "./editor-state-flow.js";
 import { createEditorChapterState, createEditorHistoryState } from "./state.js";
 
 function historyEntry({
@@ -361,6 +363,61 @@ test("applyEditorRowHistoryRestored updates content while preserving current rev
   assert.equal(updatedRow.commentsRevision, 7);
   assert.equal(updatedRow.saveStatus, "idle");
   assert.equal(updatedRow.saveError, "");
+});
+
+test("restored footnotes preserve separate drafts and match the original history format for rollback", () => {
+  const draft = [{ marker: 3, text: "Borrador" }];
+  const saved = [{ marker: 3, text: "Guardada" }];
+  const original = row({
+    footnotes: { es: draft, vi: [] },
+    persistedFootnotes: { es: saved, vi: [] },
+    baseFootnotes: { es: saved, vi: [] },
+  });
+  const payload = { plainText: "Texto[1]", footnote: "[1] Una nota" };
+  const restored = applyEditorRowHistoryRestored(original, "vi", payload);
+  assert.deepEqual(restored.footnotes.es, draft);
+  assert.deepEqual(restored.persistedFootnotes.es, saved);
+  assert.deepEqual(restored.baseFootnotes.es, saved);
+  assert.deepEqual(restored.baseFootnotes.vi, [{ marker: 1, text: "Una nota" }]);
+  assert.ok(editorRowMatchesHistoryPayload(restored, "vi", payload));
+  restored.footnotes.vi[0].text = "Otra nota";
+  assert.equal(restored.persistedFootnotes.vi[0].text, "Una nota");
+  assert.equal(restored.baseFootnotes.vi[0].text, "Una nota");
+  assert.equal(editorRowMatchesHistoryPayload(restored, "vi", payload), false);
+});
+
+test("deleting a note during restore keeps its marker deleted even when the response arrives after a sync", () => {
+  const baseline = normalizeEditorRow({ rowId: "row-1", fields: { es: "Texto" }, footnotes: { es: "" } });
+  const entry = { plainText: "Texto[1]", footnote: "[1] Una nota" };
+  const preview = applyEditorRowHistoryRestored(baseline, "es", entry);
+  const draft = { ...preview, fields: { es: "Texto" }, footnotes: { es: [] }, freshness: "staleDirty" };
+  const result = settleEditorRowHistoryRestore(draft, "es", entry, baseline, entry);
+  assert.equal(result.fields.es, "Texto");
+  assert.deepEqual(result.footnotes.es, []);
+  assert.equal(result.baseFields.es, "Texto[1]");
+  assert.deepEqual(result.baseFootnotes.es, [{ marker: 1, text: "Una nota" }]);
+  assert.equal(result.saveStatus, "dirty");
+  assert.equal(result.freshness, "staleDirty");
+});
+
+test("rollback of a quote conversion restores the attribution and preserves a sibling note draft", () => {
+  const baseline = normalizeEditorRow({
+    rowId: "row-1", textStyle: "quote",
+    fields: { es: "Texto[1]", vi: "Bản dịch" }, footnotes: { es: "Guardada", vi: "" },
+    attributions: { es: "Autor", vi: "Tác giả" },
+  });
+  const entry = { plainText: "Bản dịch[1]", footnote: "Nota", textStyle: "paragraph" };
+  const preview = applyEditorRowHistoryRestored(baseline, "vi", entry);
+  assert.equal(preview.fields.es, "Texto[1]\n\nAutor");
+  const draft = { ...preview, footnotes: { ...preview.footnotes, es: [{ marker: 1, text: "Editada" }] } };
+  const result = settleEditorRowHistoryRestore(draft, "vi", entry, baseline, null);
+  assert.equal(result.textStyle, "quote");
+  assert.deepEqual(result.fields, baseline.fields);
+  assert.deepEqual(result.attributions, baseline.attributions);
+  assert.deepEqual(result.baseFields, baseline.fields);
+  assert.deepEqual(result.footnotes.es, draft.footnotes.es);
+  assert.deepEqual(result.persistedFootnotes, baseline.footnotes);
+  assert.equal(result.saveStatus, "dirty");
 });
 
 test("editorRowMatchesHistoryPayload compares restored content without requiring historical review flags", () => {
