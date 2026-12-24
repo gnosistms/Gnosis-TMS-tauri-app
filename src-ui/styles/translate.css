@@ -697,9 +697,18 @@
   overflow-anchor: none;
 }
 
-.translate-virtual-list__items {
+.translate-virtual-list__items,
+.translate-virtual-list__group {
   display: grid;
   gap: 24px;
+}
+
+/* Give each group a stable layer. The transparent shadows extend its paint
+   bounds by about one card so WebKit can paint it before it scrolls into view.
+   They leave the measured rows, grid gaps and scroll extents unchanged. */
+.translate-virtual-list__group {
+  will-change: transform;
+  box-shadow: 0 -300px transparent, 0 300px transparent;
 }
 
 .translate-virtual-list__spacer {

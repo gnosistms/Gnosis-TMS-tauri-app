@@ -17,6 +17,7 @@ import { convertLocalFileSrc, isMacPlatform } from "./runtime.js";
 import {
   buildEditorRowHeights,
   calculateEditorVirtualWindow,
+  EDITOR_VIRTUAL_GROUP_SIZE,
   EDITOR_VIRTUALIZATION_INITIAL_VIEWPORT_PX,
   EDITOR_VIRTUALIZATION_MIN_ROWS,
 } from "./editor-virtualization-shared.js";
@@ -51,17 +52,35 @@ import {
   renderEditorChangePreviousImage,
 } from "./editor-change-view.js";
 
+// Share one set of masks across rows and history. A mask per button would
+// duplicate document IDs and rebuild the same SVG definitions while scrolling.
+export function renderTranslationMarkerMasks() {
+  return `
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <defs>
+        <mask id="translation-marker-mask-comments">
+          <rect x="0" y="0" width="20" height="20" fill="white"></rect>
+          <path d="M10 5.9v5.8" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"></path>
+          <circle cx="10" cy="14.1" r="1.05" fill="black"></circle>
+        </mask>
+        <mask id="translation-marker-mask-reviewed">
+          <rect x="0" y="0" width="20" height="20" fill="white"></rect>
+          <path d="M6.2 10.25 8.8 12.85 13.9 7.7" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path>
+        </mask>
+        <mask id="translation-marker-mask-please-check">
+          <rect x="0" y="0" width="20" height="20" fill="white"></rect>
+          <path d="M8 7.3a2.15 2.15 0 1 1 3.76 1.4c-.74.78-1.5 1.22-1.5 2.33" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+          <circle cx="10" cy="13.9" r="0.95" fill="black"></circle>
+        </mask>
+      </defs>
+    </svg>
+  `;
+}
+
 export function renderTranslationMarkerIcon(kind) {
   if (kind === "comments") {
     return `
       <svg class="translation-marker-button__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-        <defs>
-          <mask id="translation-marker-mask-comments">
-            <rect x="0" y="0" width="20" height="20" fill="white"></rect>
-            <path d="M10 5.9v5.8" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"></path>
-            <circle cx="10" cy="14.1" r="1.05" fill="black"></circle>
-          </mask>
-        </defs>
         <rect class="translation-marker-button__active-fill" x="2.25" y="2.25" width="15.5" height="15.5" rx="4" fill="currentColor" mask="url(#translation-marker-mask-comments)"></rect>
         <rect class="translation-marker-button__outline" x="2.25" y="2.25" width="15.5" height="15.5" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"></rect>
         <path class="translation-marker-button__glyph" d="M10 5.9v5.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
@@ -73,12 +92,6 @@ export function renderTranslationMarkerIcon(kind) {
   if (kind === "reviewed") {
     return `
       <svg class="translation-marker-button__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-        <defs>
-          <mask id="translation-marker-mask-reviewed">
-            <rect x="0" y="0" width="20" height="20" fill="white"></rect>
-            <path d="M6.2 10.25 8.8 12.85 13.9 7.7" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path>
-          </mask>
-        </defs>
         <rect class="translation-marker-button__active-fill" x="2.25" y="2.25" width="15.5" height="15.5" rx="4" fill="currentColor" mask="url(#translation-marker-mask-reviewed)"></rect>
         <rect class="translation-marker-button__outline" x="2.25" y="2.25" width="15.5" height="15.5" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"></rect>
         <path class="translation-marker-button__glyph" d="M6.2 10.25 8.8 12.85 13.9 7.7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path>
@@ -88,13 +101,6 @@ export function renderTranslationMarkerIcon(kind) {
 
   return `
     <svg class="translation-marker-button__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <defs>
-        <mask id="translation-marker-mask-please-check">
-          <rect x="0" y="0" width="20" height="20" fill="white"></rect>
-          <path d="M8 7.3a2.15 2.15 0 1 1 3.76 1.4c-.74.78-1.5 1.22-1.5 2.33" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-          <circle cx="10" cy="13.9" r="0.95" fill="black"></circle>
-        </mask>
-      </defs>
       <rect class="translation-marker-button__active-fill" x="2.25" y="2.25" width="15.5" height="15.5" rx="4" fill="currentColor" mask="url(#translation-marker-mask-please-check)"></rect>
       <rect class="translation-marker-button__outline" x="2.25" y="2.25" width="15.5" height="15.5" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"></rect>
       <path class="translation-marker-button__glyph" d="M8 7.3a2.15 2.15 0 1 1 3.76 1.4c-.74.78-1.5 1.22-1.5 2.33" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
@@ -1467,6 +1473,14 @@ export function renderTranslationContentRows(
     0,
     EDITOR_VIRTUALIZATION_INITIAL_VIEWPORT_PX,
   );
+  let initialGroups = "";
+  for (let start = initialWindow.startIndex; start < initialWindow.endIndex; start += EDITOR_VIRTUAL_GROUP_SIZE) {
+    const end = Math.min(start + EDITOR_VIRTUAL_GROUP_SIZE, initialWindow.endIndex);
+    const cards = renderTranslationContentRowsRange(
+      rows, collapsedLanguageCodes, start, end, editorReplace, chapterState,
+    );
+    initialGroups += `<div class="translate-virtual-list__group" data-editor-group-start="${start}">${cards}</div>`;
+  }
 
   return `
     <div class="translate-virtual-list" data-editor-virtual-list>
@@ -1476,14 +1490,7 @@ export function renderTranslationContentRows(
         style="height: ${initialWindow.topSpacerHeight}px;"
       ></div>
       <div class="translate-virtual-list__items" data-editor-virtual-items>
-        ${renderTranslationContentRowsRange(
-          rows,
-          collapsedLanguageCodes,
-          initialWindow.startIndex,
-          initialWindow.endIndex,
-          editorReplace,
-          chapterState,
-        )}
+        ${initialGroups}
       </div>
       <div
         class="translate-virtual-list__spacer"

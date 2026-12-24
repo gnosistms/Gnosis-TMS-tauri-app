@@ -21,7 +21,7 @@ import {
 import { buildEditorScreenViewModel } from "../app/editor-screen-model.js";
 import { chapterHasSrtSourceFormat } from "../app/editor-timing.js";
 import { SRT_PAUSE_THRESHOLDS_MS, srtGroupForRow } from "../app/editor-srt-grouping.js";
-import { renderTranslationContentRows } from "../app/editor-row-render.js";
+import { renderTranslationContentRows, renderTranslationMarkerMasks } from "../app/editor-row-render.js";
 import { convertLocalFileSrc } from "../app/runtime.js";
 import { getNoticeBadgeText } from "../app/status-feedback.js";
 import { MANAGE_CHAPTER_LANGUAGES_OPTION_VALUE } from "../app/translate-flow.js";
@@ -228,6 +228,7 @@ function renderTranslateEditorBodyFromFrame(frame) {
 
   return `
     <section class="translate-layout" style="--translation-editor-font-size: ${escapeHtml(String(editorFontSizePx))}px;">
+      ${renderTranslationMarkerMasks()}
       <div class="translate-main-scroll">
         <div class="translate-main${editorReplace?.isEnabled ? " translate-main--replace-mode" : ""}">
           ${chapterHasSrtSourceFormat(editorChapter?.sourceFormats) ? `

@@ -1,8 +1,23 @@
 export const EDITOR_ROW_GAP_PX = 24;
+export const EDITOR_VIRTUAL_GROUP_SIZE = 3;
 export const EDITOR_VIRTUALIZATION_MIN_ROWS = 25;
 export const EDITOR_VIRTUALIZATION_OVERSCAN_PX = 600;
 export const EDITOR_VIRTUALIZATION_INITIAL_VIEWPORT_PX = 900;
 export const EDITOR_VIRTUALIZATION_SCROLL_REASON = "scroll";
+
+// Round a half-open range out to stable paint groups. Keep a pinned edit
+// or layout anchor in its own group even when it lies outside overscan.
+export function editorVirtualGroupBounds(start, end, count, pinnedRowIndex = -1) {
+  if (Number.isInteger(pinnedRowIndex) && pinnedRowIndex >= 0 && pinnedRowIndex < count) {
+    start = Math.min(start, pinnedRowIndex);
+    end = Math.max(end, pinnedRowIndex + 1);
+  }
+  const size = EDITOR_VIRTUAL_GROUP_SIZE;
+  return {
+    startIndex: Math.max(0, Math.floor(start / size) * size),
+    endIndex: Math.min(count, Math.ceil(end / size) * size),
+  };
+}
 
 export function nextScheduledEditorRenderReason(currentReason, nextReason) {
   const normalizedCurrent = typeof currentReason === "string" ? currentReason : "";
@@ -56,14 +71,6 @@ export function resolveEditorVirtualRangeState(virtualItems, totalSize = 0, scro
     bottomSpacerHeight,
     rangeKey: `${startIndex}:${endIndex}`,
   };
-}
-
-function clampIndex(index, count) {
-  if (count <= 0) {
-    return 0;
-  }
-
-  return Math.min(Math.max(index, 0), count - 1);
 }
 
 export function estimateEditorRowHeight(
@@ -174,12 +181,7 @@ export function calculateEditorVirtualWindow(
     visibleTop = rowBottom + EDITOR_ROW_GAP_PX;
   }
 
-  if (Number.isInteger(pinnedRowIndex) && pinnedRowIndex >= 0) {
-    const safePinnedIndex = clampIndex(pinnedRowIndex, rowCount);
-    startIndex = Math.min(startIndex, safePinnedIndex);
-    endIndex = Math.max(endIndex, safePinnedIndex + 1);
-  }
-
+  ({ startIndex, endIndex } = editorVirtualGroupBounds(startIndex, endIndex, rowCount, pinnedRowIndex));
   const rowsBefore = startIndex;
   const rowsAfter = rowCount - endIndex;
   const topSpacerHeight =

@@ -1555,7 +1555,11 @@ async function scrollTranslateRowNearTop(page, rowId, offset = 120) {
       return;
     }
 
-    container.scrollTop = Math.max(0, row.offsetTop - targetOffset);
+    // The mounted window can be the offset parent. Measure relative to
+    // the scroller so the top spacer and any banners count too.
+    const currentOffset = row.getBoundingClientRect().top
+      - container.getBoundingClientRect().top - container.clientTop;
+    container.scrollTop += currentOffset - targetOffset;
     container.dispatchEvent(new Event("scroll"));
   }, { targetRowId: rowId, targetOffset: offset });
 }
@@ -4495,6 +4499,85 @@ test.describe("editor regressions", () => {
     expect(Math.abs(afterScrollTop - beforeScrollTop)).toBeLessThan(120);
   });
 
+  test("scrolling measures new editor cards without rereading retained heights", async ({ page }) => {
+    await mountEditorFixture(page, { rowCount: 120 });
+    const list = page.locator("[data-editor-virtual-items]");
+    await expect(list).toHaveCSS("will-change", "auto");
+    await expect(list.locator(".translate-virtual-list__group").first()).toHaveCSS("will-change", "transform");
+    await expect(page.locator('[data-editor-virtual-spacer="bottom"]')).toHaveCSS("will-change", "auto");
+    await expect(page.locator("#translation-marker-mask-reviewed")).toHaveCount(1);
+    const result = await list.evaluate(async (items) => {
+      await document.fonts.ready;
+      const frame = () => new Promise(requestAnimationFrame);
+      await frame();
+      await frame();
+      const pane = items.closest(".translate-main-scroll");
+      const mountedCards = () => [...items.querySelectorAll("[data-editor-row-card]")];
+      const original = new Set(mountedCards());
+      const firstGroup = items.firstElementChild;
+      const step = firstGroup.nextElementSibling.getBoundingClientRect().top
+        - firstGroup.getBoundingClientRect().top;
+      const read = Element.prototype.getBoundingClientRect;
+      const measured = new Set();
+      // The anchor and the selected-row indicator can still read positions.
+      // Count only height reads used to size the virtual list.
+      Element.prototype.getBoundingClientRect = function () {
+        const rect = read.call(this);
+        if (this.matches("[data-editor-row-card]")) {
+          const height = rect.height;
+          Object.defineProperty(rect, "height", { get: () => {
+            measured.add(this);
+            return height;
+          } });
+        }
+        return rect;
+      };
+      try {
+        pane.scrollTop += step;
+        for (let i = 0; i < 5; i++) await frame();
+        const cards = mountedCards();
+        const retained = cards.filter((card) => original.has(card));
+        const added = cards.filter((card) => !original.has(card));
+        return {
+          retained: retained.length,
+          added: added.length,
+          remeasured: retained.filter((card) => measured.has(card)).length,
+          unmeasured: added.filter((card) => !measured.has(card)).length,
+        };
+      } finally {
+        Element.prototype.getBoundingClientRect = read;
+      }
+    });
+    expect(result.retained).toBeGreaterThan(0);
+    expect(result.added).toBeGreaterThan(0);
+    expect(result.remeasured).toBe(0);
+    expect(result.unmeasured).toBe(0);
+  });
+
+  test("Translate mounts whole groups and preserves the gap at the last partial group", async ({ page }) => {
+    await mountEditorFixture(page, { rowCount: 29 });
+    const list = page.locator("[data-editor-virtual-items]");
+    await setTranslateScrollTop(page, 1_000_000);
+    await expect(list.locator('[data-row-id="fixture-row-0029"][data-editor-row-card]')).toBeAttached();
+    const groups = await list.evaluate((items) => [...items.children].map((group) => {
+      const previous = group.previousElementSibling?.lastElementChild;
+      const first = group.firstElementChild;
+      return {
+        indexes: [...group.children].map((card) => Number(card.dataset.rowIndex)),
+        gap: previous ? first.getBoundingClientRect().top - previous.getBoundingClientRect().bottom : null,
+      };
+    }));
+    expect(groups.length).toBeGreaterThan(1);
+    expect(groups.at(-1).indexes).toEqual([27, 28]);
+    for (const [index, group] of groups.entries()) {
+      if (index > 0) expect(group.gap).toBeCloseTo(24, 1);
+      if (index < groups.length - 1) {
+        const start = groups[index + 1].indexes[0] - 3;
+        expect(group.indexes).toEqual([start, start + 1, start + 2]);
+      }
+    }
+  });
+
   test("fast scrolling after a structural edit still renders rows", async ({ page }) => {
     await mountEditorFixture(page, { rowCount: 120 }, { mockTauri: true });
 
@@ -5744,7 +5827,8 @@ test.describe("editor regressions", () => {
         for (let step = 0; step < 120; step++) {
           scroller.scrollTop += direction * 220;
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          const range = [...items.children].map((row) => row.dataset.rowId).join(",");
+          const cards = [...items.querySelectorAll("[data-editor-row-card]")];
+          const range = cards.map((row) => row.dataset.rowId).join(",");
           const images = previews();
           if (previousRange && previousRange !== range) {
             for (const [id, image] of images) {
@@ -5755,14 +5839,15 @@ test.describe("editor regressions", () => {
           }
           previousRange = range;
           previousImages = images;
-          maxMounted = Math.max(maxMounted, items.childElementCount);
+          maxMounted = Math.max(maxMounted, cards.length);
           if (direction > 0
             ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
             : scroller.scrollTop <= 1) break;
         }
+        const cards = items.querySelectorAll("[data-editor-row-card]");
         results.push({
           overlap, replaced, maxMounted,
-          edge: (direction > 0 ? items.lastElementChild : items.firstElementChild).dataset.rowId,
+          edge: cards[direction > 0 ? cards.length - 1 : 0].dataset.rowId,
           updated: items.textContent.includes("alpha updated offscreen"),
         });
       }

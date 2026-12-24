@@ -25,7 +25,10 @@ for (const platform of ["macos", "windows"]) {
 
     const scroll = page.locator(".translate-main-scroll");
     await scroll.hover();
-    await page.mouse.wheel(0, 1500);
+    // Scroll a full mounted window. The leading group can stay mounted for
+    // several rows after its first card leaves the viewport.
+    const mountedHeight = await scroll.locator("[data-editor-virtual-items]").evaluate((items) => items.offsetHeight);
+    await page.mouse.wheel(0, mountedHeight);
     await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(500);
     // Let the virtual window and row measurements settle before saving the viewport.
     await expect(page.locator('[data-editor-row-card][data-row-id="fixture-row-0001"]')).toHaveCount(0);

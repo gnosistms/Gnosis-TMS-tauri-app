@@ -5,8 +5,28 @@ import {
   EDITOR_ROW_GAP_PX,
   buildEditorRowHeights,
   calculateEditorVirtualWindow,
+  editorVirtualGroupBounds,
   estimateEditorRowHeight,
 } from "./editor-virtualization-shared.js";
+
+test("editor groups include both edges, a valid pin and a partial last group", () => {
+  assert.deepEqual(editorVirtualGroupBounds(4, 9, 20), { startIndex: 3, endIndex: 9 });
+  assert.deepEqual(editorVirtualGroupBounds(4, 10, 20, 2), { startIndex: 0, endIndex: 12 });
+  assert.deepEqual(editorVirtualGroupBounds(4, 9, 20, 18), { startIndex: 3, endIndex: 20 });
+  assert.deepEqual(editorVirtualGroupBounds(-2, 4, 20, 20), { startIndex: 0, endIndex: 6 });
+  assert.deepEqual(editorVirtualGroupBounds(16, 22, 20), { startIndex: 15, endIndex: 20 });
+});
+
+test("the initial editor window includes the same whole groups in its spacer math", () => {
+  const heights = Array(29).fill(276);
+  const range = calculateEditorVirtualWindow(heights, 1900, 600);
+  assert.deepEqual(range, {
+    startIndex: 3,
+    endIndex: 12,
+    topSpacerHeight: 3 * 300,
+    bottomSpacerHeight: 17 * 300,
+  });
+});
 
 test("estimateEditorRowHeight uses a compact fixed height for deleted groups", () => {
   assert.equal(estimateEditorRowHeight({ kind: "deleted-group" }), 44);

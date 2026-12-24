@@ -19,8 +19,10 @@ import {
 } from "./editor-image-preview-size.js";
 import {
   EDITOR_ROW_GAP_PX,
+  EDITOR_VIRTUAL_GROUP_SIZE,
   EDITOR_VIRTUALIZATION_INITIAL_VIEWPORT_PX,
   EDITOR_VIRTUALIZATION_SCROLL_REASON,
+  editorVirtualGroupBounds,
   estimateEditorRowHeight,
   nextScheduledEditorRenderReason,
   resolveEditorVirtualRangeState,
@@ -42,8 +44,8 @@ import {
 } from "./editor-scroll-session.js";
 import { logEditorScrollDebug } from "./editor-scroll-debug.js";
 
-// Give the next card (including its image) a chance to load before it enters view.
-const EDITOR_VIRTUALIZER_OVERSCAN_ROWS = 1;
+// Give the next group time to mount and paint before it enters view.
+const EDITOR_VIRTUALIZER_OVERSCAN_ROWS = 2;
 
 function captureFocusedEditorField(root) {
   const activeElement = root.ownerDocument?.activeElement;
@@ -267,9 +269,9 @@ function safeMeasuredRowHeight(rowCard) {
     : 0;
 }
 
-function renderWindowRange(itemsContainer, model, { startIndex, endIndex }, refresh) {
+function patchRowGroup(group, model, startIndex, endIndex, refresh) {
   const { contentRows, collapsedLanguageCodes, editorReplace, editorChapter } = model;
-  const activeField = itemsContainer.ownerDocument.activeElement;
+  const activeField = group.ownerDocument.activeElement;
   const focusedRow = activeField instanceof HTMLTextAreaElement
     && activeField.matches("[data-editor-row-field]")
     ? activeField.closest("[data-editor-row-card]")
@@ -281,7 +283,7 @@ function renderWindowRange(itemsContainer, model, { startIndex, endIndex }, refr
   const inserted = [];
   const insertRange = (start, end, before) => {
     if (start >= end) return;
-    const template = itemsContainer.ownerDocument.createElement("template");
+    const template = group.ownerDocument.createElement("template");
     template.innerHTML = renderTranslationContentRowsRange(
       contentRows, collapsedLanguageCodes, start, end, editorReplace, editorChapter,
     );
@@ -290,12 +292,12 @@ function renderWindowRange(itemsContainer, model, { startIndex, endIndex }, refr
     if (before) {
       before.before(...cards);
     } else {
-      itemsContainer.append(...cards);
+      group.append(...cards);
     }
   };
 
   let cursor = startIndex;
-  for (const card of [...itemsContainer.children]) {
+  for (const card of [...group.children]) {
     const index = Number(card.dataset.rowIndex);
     if (
       !Number.isInteger(index) || index < cursor || index >= endIndex
@@ -309,6 +311,32 @@ function renderWindowRange(itemsContainer, model, { startIndex, endIndex }, refr
     cursor = index + 1;
   }
   insertRange(cursor, endIndex, null);
+  return inserted;
+}
+
+function renderWindowRange(itemsContainer, model, { startIndex, endIndex }, refresh) {
+  // Keep overlapping layers in place. A row patch or a refresh can change
+  // their contents, so reconcile against the live cards inside each group.
+  for (const group of [...itemsContainer.children]) {
+    const start = Number(group.dataset.editorGroupStart);
+    if (start < startIndex || start >= endIndex) group.remove();
+  }
+
+  const inserted = [];
+  let next = itemsContainer.firstElementChild;
+  for (let start = startIndex; start < endIndex; start += EDITOR_VIRTUAL_GROUP_SIZE) {
+    const end = Math.min(start + EDITOR_VIRTUAL_GROUP_SIZE, endIndex);
+    if (next && Number(next.dataset.editorGroupStart) === start) {
+      inserted.push(...patchRowGroup(next, model, start, end, refresh));
+      next = next.nextElementSibling;
+    } else {
+      const group = itemsContainer.ownerDocument.createElement("div");
+      group.className = "translate-virtual-list__group";
+      group.dataset.editorGroupStart = String(start);
+      inserted.push(...patchRowGroup(group, model, start, end, refresh));
+      itemsContainer.insertBefore(group, next);
+    }
+  }
   return inserted;
 }
 
@@ -387,17 +415,14 @@ export function createEditorVirtualListController({
   const getRowKey = (index) => currentModel.contentRows[index]?.srtGroup?.key ?? currentModel.contentRows[index]?.id ?? index;
 
   const extractRange = (range) => {
-    const indexes = defaultRangeExtractor(range);
-    if (
-      Number.isInteger(pinnedRowIndex)
-      && pinnedRowIndex >= 0
-      && pinnedRowIndex < range.count
-      && !indexes.includes(pinnedRowIndex)
-    ) {
-      indexes.push(pinnedRowIndex);
-      indexes.sort((left, right) => left - right);
-    }
-    return indexes;
+    // TanStack's end index is inclusive. The renderer uses half-open ranges.
+    const { startIndex, endIndex } = editorVirtualGroupBounds(
+      range.startIndex - range.overscan,
+      range.endIndex + 1 + range.overscan,
+      range.count,
+      pinnedRowIndex,
+    );
+    return defaultRangeExtractor({ ...range, startIndex, endIndex: endIndex - 1, overscan: 0 });
   };
 
   // Controls, banners, and document padding precede the list in this same
@@ -559,9 +584,6 @@ export function createEditorVirtualListController({
     return changed;
   };
 
-  const measureVisibleRowHeights = () =>
-    measureRowCards(itemsContainer.querySelectorAll("[data-editor-row-card]"));
-
   const updateRowEstimate = (rowId) => {
     const rowIndex = currentRowIndexById.get(rowId);
     if (!Number.isInteger(rowIndex)) {
@@ -597,8 +619,10 @@ export function createEditorVirtualListController({
   const renderRange = (rangeState, reason, refresh = false) => {
     const focusSnapshot = captureFocusedEditorField(root);
     const inserted = renderWindowRange(itemsContainer, currentModel, rangeState, refresh);
-    // The first window also contains cards from the initial screen HTML.
-    if (refresh || reason === "initial-render") {
+    // The first window includes cards from the initial screen HTML. Refreshes
+    // can change wrapping even on a retained (focused) card.
+    const measureAll = refresh || reason === "initial-render";
+    if (measureAll) {
       syncEditorRowTextareaHeights(itemsContainer);
     } else {
       inserted.forEach((card) => syncEditorRowTextareaHeights(card));
@@ -610,6 +634,11 @@ export function createEditorVirtualListController({
       glossarySync.restoreMounted(itemsContainer, currentModel.editorChapter);
     }
     syncRenderedImageDebugEntries(reason);
+    // Overlapping rows keep their measurements. Row patches and image
+    // loads have their own invalidation paths. Exclude deleted-group dividers.
+    return measureAll
+      ? itemsContainer.querySelectorAll("[data-editor-row-card]")
+      : inserted.filter((card) => card.hasAttribute("data-editor-row-card"));
   };
 
   const withResizeScrollAdjustment = (enabled, callback) => {
@@ -652,10 +681,10 @@ export function createEditorVirtualListController({
       }
 
       currentRangeKey = rangeState.rangeKey;
-      renderRange(rangeState, reason, force);
+      const cards = renderRange(rangeState, reason, force);
       const heightsChanged = withResizeScrollAdjustment(
         isScrollDrivenRender,
-        () => measureVisibleRowHeights(),
+        () => measureRowCards(cards),
       );
       const measuredRangeState = readRangeState();
       applyRangeState(measuredRangeState);
@@ -672,10 +701,10 @@ export function createEditorVirtualListController({
 
       if (measuredRangeState.rangeKey !== currentRangeKey) {
         currentRangeKey = measuredRangeState.rangeKey;
-        renderRange(measuredRangeState, `${reason}:measured-range-adjusted`);
+        const addedCards = renderRange(measuredRangeState, `${reason}:measured-range-adjusted`);
         withResizeScrollAdjustment(
           isScrollDrivenRender,
-          () => measureVisibleRowHeights(),
+          () => measureRowCards(addedCards),
         );
         applyRangeState(readRangeState());
       }
@@ -872,7 +901,7 @@ export function createEditorVirtualListController({
   };
 
   function recordScrollAnchor() {
-    const anchor = captureVisibleTranslateRowLocation();
+    const anchor = captureVisibleTranslateRowLocation(virtualizer.range?.startIndex);
     scrollAnchorNeedsRender = !anchor;
     updateSessionAnchor(anchor, currentModel.editorChapter?.chapterId ?? "");
   }

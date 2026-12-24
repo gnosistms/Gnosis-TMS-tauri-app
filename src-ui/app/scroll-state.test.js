@@ -428,6 +428,37 @@ test("captureVisibleTranslateRowLocation anchors to the first visible row card",
   });
 });
 
+test("the scroll anchor stops reading geometry after the first visible card", () => {
+  installScrollFixture();
+  const rows = selectorLists.get("[data-editor-row-card]");
+  rows.unshift(new FakeHTMLElement({ top: 10, bottom: 90 }));
+  const below = new FakeHTMLElement({ top: 250, bottom: 330 });
+  below.getBoundingClientRect = () => assert.fail("measured a card below the anchor");
+  rows.push(below);
+  assert.equal(captureVisibleTranslateRowLocation().rowId, "row-1");
+});
+
+test("a verified virtual row at the top avoids measuring offscreen groups", () => {
+  installScrollFixture({ anchorTop: 72 });
+  const rows = selectorLists.get("[data-editor-row-card]");
+  selectors.set('[data-editor-row-card][data-row-index="3"]', rows[0]);
+  const above = new FakeHTMLElement({ top: -32, bottom: 48 });
+  above.getBoundingClientRect = () => assert.fail("measured an offscreen card");
+  rows.unshift(above);
+  assert.deepEqual(captureVisibleTranslateRowLocation(3), {
+    type: "row", rowId: "row-1", languageCode: null, offsetTop: -28,
+  });
+});
+
+test("a stale virtual index cannot displace the actual top row", () => {
+  installScrollFixture({ anchorTop: 72 });
+  const below = new FakeHTMLElement({ top: 176, bottom: 240 }, { dataset: { rowId: "row-2" } });
+  selectors.set('[data-editor-row-card][data-row-index="1"]', below);
+  selectorLists.get("[data-editor-row-card]").push(below);
+  assert.equal(captureVisibleTranslateRowLocation(1).rowId, "row-1");
+  assert.equal(captureVisibleTranslateRowLocation(100).rowId, "row-1");
+});
+
 test("captureVisibleTranslateRowLocation preserves partially scrolled row offsets", () => {
   installScrollFixture({ containerTop: 100, anchorTop: 72 });
 

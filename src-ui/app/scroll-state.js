@@ -511,48 +511,49 @@ export function captureVisibleTranslateLocation() {
   return null;
 }
 
-export function captureVisibleTranslateRowLocation() {
+export function captureVisibleTranslateRowLocation(estimatedTopIndex = null) {
   const container = document.querySelector(".translate-main-scroll");
   if (!isHtmlElement(container)) {
     return null;
   }
 
   const containerRect = container.getBoundingClientRect();
-  const rows = [...document.querySelectorAll("[data-editor-row-card]")].filter(
-    (element) => isHtmlElement(element),
-  );
-  const visibleRows = rows
-    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-    .filter(({ rect }) => rect.bottom > containerRect.top && rect.top < containerRect.bottom)
-    .sort((left, right) => left.rect.top - right.rect.top);
-  const rowCandidate = visibleRows.find(({ rect }) => rect.bottom > containerRect.top) ?? visibleRows[0] ?? null;
-  if (isHtmlElement(rowCandidate?.element)) {
-    return {
-      rowId: rowCandidate.element.dataset.rowId ?? "",
-      languageCode: null,
-      offsetTop: rowCandidate.rect.top - containerRect.top,
-      type: "row",
-    };
+  // Skip the extra rows in the leading paint group when TanStack's estimate
+  // still covers the top edge. In a gap or during a layout change, fall
+  // back to the normal search so a stale estimate never becomes an anchor.
+  if (Number.isInteger(estimatedTopIndex)) {
+    const row = document.querySelector(`[data-editor-row-card][data-row-index="${estimatedTopIndex}"]`);
+    if (isHtmlElement(row)) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top <= containerRect.top && rect.bottom > containerRect.top) {
+        return {
+          type: "row",
+          rowId: row.dataset.rowId ?? "",
+          languageCode: null,
+          offsetTop: rect.top - containerRect.top,
+        };
+      }
+    }
   }
-
-  const deletedGroups = [...document.querySelectorAll("[data-editor-deleted-group]")].filter(
-    (element) => isHtmlElement(element),
-  );
-  const visibleDeletedGroups = deletedGroups
-    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-    .filter(({ rect }) => rect.bottom > containerRect.top && rect.top < containerRect.bottom)
-    .sort((left, right) => left.rect.top - right.rect.top);
-  const deletedGroupCandidate =
-    visibleDeletedGroups.find(({ rect }) => rect.bottom > containerRect.top)
-    ?? visibleDeletedGroups[0]
-    ?? null;
-  if (isHtmlElement(deletedGroupCandidate?.element)) {
-    return {
-      rowId: deletedGroupCandidate.element.dataset.rowId ?? "",
-      languageCode: null,
-      offsetTop: deletedGroupCandidate.rect.top - containerRect.top,
-      type: "deleted-group",
-    };
+  // Cards are in document order. Stop at the first visible one instead of
+  // measuring and sorting the entire window on every scroll event.
+  for (const [selector, type] of [
+    ["[data-editor-row-card]", "row"],
+    ["[data-editor-deleted-group]", "deleted-group"],
+  ]) {
+    for (const element of document.querySelectorAll(selector)) {
+      if (!isHtmlElement(element)) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.top >= containerRect.bottom) break;
+      if (rect.bottom > containerRect.top) {
+        return {
+          rowId: element.dataset.rowId ?? "",
+          languageCode: null,
+          offsetTop: rect.top - containerRect.top,
+          type,
+        };
+      }
+    }
   }
 
   return null;
