@@ -21,6 +21,7 @@ import {
 } from "./glossary-research-prompts.js";
 import { editorGlossaryEntryLanguages, glossaryEntryLanguageRole } from "./editor-glossary-entry-selection.js";
 import { extractInlineMarkupBaseText } from "./editor-inline-markup.js";
+import { editorLanguageFootnoteText } from "./editor-utils.js";
 import { collapseEditorMainField } from "./translate-flow.js";
 import { findIsoLanguageOption } from "../lib/language-options.js";
 
@@ -39,7 +40,7 @@ function namedLanguage(language, fallbackCode = "") {
 
 /** All the text a row holds in one language, without inline markup. */
 function rowLanguageText(row, code) {
-  return [row?.fields?.[code], row?.footnotes?.[code], row?.imageCaptions?.[code]]
+  return [row?.fields?.[code], editorLanguageFootnoteText(row, code), row?.imageCaptions?.[code]]
     .map((value) => extractInlineMarkupBaseText(String(value ?? "")).trim())
     .filter(Boolean)
     .join("\n\n");

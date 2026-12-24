@@ -1698,6 +1698,37 @@ test("replace selected queues behind active repo writes and captures the selecte
   assert.equal(state.editorChapter.replace.status, "idle");
 });
 
+test("queued Replace keeps numbered notes in the pre-replacement snapshot and the result", async () => {
+  installEditorFixture();
+  const chapter = state.editorChapter;
+  chapter.filters = { ...chapter.filters, searchQuery: "hola" };
+  chapter.replace = { ...chapter.replace, enabled: true, replaceQuery: "ciao", selectedRowIds: new Set(["row-1"]) };
+  const row = chapter.rows[0];
+  row.footnotes = {
+    es: [{ marker: 2, text: "nota hola" }, { marker: 7, text: "otra" }],
+    vi: [{ marker: 1, text: "ghi chú" }],
+  };
+  row.saveStatus = "saving";
+  const blocker = deferred();
+  const save = enqueueRepoWrite({
+    scope: "7:project-1:fixture-project",
+    kind: "testBlocker",
+    run: () => blocker.promise,
+  });
+  await replaceSelectedEditorRows(() => {}, { markEditorRowsPersisted, loadActiveEditorFieldHistory() {} });
+  // The preceding save finishes after Replace captured the edited notes.
+  markEditorRowsPersisted([row]);
+  blocker.resolve(null);
+  await save;
+  await waitForRepoWriteQueueIdle("7:project-1:fixture-project");
+
+  const batches = invokeLog.filter(({ command }) => command === "update_gtms_editor_row_fields_batch")
+    .map(({ payload }) => payload.input);
+  assert.deepEqual(batches.map((input) => input.operation), ["editor-replace-reset", "editor-replace"]);
+  assert.deepEqual(batches[0].rows[0].footnotes, { es: "[2] nota hola\n\n[7] otra", vi: "ghi chú" });
+  assert.deepEqual(batches[1].rows[0].footnotes, { es: "[2] nota ciao\n\n[7] otra", vi: "ghi chú" });
+});
+
 test("replace selected fails before Tauri when a selected row is edited while queued", async () => {
   installEditorFixture();
   state.editorChapter = {

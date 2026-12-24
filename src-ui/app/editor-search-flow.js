@@ -6,7 +6,7 @@ import {
   normalizeEditorChapterFilterState,
 } from "./editor-filters.js";
 import { rowFieldsEqual, rowFootnotesEqual } from "./editor-row-persistence-model.js";
-import { serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
+import { cloneRowFootnotes, serializeEditorFootnotesForLegacy } from "./editor-footnotes.js";
 import {
   buildEditorBatchReplaceUpdates,
   buildEditorReplaceCommitMessage,
@@ -563,7 +563,7 @@ export async function replaceSelectedEditorRows(render, operations = {}) {
     .map((row) => ({
       rowId: row.rowId,
       fields: cloneRowFields(row.fields),
-      footnotes: cloneRowFields(row.footnotes),
+      footnotes: cloneRowFootnotes(row.footnotes),
       imageCaptions: cloneRowFields(row.imageCaptions),
     }));
 

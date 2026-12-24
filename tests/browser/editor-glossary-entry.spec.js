@@ -168,6 +168,23 @@ test("source-language text fills the source box; Cancel returns to the editor", 
   await expect(page.locator('[data-screen="translate"]')).toBeVisible();
 });
 
+test("a glossary lookup can find a source term in a numbered footnote", async ({ page }) => {
+  await mountEditor(page, [], { detailedConfiguration: false, unified: { providerId: "gemini", modelId: "fixture" } });
+  await page.evaluate(async () => {
+    const { state } = await import("/app/state.js");
+    const row = state.editorChapter.rows[0];
+    row.footnotes.es = [{ marker: 2, text: "Primera nota" }, { marker: 7, text: "El <em>Íntimo</em>" }];
+    row.persistedFootnotes.es = structuredClone(row.footnotes.es);
+    window.entryAnswer = { found: true, confidence: "high", sourceText: "íntimo" };
+  });
+  await highlight(page, "vi", "Đấng Nội Tại");
+  await entryButton(page, "vi").click();
+  await expect(dialog(page).locator('[data-editor-glossary-entry-field="sourceTerm"]')).toHaveValue("Íntimo");
+  const request = await page.evaluate(() => window.entryCalls.find((call) => call.command === "find_glossary_source_text").args.request);
+  expect(request.content).toContain("Primera nota\n\nEl Íntimo");
+  expect(request.content).not.toContain("[object Object]");
+});
+
 test("target-language text: the AI finds the source text, then Save to glossary opens New Term filled in", async ({ page }) => {
   await mountEditor(page);
   await page.evaluate(async () => {
