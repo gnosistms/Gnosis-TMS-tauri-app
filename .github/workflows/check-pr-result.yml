@@ -1,0 +1,32 @@
+name: Check merged PR result
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Caller workflow filename
+        required: true
+        type: string
+    outputs:
+      reuse:
+        description: True only for a passing PR run on the same Git tree
+        value: ${{ jobs.lookup.outputs.reuse }}
+
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-pr-result.mjs
+          sparse-checkout-cone-mode: false
+      - id: check
+        name: Compare the pushed tree with the tested PR merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ inputs.workflow }}
+        run: node scripts/ci-pr-result.mjs

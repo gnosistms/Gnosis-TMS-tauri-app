@@ -1,13 +1,17 @@
 # Gnosis TMS — Quality Check
 #
 # Fires on:
-#   - Push to main
+#   - Push to main (always scan the push, reuse passing PR checks for identical trees)
 #   - Pull requests marked Ready for Review (drafts are skipped)
 #
 # Mirrors scripts/local-ci.sh. All check steps invoke the npm scripts in
 # package.json so the commands stay in sync with what runs locally.
 
 name: Quality Check
+# The Actions API indexes PR runs by head SHA, but checkout tests the merge SHA.
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      format('PR #{0} [{1}] {2}', github.event.number, github.event.pull_request.draft && 'draft' || github.sha, github.event.pull_request.title) || '' }}
 
 on:
   push:
@@ -24,13 +28,24 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  pr-result:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/check-pr-result.yml
+    with:
+      workflow: quality-check.yml
 
   # ── Rust: format + lint + test ───────────────────────────────────────
 
   rust-quality:
     name: Rust Quality
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: pr-result
+    if: &run-quality >-
+      !cancelled() && !github.event.pull_request.draft && needs.pr-result.outputs.reuse != 'true'
     timeout-minutes: 30
 
     steps:
@@ -94,7 +109,8 @@ jobs:
   windows-project-sync:
     name: Windows project sync
     runs-on: windows-latest
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: pr-result
+    if: *run-quality
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
@@ -116,7 +132,8 @@ jobs:
   js-quality:
     name: JavaScript Quality
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: pr-result
+    if: *run-quality
     timeout-minutes: 10
 
     steps:
@@ -148,7 +165,8 @@ jobs:
   license-compliance:
     name: License Compliance
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: pr-result
+    if: *run-quality
     timeout-minutes: 10
 
     steps:
@@ -235,12 +253,13 @@ jobs:
   quality-summary:
     name: Quality Check Summary
     runs-on: ubuntu-latest
-    needs: [rust-quality, windows-project-sync, js-quality, license-compliance, secret-scan]
-    if: always()
+    needs: [pr-result, rust-quality, windows-project-sync, js-quality, license-compliance, secret-scan]
+    if: always() && !github.event.pull_request.draft
 
     steps:
       - name: Check all jobs
         env:
+          REUSE: ${{ needs.pr-result.outputs.reuse }}
           RUST_RESULT: ${{ needs.rust-quality.result }}
           WINDOWS_SYNC_RESULT: ${{ needs.windows-project-sync.result }}
           JS_RESULT: ${{ needs.js-quality.result }}
@@ -248,19 +267,17 @@ jobs:
           SECRET_RESULT: ${{ needs.secret-scan.result }}
         run: |
           echo "Rust Quality:        $RUST_RESULT"
+          echo "Windows project sync: $WINDOWS_SYNC_RESULT"
           echo "JavaScript Quality:  $JS_RESULT"
           echo "License Compliance:  $LICENSE_RESULT"
           echo "Secret Scan:         $SECRET_RESULT"
-          status=0
-          for r in "$RUST_RESULT" "$WINDOWS_SYNC_RESULT" "$JS_RESULT" "$LICENSE_RESULT" "$SECRET_RESULT"; do
-            case "$r" in
-              success|skipped) ;;
-              *) status=1 ;;
-            esac
-          done
-          if [ "$status" -eq 0 ]; then
-            echo "✓ All quality checks passed"
-          else
-            echo "✗ Some quality checks failed"
+          expected=success
+          if [ "$REUSE" = true ]; then
+            echo "Reusing passing PR checks for the same Git tree"
+            expected=skipped
           fi
-          exit "$status"
+          for result in "$RUST_RESULT" "$WINDOWS_SYNC_RESULT" "$JS_RESULT" "$LICENSE_RESULT"; do
+            [ "$result" = "$expected" ] || exit 1
+          done
+          [ "$SECRET_RESULT" = success ] || exit 1
+          echo "✓ All quality checks passed"

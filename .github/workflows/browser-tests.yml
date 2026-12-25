@@ -7,11 +7,15 @@
 # fonts, and scroll timing (see plans/editor-scroll-ownership-redesign-plan.md).
 #
 # Fires on:
-#   - Push to main
+#   - Push to main unless this exact tree passed on the merged PR
 #   - Pull requests marked Ready for Review (drafts are skipped)
 #   - Manual dispatch (any branch)
 
 name: Browser Tests
+# The Actions API indexes PR runs by head SHA, but checkout tests the merge SHA.
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      format('PR #{0} [{1}] {2}', github.event.number, github.event.pull_request.draft && 'draft' || github.sha, github.event.pull_request.title) || '' }}
 
 on:
   push:
@@ -25,10 +29,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pr-result:
+    if: github.event_name == 'push'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/check-pr-result.yml
+    with:
+      workflow: browser-tests.yml
+
   browser-tests:
     name: Browser Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: pr-result
+    # A skipped or unavailable lookup must still allow PR, manual and fallback runs.
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.pr-result.outputs.reuse != 'true'
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
