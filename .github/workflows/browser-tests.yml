@@ -29,12 +29,18 @@ jobs:
     name: Browser Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-latest moved to 26.04, which Playwright 1.59 cannot install Chromium on.
-        os: [ubuntu-24.04, windows-latest]
+        include:
+          # Playwright 1.59 cannot install Chromium on Ubuntu 26.04.
+          - os: ubuntu-24.04
+            workers: 1
+            timeout: 30
+          - os: windows-latest
+            workers: 2
+            timeout: 45
 
     steps:
       - name: Checkout
@@ -53,7 +59,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run browser tests
-        run: npm run test:browser
+        run: npm run test:browser -- --workers=${{ matrix.workers }}
 
       - name: Upload test results on failure
         if: failure()

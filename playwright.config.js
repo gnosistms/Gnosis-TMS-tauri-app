@@ -4,6 +4,7 @@ export default defineConfig({
   testDir: "./tests/browser",
   fullyParallel: false,
   workers: 1,
+  retries: process.env.CI ? 1 : 0,
   // A cold Vite dev server has to transform the full editor module graph on the
   // first navigation, and CI runners (Windows especially) stall mid-suite. 30s
   // was marginal and occasionally reddened main when the fixture harness had not
